@@ -265,6 +265,9 @@ test('landingPlan keeps a stable key across unrelated roster updates and tracks 
   assert.equal(roomHome.kind, 'home')
   assert.equal(roomHome.delay, 0)
   assert.equal(roomHome.last.id, 'room-1')
+  const withoutMain = { ...roster1, mainBotId: null, bots: [chief] }
+  assert.equal(landingPlan({ mainView: 'r1|0', roster: withoutMain, last: null }).kind, 'follow-room')
+  assert.equal(landingPlan({ mainView: '', roster: withoutMain, last: null }).id, 'chief')
   // An unindexed non-blank session that later appears in roster as a Bot or Room changes plan.key so lastChat updates.
   const unindexed = { ready: true, mainBotId: 'chief', byId: { chief: { id: 'chief', sessionId: 'chief' } }, roomsById: {}, agentOf: {} }
   const beforeBot = landingPlan({ mainView: 'p2|0', roster: unindexed, last: null })

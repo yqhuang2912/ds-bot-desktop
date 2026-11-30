@@ -48432,7 +48432,6 @@ function BotSettingsForm({ bot, roster, actions, run: run2 }) {
     return () => clearTimeout(timer2);
   }, [confirming]);
   const isMainBot = isMainOf(roster, bot.id);
-  const onlyMain = isMainBot && (roster.mainBotIds ?? []).length === 1;
   const isTile = roster.mainBotId === bot.id;
   const inGroup = (roster.rooms ?? []).some((room2) => room2.members?.includes(bot.id));
   const privateHint = t("Other Bots cannot read its folder, memory or chats, and you approve what it shares with them.");
@@ -48554,17 +48553,7 @@ function BotSettingsForm({ bot, roster, actions, run: run2 }) {
     (0, import_react32.createElement)(
       Card2,
       null,
-      onlyMain ? (0, import_react32.createElement)(
-        "div",
-        { className: "bt-set-row bt-bs-row" },
-        (0, import_react32.createElement)(
-          "span",
-          { className: "bt-set-copy" },
-          (0, import_react32.createElement)("span", { className: "bt-bs-label" }, t("Main Bot")),
-          (0, import_react32.createElement)("span", { className: "bt-set-hint" }, t("The only Main Bot. To hand the role to another Bot, use Main Bot on the Bots page."))
-        ),
-        (0, import_react32.createElement)("button", { type: "button", className: "bt-soft bt-soft-sm", onClick: () => actions.openSettings("bots") }, t("Change"))
-      ) : (0, import_react32.createElement)(SwitchRow, {
+      (0, import_react32.createElement)(SwitchRow, {
         label: t("Main Bot"),
         hint: bot.private === true ? t("A private Bot cannot be a Main Bot.") : t("Can create and change Bots, and runs every group chat."),
         on: isMainBot,
@@ -57522,7 +57511,7 @@ function glideOnto(mark2, from) {
   setTimeout(land, timing.delay + GLIDE_MS + 500);
 }
 function landingPlan({ mainView, roster, isAgentSession: isAgentSession2, last }) {
-  if (!roster.ready || !roster.mainBotId) return { kind: "wait", key: "wait", nextLast: last };
+  if (!roster.ready) return { kind: "wait", key: "wait", nextLast: last };
   const [id, blank3] = mainView.split("|");
   const bot = id === "" ? void 0 : roster.byId[id];
   if (bot !== void 0) {
@@ -57541,12 +57530,14 @@ function landingPlan({ mainView, roster, isAgentSession: isAgentSession2, last }
   }
   const lastOwner = last?.kind === "room" ? roster.roomsById[last.id] : last ? roster.byId[last.botId ?? last.id] : void 0;
   const lastTarget = lastOwner === void 0 ? "" : last.kind === "room" ? lastOwner.sessionId ?? lastOwner.id : currentPart(lastOwner);
+  const homeId = roster.mainBotId ?? roster.bots?.[0]?.id;
+  if (homeId === void 0) return { kind: "wait", key: "wait", nextLast: last };
   return {
     kind: "home",
-    id: roster.mainBotId,
+    id: homeId,
     last,
     delay: last ? 0 : 400,
-    key: `home:${roster.mainBotId}:${last?.id ?? ""}:${last?.sessionId ?? ""}:${lastTarget}`,
+    key: `home:${homeId}:${last?.id ?? ""}:${last?.sessionId ?? ""}:${lastTarget}`,
     nextLast: last
   };
 }
@@ -72418,7 +72409,6 @@ function MainBotsSection({ roster, actions, run: run2 }) {
       { className: "bt-main-bots", role: "group", "aria-label": t("Main Bots") },
       roster.bots.map((bot) => {
         const isMain = isMainOf(roster, bot.id);
-        const isLastMain = isMain && mains.length <= 1;
         return (0, import_react78.createElement)(
           "button",
           {
@@ -72427,8 +72417,7 @@ function MainBotsSection({ roster, actions, run: run2 }) {
             className: "bt-main-pill",
             "aria-pressed": isMain,
             "data-confirm": confirmed === bot.id ? "" : void 0,
-            disabled: isLastMain || readOnly,
-            title: isLastMain ? t("Keep at least one Main Bot") : void 0,
+            disabled: readOnly,
             onClick: () => toggleMain(bot, isMain)
           },
           (0, import_react78.createElement)(BotAvatar, { bot, size: 22, badge: false, live: false }),
@@ -79039,7 +79028,6 @@ function ContextMenu({ menu, roster, actions, useWork, useSessions, leaving = fa
   if (entry === void 0) return null;
   const isMainBot = isMainOf(roster, menu.id);
   const isTile = roster.mainBotId === menu.id;
-  const mainCount = (roster.mainBotIds ?? []).length;
   const deleteLabel = armedDelete ? t("Click again to delete") : room2 ? t("Delete group") : t("Delete");
   const groups = [
     [
@@ -79058,7 +79046,7 @@ function ContextMenu({ menu, roster, actions, useWork, useSessions, leaving = fa
         actions.openSession(copy2.id);
       }] : null,
       bot && !isMainBot ? [t("Make Main Bot"), StarLineIcon, () => actions.setMain(bot.id, true)] : null,
-      bot && isMainBot && mainCount > 1 ? [t("Remove Main Bot role"), StarLineIcon, () => actions.setMain(bot.id, false)] : null
+      bot && isMainBot ? [t("Remove Main Bot role"), StarLineIcon, () => actions.setMain(bot.id, false)] : null
     ],
     [
       [t("Copy conversation as Markdown"), CopyIcon, () => {
@@ -83450,10 +83438,11 @@ function apply(ctx) {
   });
   const homeToMainBot = () => {
     const snapshot = roster.getSnapshot();
-    if (!snapshot.ready || !snapshot.mainBotId) return;
+    const homeId = snapshot.mainBotId ?? snapshot.bots?.[0]?.id;
+    if (!snapshot.ready || homeId === void 0) return;
     const main = mainView();
     if (main !== void 0 && snapshot.byId[main] === void 0 && snapshot.roomsById[main] === void 0) {
-      actions.openSession(snapshot.mainBotId);
+      actions.openSession(homeId);
     }
   };
   const ensureBotHome = () => {

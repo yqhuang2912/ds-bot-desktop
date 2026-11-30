@@ -406,9 +406,8 @@ function NetworkSection() {
     mode !== 'custom' && error ? h('div', { className: 'bt-set-note bt-danger', role: 'alert' }, error) : null)
 }
 
-// Multiple Bots can hold the Main Bot role at once; clicking any Bot pill toggles it
-// (the last remaining Main Bot stays selected). When several are selected, the user can
-// pick which one appears as the primary sidebar tile.
+// Clicking a Bot pill toggles its Main Bot role. When several are selected, the user
+// can pick which one appears as the primary sidebar tile.
 function MainBotsSection({ roster, actions, run }) {
   const readOnly = Boolean(roster?.readOnly)
   const mains = (roster.mainBotIds ?? []).map(id => roster.byId[id]).filter(Boolean)
@@ -430,15 +429,13 @@ function MainBotsSection({ roster, actions, run }) {
     h('div', { className: 'bt-main-bots', role: 'group', 'aria-label': t('Main Bots') },
       roster.bots.map((bot) => {
         const isMain = isMainOf(roster, bot.id)
-        const isLastMain = isMain && mains.length <= 1
         return h('button', {
           key: bot.id,
           type: 'button',
           className: 'bt-main-pill',
           'aria-pressed': isMain,
           'data-confirm': confirmed === bot.id ? '' : undefined,
-          disabled: isLastMain || readOnly,
-          title: isLastMain ? t('Keep at least one Main Bot') : undefined,
+          disabled: readOnly,
           onClick: () => toggleMain(bot, isMain),
         },
         h(BotAvatar, { bot, size: 22, badge: false, live: false }),

@@ -229,7 +229,6 @@ export function BotSettingsForm({ bot, roster, actions, run }) {
     return () => clearTimeout(timer)
   }, [confirming])
   const isMainBot = isMainOf(roster, bot.id)
-  const onlyMain = isMainBot && (roster.mainBotIds ?? []).length === 1
   const isTile = roster.mainBotId === bot.id
   const inGroup = (roster.rooms ?? []).some(room => room.members?.includes(bot.id))
   const privateHint = t('Other Bots cannot read its folder, memory or chats, and you approve what it shares with them.')
@@ -296,19 +295,13 @@ export function BotSettingsForm({ bot, roster, actions, run }) {
     roster.memory === false ? null : h(MemoryCard, { bot, actions }),
     h(BotSchedules, { bot, roster, actions }),
     h(Card, null,
-      onlyMain
-        ? h('div', { className: 'bt-set-row bt-bs-row' },
-            h('span', { className: 'bt-set-copy' },
-              h('span', { className: 'bt-bs-label' }, t('Main Bot')),
-              h('span', { className: 'bt-set-hint' }, t('The only Main Bot. To hand the role to another Bot, use Main Bot on the Bots page.'))),
-            h('button', { type: 'button', className: 'bt-soft bt-soft-sm', onClick: () => actions.openSettings('bots') }, t('Change')))
-        : h(SwitchRow, {
-          label: t('Main Bot'),
-          hint: bot.private === true ? t('A private Bot cannot be a Main Bot.') : t('Can create and change Bots, and runs every group chat.'),
-          on: isMainBot,
-          disabled: readOnly || bot.private === true,
-          onChange: on => run(actions.setMain(bot.id, on)),
-        })),
+      h(SwitchRow, {
+        label: t('Main Bot'),
+        hint: bot.private === true ? t('A private Bot cannot be a Main Bot.') : t('Can create and change Bots, and runs every group chat.'),
+        on: isMainBot,
+        disabled: readOnly || bot.private === true,
+        onChange: on => run(actions.setMain(bot.id, on)),
+      })),
     // The Main Bot tile is always first and always shown, like in the context menu.
     h(ChatBackgroundSection, { owner: bot, ownerKind: 'bot', actions, run, Section: Card, disabled: readOnly }),
     isTile ? null : h(Card, { title: t('Sidebar') },

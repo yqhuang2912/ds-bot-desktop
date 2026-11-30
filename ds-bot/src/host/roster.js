@@ -1319,8 +1319,7 @@ export function install(rt) {
   }
 
   // The first Main Bot is the sidebar tile. `replace` gives a Main Bot's place to
-  // another Bot in one step, so the team never has none; `primary` moves a Bot to the
-  // front and keeps the others.
+  // another Bot in one step; `primary` moves a Bot to the front and keeps the others.
   async function setMain(id, main, { primary = false, replace } = {}) {
     const bot = liveBot(id)
     if (bot === undefined) throw new Error('Unknown Bot')
@@ -1329,7 +1328,7 @@ export function install(rt) {
     let next
     if (!main) {
       if (!rt.isMain(id)) return
-      if (others.length === 0) throw new Error('The team needs at least one Main Bot')
+      if (others.length === 0) state.skipMainBotBootstrap = true
       next = others
     } else if (replace !== undefined && replace !== id) {
       const at = others.indexOf(replace)
@@ -1348,7 +1347,7 @@ export function install(rt) {
     }
     state.mainBotIds = next
     if (next[0] && state.bots[next[0]]) delete state.bots[next[0]].sectionId
-    await rt.save()
+    await rt.save({ required: true })
   }
 
   async function deleteBot(id) {
@@ -1464,7 +1463,7 @@ export function install(rt) {
   async function bootstrap() {
     await rt.load()
     void rt.syncModels()
-    if (state.mainBotIds.some(id => rt.botOf(id))) return
+    if (state.skipMainBotBootstrap === true || Object.keys(state.bots).length > 0) return
     // Brand-new installs with no persisted team record the current version silently
     // so first-run onboarding is not interrupted by an upgrade release-notes dialog.
     if (!rt.hasExistingTeamData?.() && state.lastSeenVersion === undefined) {

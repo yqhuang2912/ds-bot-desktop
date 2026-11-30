@@ -320,16 +320,21 @@ test('SettingsDialog opens on Overview, lists 10 nav groups, and switches discre
       assert.equal(findAll(part, n => n.props?.className === 'bt-part-head').length, 0, `part "${part.props['data-part']}" uses its own heading without duplicate outer title`)
     }
 
-    // Team → Bots renders multi-select Main Bots pills (not a single-select dropdown) and keeps >= 1 Main Bot.
+    // Team → Bots saves changes from its Main Bots pills.
     const botsTree = renderPage('bots')
     const mainPills = findAll(botsTree, n => n.type === 'button' && n.props?.className === 'bt-main-pill')
     assert.equal(mainPills.length, 2)
     assert.equal(mainPills[0].props['aria-pressed'], true)
-    assert.equal(mainPills[0].props.disabled, true, 'last remaining Main Bot cannot be unchecked')
+    assert.equal(mainPills[0].props.disabled, false)
+    mainPills[0].props.onClick()
+    assert.deepEqual(mainCalls, [['chief', false]])
+    const zeroMainTree = renderPage('bots', null, { roster: { ...baseRoster, mainBotId: null, mainBotIds: [] } })
+    const zeroMainPills = findAll(zeroMainTree, n => n.type === 'button' && n.props?.className === 'bt-main-pill')
+    assert.deepEqual(zeroMainPills.map(pill => pill.props['aria-pressed']), [false, false])
     assert.equal(mainPills[1].props['aria-pressed'], false)
     assert.equal(mainPills[1].props.disabled, false)
     mainPills[1].props.onClick()
-    assert.deepEqual(mainCalls, [['writer', true]])
+    assert.deepEqual(mainCalls, [['chief', false], ['writer', true]])
 
     // With 2 Main Bots, both can be toggled and Primary tile SelectMenu chooses the first sidebar tile.
     const multiMainTree = renderPage('bots', null, { roster: { ...baseRoster, mainBotIds: ['chief', 'writer'] } })

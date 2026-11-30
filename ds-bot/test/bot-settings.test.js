@@ -38,16 +38,24 @@ function settings(bot, { main = false, rooms = [] } = {}) {
 }
 const bot = { id: 'b', name: 'Writer', role: 'Writer', instructions: '', capabilities: [] }
 
-test('the primary Main Bot keeps its name and avatar editing controls', () => {
+test('the only Main Bot keeps its editing controls and can turn off its role', () => {
   const writes = []
   const chief = { ...bot, id: 'chief', name: 'Chief' }
   const roster = { mainBotId: chief.id, mainBotIds: [chief.id], rooms: [], models: [] }
-  const actions = { updateBot: (id, patch) => writes.push([id, patch]) }
+  const mainChanges = []
+  const actions = {
+    updateBot: (id, patch) => writes.push([id, patch]),
+    setMain: (id, on) => mainChanges.push([id, on]),
+  }
   const nodes = walk(BotSettingsForm({ bot: chief, roster, actions, run: value => value }))
   nodes.find(node => node.type === InlineText && node.props.label === 'Name').props.onSave('Captain')
   assert.equal(nodes.some(node => node.props?.['aria-label'] === 'Edit Bot avatar'), true)
   assert.equal(JSON.stringify(writes), JSON.stringify([['chief', { name: 'Captain' }]]))
-  assert.equal(roster.mainBotId, chief.id)
+  const mainSwitch = nodes.find(node => node.props?.label === 'Main Bot')
+  assert.equal(mainSwitch.props.on, true)
+  assert.equal(mainSwitch.props.disabled, false)
+  mainSwitch.props.onChange(false)
+  assert.deepEqual(mainChanges, [['chief', false]])
 })
 
 test('group photo reset and removal only clear the group avatar', () => {

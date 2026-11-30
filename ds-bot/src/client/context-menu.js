@@ -79,7 +79,6 @@ export function ContextMenu({ menu, roster, actions, useWork, useSessions, leavi
   if (entry === undefined) return null
   const isMainBot = isMainOf(roster, menu.id)
   const isTile = roster.mainBotId === menu.id
-  const mainCount = (roster.mainBotIds ?? []).length
   const deleteLabel = armedDelete
     ? t('Click again to delete')
     : (room ? t('Delete group') : t('Delete'))
@@ -97,7 +96,7 @@ export function ContextMenu({ menu, roster, actions, useWork, useSessions, leavi
       room ? [t('Rename group'), PencilIcon, () => actions.renameBot(room.id)] : null,
       bot ? [t('Duplicate'), DuplicateIcon, async () => { const copy = await actions.duplicateBot(bot.id); actions.openSession(copy.id) }] : null,
       bot && !isMainBot ? [t('Make Main Bot'), StarLineIcon, () => actions.setMain(bot.id, true)] : null,
-      bot && isMainBot && mainCount > 1 ? [t('Remove Main Bot role'), StarLineIcon, () => actions.setMain(bot.id, false)] : null,
+      bot && isMainBot ? [t('Remove Main Bot role'), StarLineIcon, () => actions.setMain(bot.id, false)] : null,
     ],
     [
       [t('Copy conversation as Markdown'), CopyIcon, () => {

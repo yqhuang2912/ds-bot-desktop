@@ -1517,7 +1517,7 @@ function glideOnto(mark, from) {
 // view. Returning a primitive key lets `useLandOnMainBot` depend on the actual landing
 // target instead of re-firing on every unrelated roster poll.
 export function landingPlan({ mainView, roster, isAgentSession, last }) {
-  if (!roster.ready || !roster.mainBotId) return { kind: 'wait', key: 'wait', nextLast: last }
+  if (!roster.ready) return { kind: 'wait', key: 'wait', nextLast: last }
   const [id, blank] = mainView.split('|')
   const bot = id === '' ? undefined : roster.byId[id]
   if (bot !== undefined) {
@@ -1541,18 +1541,19 @@ export function landingPlan({ mainView, roster, isAgentSession, last }) {
   }
   const lastOwner = last?.kind === 'room' ? roster.roomsById[last.id] : last ? roster.byId[last.botId ?? last.id] : undefined
   const lastTarget = lastOwner === undefined ? '' : (last.kind === 'room' ? (lastOwner.sessionId ?? lastOwner.id) : currentPart(lastOwner))
+  const homeId = roster.mainBotId ?? roster.bots?.[0]?.id
+  if (homeId === undefined) return { kind: 'wait', key: 'wait', nextLast: last }
   return {
     kind: 'home',
-    id: roster.mainBotId,
+    id: homeId,
     last,
     delay: last ? 0 : 400,
-    key: `home:${roster.mainBotId}:${last?.id ?? ''}:${last?.sessionId ?? ''}:${lastTarget}`,
+    key: `home:${homeId}:${last?.id ?? ''}:${last?.sessionId ?? ''}:${lastTarget}`,
     nextLast: last,
   }
 }
 
-// Opens the Main Bot whenever the main view holds no Bot conversation, the way
-// The view always lands on a Bot rather than an empty New Session page.
+// Opens a Bot whenever the main view needs a team conversation, preferring the Main Bot.
 // When a Bot's chat moves on to a fresh part, the shell clears the view of the part
 // it archived; the chat then goes on in the Bot's current part instead.
 function useLandOnMainBot(roster, useSessions, actions) {

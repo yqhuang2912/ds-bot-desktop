@@ -528,13 +528,12 @@ test('a Main Bot moves to the front and the others keep their order', async (t) 
   assert.deepEqual((await call('set-main', { id: writer.id, main: false })).value.mainBotIds, [reader.id])
 })
 
-test('set-main keeps one Main Bot and replaces only a Main Bot', async (t) => {
+test('set-main replaces only a Main Bot', async (t) => {
   const { call, stop } = start()
   t.after(stop)
   const chief = (await call('state', {})).value.mainBotId
   const writer = (await call('create-bot', { name: 'Writer' })).value
   const reader = (await call('create-bot', { name: 'Reader' })).value
-  assert.equal((await call('set-main', { id: chief, main: false })).ok, false)
   assert.equal((await call('set-main', { id: writer.id, main: true, replace: reader.id })).ok, false)
   assert.equal((await call('set-main', { id: 'nope', main: true })).ok, false)
   assert.equal((await call('set-main', { id: reader.id, main: false })).ok, true)
@@ -604,6 +603,48 @@ test('a task group keeps its explicit admin and marker after the host reloads', 
     assert.equal(Object.hasOwn(rooms[legacy.id], 'taskGroup'), false)
     assert.equal(rooms[legacy.id].admin, legacy.admin)
     assert.equal(rooms[legacy.id].mode, legacy.mode)
+  } finally {
+    await reloaded.stop()
+  }
+})
+
+test('an existing team can remove its last Main Bot, reload, and explicitly appoint a Main Bot again', async (t) => {
+  const { mainBotIds, ...legacy } = TEAM_WITH_PART
+  const task = { id: 'task', name: 'Task', named: true, members: ['m1', 'w1'], admin: 'w1', mode: 'admin', taskGroup: true }
+  const home = mkdtempSync(join(tmpdir(), 'ds-bot-optional-main-'))
+  t.after(() => rmSync(home, { recursive: true, force: true, maxRetries: 5 }))
+  const options = { home, keepHome: true }
+  const first = start({ ...legacy, mainBotId: mainBotIds[0], rooms: { [task.id]: task } }, options)
+  try {
+    const before = (await first.call('state', {})).value
+    assert.deepEqual(before.mainBotIds, ['m1'])
+    const demoted = await first.call('set-main', { id: 'm1', main: false })
+    assert.equal(demoted.ok, true)
+    assert.deepEqual(demoted.value.mainBotIds, [])
+    const polled = (await first.call('state', {})).value
+    assert.equal(polled.mainBotId, null)
+    assert.deepEqual(polled.bots.map(bot => bot.id).sort(), ['m1', 'w1'])
+    const saved = JSON.parse(readFileSync(join(home, 'state.json'), 'utf8'))
+    assert.deepEqual(saved.mainBotIds, [])
+    assert.equal(saved.skipMainBotBootstrap, true)
+    assert.equal(Object.hasOwn(saved, 'mainBotId'), false)
+    assert.equal(saved.bots.w1.segments[0].sessionId, 'w1')
+  } finally {
+    await first.stop()
+  }
+  const reloaded = start(undefined, options)
+  try {
+    const after = (await reloaded.call('state', {})).value
+    assert.deepEqual(after.mainBotIds, [])
+    assert.equal(after.mainBotId, null)
+    assert.deepEqual(after.bots.map(bot => bot.id).sort(), ['m1', 'w1'])
+    assert.equal(after.rooms[0].admin, 'w1')
+    assert.equal(after.rooms[0].taskGroup, true)
+    assert.equal(after.rooms[0].mode, 'admin')
+    const promoted = await reloaded.call('set-main', { id: 'w1', main: true })
+    assert.equal(promoted.ok, true)
+    assert.deepEqual(promoted.value.mainBotIds, ['w1'])
+    assert.equal(promoted.value.mainBotId, 'w1')
   } finally {
     await reloaded.stop()
   }

@@ -576,10 +576,11 @@ export function apply(ctx) {
   // including a cold start, where no setSurface call ever fires.
   const homeToMainBot = () => {
     const snapshot = roster.getSnapshot()
-    if (!snapshot.ready || !snapshot.mainBotId) return
+    const homeId = snapshot.mainBotId ?? snapshot.bots?.[0]?.id
+    if (!snapshot.ready || homeId === undefined) return
     const main = mainView()
     if (main !== undefined && snapshot.byId[main] === undefined && snapshot.roomsById[main] === undefined) {
-      actions.openSession(snapshot.mainBotId)
+      actions.openSession(homeId)
     }
   }
   const ensureBotHome = () => {
