@@ -984,6 +984,58 @@ test('creating a Bot before the first poll bootstraps only a fresh team', async 
   }
 })
 
+test('legacy empty teams keep their roster empty across restarts and allow manual creation', async (t) => {
+  for (const workspaceId of [undefined, '']) {
+    for (const evidence of ['the old opt-out', 'a private archive']) {
+      await t.test(`${evidence}, workspace ID ${workspaceId === undefined ? 'missing' : 'empty'}`, async (t) => {
+        const home = mkdtempSync(join(tmpdir(), 'ds-bot-legacy-empty-'))
+        t.after(() => rmSync(home, { recursive: true, force: true, maxRetries: 5 }))
+        const archivePath = join(home, 'memory', 'archive', 'retired-private-bot-2026-11-30')
+        const archive = { id: 'retired-private-bot', name: 'Retired private Bot', sessionIds: ['retired-private-bot'], archivePath }
+        const hasArchive = evidence === 'a private archive'
+        const memory = '# Memory\n\n- A private entry from the former team.\n'
+        if (hasArchive) {
+          mkdirSync(archivePath, { recursive: true })
+          writeFileSync(join(archivePath, 'MEMORY.md'), memory)
+        }
+        const team = {
+          version: 1, mainBotIds: [], bots: {}, rooms: {}, workspaceId,
+          ...(hasArchive ? { privateArchives: [archive] } : { skipMainBotBootstrap: true }),
+        }
+        const options = { home, keepHome: true }
+        for (const startingTeam of [team, undefined]) {
+          const { call, stop } = start(startingTeam, options)
+          try {
+            const { ok, value } = await call('state', {})
+            assert.equal(ok, true)
+            assert.deepEqual(value.bots.map(bot => bot.name), [])
+            assert.deepEqual(value.mainBotIds, [])
+            assert.deepEqual(value.privateArchives, hasArchive ? [{ id: archive.id, name: archive.name }] : [])
+            const saved = JSON.parse(readFileSync(join(home, 'state.json'), 'utf8'))
+            assert.deepEqual(saved.bots, {})
+            assert.deepEqual(saved.mainBotIds, [])
+            assert.equal(saved.workspaceId, workspaceId)
+            assert.equal(Object.hasOwn(saved, 'skipMainBotBootstrap'), false)
+            assert.deepEqual(saved.privateArchives, hasArchive ? [archive] : [])
+            if (hasArchive) assert.equal(readFileSync(join(archivePath, 'MEMORY.md'), 'utf8'), memory)
+
+            if (startingTeam === undefined) {
+              const added = await call('create-bot', { name: 'Writer' })
+              assert.equal(added.ok, true)
+              const { value: after } = await call('state', {})
+              assert.deepEqual(after.bots.map(bot => bot.name), ['Writer'])
+              assert.deepEqual(after.mainBotIds, [])
+              assert.deepEqual(after.privateArchives, value.privateArchives)
+            }
+          } finally {
+            await stop()
+          }
+        }
+      })
+    }
+  }
+})
+
 test('a failed Main Bot save leaves the live and restarted team intact, and retry saves', { timeout: 5000 }, async (t) => {
   const home = mkdtempSync(join(tmpdir(), 'ds-bot-main-write-'))
   const statePath = join(home, 'state.json')
