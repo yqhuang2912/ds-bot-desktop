@@ -1,6 +1,6 @@
 import assert from 'node:assert/strict'
 import { spawn } from 'node:child_process'
-import { mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from 'node:fs'
+import { existsSync, mkdirSync, mkdtempSync, readFileSync, readdirSync, rmSync, writeFileSync } from 'node:fs'
 import fsp from 'node:fs/promises'
 import { syncBuiltinESMExports } from 'node:module'
 import { hostname, tmpdir } from 'node:os'
@@ -690,6 +690,101 @@ test('deleting the last member keeps an older team empty across polls and a rest
   assert.equal(value.bots.length, 1)
   assert.equal(value.bots[0].name, 'Chief')
   assert.deepEqual(value.mainBotIds, [value.bots[0].id])
+})
+
+test('deleting the last Bot on an older team preserves its data when workspace setup fails', async (t) => {
+  for (const failure of ['default folder is a file', 'workspace registration fails']) {
+    await t.test(failure, async (t) => {
+      const task = { id: 'step04-task', title: 'Synthetic task', sessionId: 'step04-session', status: 'completed', reportFile: 'step04-task.txt' }
+      const bot = { ...TEAM_WITH_PART.bots.w1, tasks: [task] }
+      const workspaceId = failure === 'default folder is a file' ? undefined : ''
+      const { call, stop, home, rt, ctx, archived } = start({ ...TEAM_WITH_PART, workspaceId, mainBotIds: [], bots: { w1: bot } })
+      t.after(stop)
+      const folder = join(home, 'workspace')
+      const memory = join(home, 'memory', 'bots', bot.id, 'MEMORY.md')
+      const archive = join(home, 'memory', 'archive')
+      const report = join(home, 'task-reports', task.reportFile)
+      const contents = path => existsSync(path) ? readFileSync(path, 'utf8') : null
+      for (const [dir, path, text] of [
+        [join(home, 'memory', 'bots', bot.id), memory, '# Memory\n\n- Synthetic memory\n\n## Index\n'],
+        [join(home, 'task-reports'), report, 'Synthetic task report\n'],
+      ]) {
+        mkdirSync(dir, { recursive: true })
+        writeFileSync(path, text)
+      }
+      const create = ctx.workspaceRegistry.create
+      if (workspaceId === undefined) writeFileSync(folder, 'This is a file')
+      else ctx.workspaceRegistry.create = async () => { throw new Error('Workspace registration failed') }
+
+      const snapshot = () => ({
+        roster: structuredClone(rt.botOf(bot.id)),
+        savedTeam: contents(join(home, 'state.json')),
+        workspaceId: rt.state.workspaceId,
+        memory: contents(memory),
+        memoryArchives: existsSync(archive) ? readdirSync(archive).map(name => contents(join(archive, name, 'MEMORY.md'))) : [],
+        taskReport: contents(report),
+        archivedSessions: [...archived],
+      })
+      assert.equal((await call('state', {})).ok, true)
+      const before = snapshot()
+      const expectedError = workspaceId === undefined ? /EEXIST/ : /Workspace registration failed/
+      const after = []
+      for (let attempt = 0; attempt < 2; attempt += 1) {
+        const result = await call('delete-bot', { id: bot.id })
+        assert.equal(result.ok, false)
+        assert.match(result.error.message, expectedError)
+        assert.equal((await call('memory-view', { botId: bot.id })).ok, true)
+        after.push(snapshot())
+      }
+      assert.deepEqual(after, [before, before])
+
+      if (workspaceId === undefined) rmSync(folder)
+      else ctx.workspaceRegistry.create = create
+      const retried = await call('delete-bot', { id: bot.id })
+      assert.equal(retried.ok, true)
+      assert.deepEqual(retried.value.bots, [])
+      assert.ok(retried.value.workspaceId)
+      assert.equal(contents(memory), null)
+      assert.deepEqual(snapshot().memoryArchives, [before.memory])
+      assert.equal(contents(report), null)
+      assert.deepEqual(archived, ['w1', 'w2', task.sessionId].map(id => [id, { stopActivity: true }]))
+    })
+  }
+})
+
+test('overlapping Bot deletions on an older team prepare the workspace before removing the last Bot', async (t) => {
+  const { call, stop, rt, ctx } = start({ ...TEAM_WITH_PART, mainBotIds: [] })
+  t.after(stop)
+  assert.equal((await call('state', {})).ok, true)
+  const entered = Promise.withResolvers()
+  const released = Promise.withResolvers()
+  const release = rt.releaseBot
+  rt.releaseBot = async (id, parts) => {
+    if (id === 'm1') {
+      entered.resolve()
+      await released.promise
+    }
+    return release(id, parts)
+  }
+  const first = call('delete-bot', { id: 'm1' })
+  await entered.promise
+  const create = ctx.workspaceRegistry.create
+  ctx.workspaceRegistry.create = async () => { throw new Error('Workspace registration failed') }
+  try {
+    const second = await call('delete-bot', { id: 'w1' })
+    assert.equal(second.ok, false)
+    assert.match(second.error.message, /Workspace registration failed/)
+  } finally {
+    released.resolve()
+    await first
+  }
+  assert.equal((await first).ok, true)
+  assert.deepEqual((await call('state', {})).value.bots.map(bot => bot.id), ['w1'])
+  ctx.workspaceRegistry.create = create
+  const last = await call('delete-bot', { id: 'w1' })
+  assert.equal(last.ok, true)
+  assert.ok(last.value.workspaceId)
+  assert.deepEqual(last.value.bots, [])
 })
 
 test('a fresh workspace retries Chief creation if opening its first Session fails', async (t) => {

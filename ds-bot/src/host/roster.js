@@ -1393,6 +1393,9 @@ export function install(rt) {
     if (rt.isMain(id)) throw new Error('A Main Bot cannot be deleted; remove its Main Bot role first')
     deleting.add(id)
     try {
+      const workspaceId = !state.workspaceId && Object.keys(state.bots).every(botId => deleting.has(botId))
+        ? await resolveTeamWorkspace()
+        : undefined
       sentKickoffs.delete(id)
       clearPresetWarnings(id)
       for (const hook of botDeleteHooks) await hook(id)
@@ -1416,9 +1419,7 @@ export function install(rt) {
         archiving: true,
       } : undefined
       await rt.releaseBot(id, [...parts, ...rt.groupSessionsOf(id)])
-      if (!state.workspaceId && Object.keys(state.bots).length === 1) {
-        state.workspaceId = await resolveTeamWorkspace()
-      }
+      if (workspaceId !== undefined && !state.workspaceId) state.workspaceId = workspaceId
       if (closedArchive !== undefined) state.privateArchives = [...(state.privateArchives ?? []).filter(entry => entry.id !== id), closedArchive]
       delete state.bots[id]
       rt.forgetBotRequests?.(id)
