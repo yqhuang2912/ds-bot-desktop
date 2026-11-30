@@ -60,6 +60,7 @@ export function install(rt) {
   const { ctx, defaults, state } = rt
 
   let bootstrapping = null
+  let mainRoleWrite
 
   // Atomically stops all active coordination-db works/calls/waits for a deleted Bot,
   // deleted group, or removed group member, notifies/wakes upstream callers, and aborts
@@ -168,7 +169,7 @@ export function install(rt) {
     return team
   }
 
-  async function ensureWorkspace() {
+  async function resolveTeamWorkspace() {
     if (state.workspaceId && ctx.workspaceRegistry.get(state.workspaceId)) {
       await keepTeamFolder()
       return state.workspaceId
@@ -176,9 +177,16 @@ export function install(rt) {
     const path = rt.defaultTeamFolder()
     await mkdir(path, { recursive: true })
     const workspace = await ctx.workspaceRegistry.resolveByPath(path) ?? await ctx.workspaceRegistry.create(path, 'DS Bot')
-    state.workspaceId = workspace.id
-    await rt.save()
     return workspace.id
+  }
+
+  async function ensureWorkspace() {
+    const id = await resolveTeamWorkspace()
+    if (state.workspaceId !== id) {
+      state.workspaceId = id
+      await rt.save()
+    }
+    return id
   }
 
   // Agent presets: the roster the running DSH serves, as the Bot settings list it. A
@@ -325,7 +333,7 @@ export function install(rt) {
   // unless the folder is already registered as a workspace, which it then joins (#710).
   // `bot` is the Bot the Session speaks for; its own preset applies. A group's own relay
   // Session names no Bot and keeps the standard default.
-  async function createSession(title, { dir, bot, agentPreset } = {}) {
+  async function createSession(title, { dir, bot, agentPreset, workspaceId } = {}) {
     // A Bot's tools run here too; while another dsh holds the team, a new Session would
     // belong to no saved Bot.
     const readOnly = rt.readOnly()
@@ -337,7 +345,7 @@ export function install(rt) {
     const usable = dir !== undefined && await rt.isFolder(dir)
     if (dir !== undefined && !usable) rt.warn('ds-bot: the working folder %s is gone; %s starts in the team workspace', dir, title)
     const known = usable ? await ctx.workspaceRegistry.resolveByPath(dir) : undefined
-    const place = known !== undefined ? { workspaceId: known.id } : usable ? { cwd: dir } : { workspaceId: await ensureWorkspace() }
+    const place = known !== undefined ? { workspaceId: known.id } : usable ? { cwd: dir } : { workspaceId: workspaceId ?? await ensureWorkspace() }
     const { sessionId } = await ctx.sessionController.create({ ...place, ...preset })
     const agent = await rt.resolveAgent(sessionId)
     await ctx.sessionTitle.rename(agent.session, title)
@@ -463,7 +471,9 @@ export function install(rt) {
       if (found) throw new Error(`${path} is in or around the folder of ${found.name}, a private Bot, so ${cleanName} cannot work there`)
     }
     if (!main && (section !== undefined || sectionId !== undefined)) resolveSectionInput({ section, sectionId }, { allowCreate: false })
-    const id = await createSession(cleanName, { dir, bot: { model: modelRef }, agentPreset: presetId })
+    const firstWorkspaceId = main && pickModel ? await resolveTeamWorkspace() : undefined
+    const id = await createSession(cleanName, { dir, bot: { model: modelRef }, agentPreset: presetId, workspaceId: firstWorkspaceId })
+    const firstTeam = firstWorkspaceId !== undefined && !state.workspaceId
     try {
       const resolvedSecId = !main ? resolveSectionInput({ section, sectionId }) : undefined
       state.bots[id] = {
@@ -486,6 +496,7 @@ export function install(rt) {
         packs: [],
       }
       if (main) state.mainBotIds.push(id)
+      if (firstTeam) state.workspaceId = firstWorkspaceId
       const creator = createdBy === 'api:external' ? { name: 'The external API' } : rt.botOf(createdBy)
       const original = rt.botOf(copyOf)
       const language = rt.uiLanguage?.()
@@ -532,6 +543,7 @@ export function install(rt) {
       // The Bot's Session was already made: archive it instead of leaving an orphan.
       delete state.bots[id]
       state.mainBotIds = state.mainBotIds.filter(other => other !== id)
+      if (firstTeam && state.workspaceId === firstWorkspaceId) delete state.workspaceId
       rt.chatOwners.delete(id)
       // A save that another change queued meanwhile still carries this Bot; a later
       // one writes the team without it.
@@ -725,7 +737,11 @@ export function install(rt) {
         effortId = await rt.resolveEffort(effortRef, patch.effort)
       }
     }
-    if (!liveBot(id)) throw new Error('Unknown Bot')
+    if (flag === true) {
+      while (mainRoleWrite !== undefined) await mainRoleWrite
+      if (rt.isMain(id)) throw new Error(`${bot.name} is a Main Bot, so it cannot be private`)
+    }
+    if (liveBot(id) !== bot) throw new Error('Unknown Bot')
     if (patch.name !== undefined) {
       const next = String(patch.name).trim().slice(0, 40)
       const clash = rt.findBot(next)
@@ -771,8 +787,11 @@ export function install(rt) {
       if (browserGrants === null) delete bot.browserGrants
       else bot.browserGrants = browserGrants
     }
-    if (flag === true) bot.private = true
-    else if (flag === false) delete bot.private
+    if (flag === true) {
+      while (mainRoleWrite !== undefined) await mainRoleWrite
+      if (rt.isMain(id)) throw new Error(`${bot.name} is a Main Bot, so it cannot be private`)
+      bot.private = true
+    } else if (flag === false) delete bot.private
     if (presetId !== undefined) {
       if (presetId === null) {
         delete bot.agentPreset
@@ -1320,7 +1339,16 @@ export function install(rt) {
 
   // The first Main Bot is the sidebar tile. `replace` gives a Main Bot's place to
   // another Bot in one step; `primary` moves a Bot to the front and keeps the others.
-  async function setMain(id, main, { primary = false, replace } = {}) {
+  function setMain(id, main, options = {}) {
+    const saving = rt.save({ required: true, prepare: () => prepareMainChange(id, main, options) })
+    const settled = saving.catch(() => {}).finally(() => {
+      if (mainRoleWrite === settled) mainRoleWrite = undefined
+    })
+    mainRoleWrite = settled
+    return saving
+  }
+
+  function prepareMainChange(id, main, { primary = false, replace }) {
     const bot = liveBot(id)
     if (bot === undefined) throw new Error('Unknown Bot')
     if (main && bot.private === true) throw new Error(`${bot.name} is private, so it cannot be a Main Bot`)
@@ -1328,7 +1356,6 @@ export function install(rt) {
     let next
     if (!main) {
       if (!rt.isMain(id)) return
-      if (others.length === 0) state.skipMainBotBootstrap = true
       next = others
     } else if (replace !== undefined && replace !== id) {
       const at = others.indexOf(replace)
@@ -1339,18 +1366,28 @@ export function install(rt) {
     } else {
       next = rt.isMain(id) ? state.mainBotIds : [...others, id]
     }
-    // The sidebar shows every Main Bot, so a hidden Bot would vanish again once demoted.
-    if (main) delete bot.hidden
-    // A held setup greeting says "you are the Main Bot"; it must not go out after demotion.
-    for (const other of state.mainBotIds.filter(other => !next.includes(other))) {
-      if (rt.botOf(other)?.kickoff?.main) delete rt.botOf(other).kickoff
+    const demoted = state.mainBotIds.filter(other => !next.includes(other))
+    const apply = team => {
+      // The sidebar shows every Main Bot, so a hidden Bot would vanish again once demoted.
+      if (main) delete team.bots[id].hidden
+      // A held setup greeting says "you are the Main Bot"; it must not go out after demotion.
+      for (const other of demoted) {
+        if (team.bots[other]?.kickoff?.main) delete team.bots[other].kickoff
+      }
+      team.mainBotIds = next
+      if (next[0] && team.bots[next[0]]) delete team.bots[next[0]].sectionId
     }
-    state.mainBotIds = next
-    if (next[0] && state.bots[next[0]]) delete state.bots[next[0]].sectionId
-    await rt.save({ required: true })
+    const bots = { ...state.bots }
+    for (const changed of new Set([id, next[0], ...demoted])) {
+      if (changed && bots[changed]) bots[changed] = { ...bots[changed] }
+    }
+    const snapshot = { bots, mainBotIds: next }
+    apply(snapshot)
+    return { snapshot, commit: () => apply(state) }
   }
 
   async function deleteBot(id) {
+    while (mainRoleWrite !== undefined) await mainRoleWrite
     const bot = liveBot(id)
     if (bot === undefined) throw new Error('Unknown Bot')
     if (rt.isMain(id)) throw new Error('A Main Bot cannot be deleted; remove its Main Bot role first')
@@ -1379,6 +1416,9 @@ export function install(rt) {
         archiving: true,
       } : undefined
       await rt.releaseBot(id, [...parts, ...rt.groupSessionsOf(id)])
+      if (!state.workspaceId && Object.keys(state.bots).length === 1) {
+        state.workspaceId = await resolveTeamWorkspace()
+      }
       if (closedArchive !== undefined) state.privateArchives = [...(state.privateArchives ?? []).filter(entry => entry.id !== id), closedArchive]
       delete state.bots[id]
       rt.forgetBotRequests?.(id)
@@ -1463,16 +1503,17 @@ export function install(rt) {
   async function bootstrap() {
     await rt.load()
     void rt.syncModels()
-    if (state.skipMainBotBootstrap === true || Object.keys(state.bots).length > 0) return
+    if (bootstrapping !== null) return bootstrapping
+    if (rt.hasExistingTeamData() || state.workspaceId || Object.keys(state.bots).length > 0) return
     // Brand-new installs with no persisted team record the current version silently
     // so first-run onboarding is not interrupted by an upgrade release-notes dialog.
-    if (!rt.hasExistingTeamData?.() && state.lastSeenVersion === undefined) {
+    if (state.lastSeenVersion === undefined) {
       const current = rt.currentReleaseVersion?.()
       if (current) state.lastSeenVersion = current
     }
     // Only the team's first Main Bot is stored as the DeepSeek whale; other Bots get a
     // look from their id, and a Bot made Main Bot later keeps its own.
-    bootstrapping ??= createBot({ name: defaults.mainName, role: defaults.mainRole, main: true, color: 'deepseek', avatar: { shape: 'whale' }, pickModel: true })
+    bootstrapping = createBot({ name: defaults.mainName, role: defaults.mainRole, main: true, color: 'deepseek', avatar: { shape: 'whale' }, pickModel: true })
       .finally(() => { bootstrapping = null })
     await bootstrapping
   }

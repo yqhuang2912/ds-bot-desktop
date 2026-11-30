@@ -314,6 +314,10 @@ export function install(rt) {
     for (const key of Object.keys(state)) delete state[key]
     Object.assign(state, JSON.parse(EMPTY), parsed ?? {})
     let migrated = !hadCapabilities
+    if (Object.hasOwn(state, 'skipMainBotBootstrap')) {
+      delete state.skipMainBotBootstrap
+      migrated = true
+    }
     if (state.lastSeenVersion !== undefined) {
       const cleanVersion = cleanSemver(state.lastSeenVersion)
       if (cleanVersion === null) {
@@ -897,19 +901,23 @@ export function install(rt) {
   }
 
   let queued
-  const save = ({ required = false } = {}) => {
+  const save = ({ required = false, prepare } = {}) => {
     if (stopped) return required ? Promise.reject(new Error('The Bot team cannot be saved after this host stopped.')) : writing
     indexSessions()
     // A reading host keeps the file's revision, so its window does not skip the next change.
     if (!writable()) return required ? Promise.reject(new Error(`This host cannot save the Bot team: ${readOnly()}`)) : writing
     // A save made while another waits in the queue joins it: that write takes its
     // snapshot when it runs, so it already holds this caller's change.
-    const joined = queued !== undefined
     const epoch = lockEpoch
-    queued ??= queueWrite()
     const settle = skipped => {
       if (skipped !== undefined && required) throw new Error(`This host cannot save the Bot team: ${skipped}`)
     }
+    if (prepare !== undefined) {
+      queued = undefined
+      return queueWrite(prepare, epoch).then(settle)
+    }
+    const joined = queued !== undefined
+    queued ??= queueWrite()
     // A caller that joined would have had a write of its own, so a shared write
     // that failed (e.g. a rename blocked on Windows) gets one more try for it. Not
     // once an adopt replaced or is about to replace the state: that state lacks the
@@ -921,7 +929,7 @@ export function install(rt) {
       return queued.then(settle)
     })
   }
-  const queueWrite = () => {
+  const queueWrite = (prepare, requestedEpoch) => {
     const run = writing.then(async () => {
       if (queued === job) queued = undefined
       // Re-check writability once the queued write runs: an adopt queued before
@@ -930,12 +938,19 @@ export function install(rt) {
         warnReadOnly()
         return readOnly()
       }
+      if (prepare !== undefined && lockEpoch !== requestedEpoch) {
+        throw new Error('The Bot team changed before this update could be saved.')
+      }
+      const change = prepare?.()
+      if (prepare !== undefined && change === undefined) return
       // The snapshot is taken here, so a save made while an adopt was pending
       // writes the adopted state, not the stale one it had.
       const epoch = lockEpoch
-      state.revision += 1
-      if (state.exchanges.length > MAX_EXCHANGES) state.exchanges = state.exchanges.slice(-MAX_EXCHANGES)
-      const snapshot = JSON.stringify(state)
+      const revision = state.revision + 1
+      const diskState = change === undefined ? state : { ...state, ...change.snapshot }
+      diskState.revision = revision
+      if (diskState.exchanges.length > MAX_EXCHANGES) diskState.exchanges = diskState.exchanges.slice(-MAX_EXCHANGES)
+      const snapshot = JSON.stringify(diskState)
       const temp = `${statePath}.${process.pid}.${randomUUID().slice(0, 8)}.tmp`
       try {
         await mkdir(home, { recursive: true })
@@ -962,6 +977,10 @@ export function install(rt) {
         ensureLock()
         await replaceFile(temp, statePath, ensureLock)
         seen = stamp()
+        if (change !== undefined) {
+          change.commit()
+          state.revision = revision
+        }
         rt.capabilitiesStateSaved?.()
         for (const listener of savedListeners) {
           try { listener() } catch (error) { warn('ds-bot: saved listener failed: %s', error) }

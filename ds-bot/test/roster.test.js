@@ -626,7 +626,7 @@ test('an existing team can remove its last Main Bot, reload, and explicitly appo
     assert.deepEqual(polled.bots.map(bot => bot.id).sort(), ['m1', 'w1'])
     const saved = JSON.parse(readFileSync(join(home, 'state.json'), 'utf8'))
     assert.deepEqual(saved.mainBotIds, [])
-    assert.equal(saved.skipMainBotBootstrap, true)
+    assert.equal(Object.hasOwn(saved, 'skipMainBotBootstrap'), false)
     assert.equal(Object.hasOwn(saved, 'mainBotId'), false)
     assert.equal(saved.bots.w1.segments[0].sessionId, 'w1')
   } finally {
@@ -645,6 +645,146 @@ test('an existing team can remove its last Main Bot, reload, and explicitly appo
     assert.equal(promoted.ok, true)
     assert.deepEqual(promoted.value.mainBotIds, ['w1'])
     assert.equal(promoted.value.mainBotId, 'w1')
+  } finally {
+    await reloaded.stop()
+  }
+})
+
+test('polling an older team with zero Main Bots keeps its ordinary Bot', async (t) => {
+  const { call, stop } = start({ ...TEAM_WITH_PART, mainBotIds: [], bots: { w1: TEAM_WITH_PART.bots.w1 } })
+  t.after(stop)
+  const { value } = await call('state', {})
+  assert.deepEqual(value.mainBotIds, [])
+  assert.deepEqual(value.bots.map(bot => bot.id), ['w1'])
+})
+
+test('deleting the last member keeps an older team empty across polls and a restart', async (t) => {
+  for (const workspaceId of ['saved-workspace', undefined]) {
+    const home = mkdtempSync(join(tmpdir(), 'ds-bot-empty-team-'))
+    t.after(() => rmSync(home, { recursive: true, force: true, maxRetries: 5 }))
+    const options = { home, keepHome: true }
+    const first = start({ ...TEAM_WITH_PART, workspaceId, mainBotIds: [], bots: { w1: TEAM_WITH_PART.bots.w1 } }, options)
+    try {
+      assert.equal((await first.call('delete-bot', { id: 'w1' })).ok, true)
+      const { value } = await first.call('state', {})
+      assert.deepEqual(value.mainBotIds, [])
+      assert.deepEqual(value.bots, [])
+      assert.ok(value.workspaceId)
+      if (workspaceId !== undefined) assert.equal(value.workspaceId, workspaceId)
+    } finally {
+      await first.stop()
+    }
+    const reloaded = start(undefined, options)
+    try {
+      const { value } = await reloaded.call('state', {})
+      assert.deepEqual(value.mainBotIds, [])
+      assert.deepEqual(value.bots, [])
+    } finally {
+      await reloaded.stop()
+    }
+  }
+
+  const fresh = start({ version: 1, mainBotIds: [], bots: {}, rooms: {}, revision: 1 })
+  t.after(fresh.stop)
+  const { value } = await fresh.call('state', {})
+  assert.equal(value.bots.length, 1)
+  assert.equal(value.bots[0].name, 'Chief')
+  assert.deepEqual(value.mainBotIds, [value.bots[0].id])
+})
+
+test('a fresh workspace retries Chief creation if opening its first Session fails', async (t) => {
+  const { call, stop, ctx } = start()
+  t.after(stop)
+  const create = ctx.sessionController.create
+  ctx.sessionController.create = async () => { throw new Error('Session unavailable') }
+  assert.equal((await call('state', {})).ok, false)
+  ctx.sessionController.create = create
+  const { value } = await call('state', {})
+  assert.equal(value.bots[0].name, 'Chief')
+  assert.deepEqual(value.mainBotIds, [value.bots[0].id])
+})
+
+test('creating a Bot before the first poll bootstraps only a fresh team', async (t) => {
+  for (const existing of [true, false]) {
+    const { call, stop } = start(existing ? { version: 1, mainBotIds: [], bots: {}, workspaceId: 'saved-workspace' } : undefined)
+    t.after(stop)
+    const added = await call('create-bot', { name: 'Writer' })
+    assert.equal(added.ok, true)
+    const { value } = await call('state', {})
+    assert.deepEqual(value.bots.map(bot => bot.name).sort(), existing ? ['Writer'] : ['Chief', 'Writer'])
+    assert.deepEqual(value.mainBotIds, existing ? [] : [value.bots.find(bot => bot.name === 'Chief').id])
+  }
+})
+
+test('a failed Main Bot save leaves the live and restarted team intact, and retry saves', { timeout: 5000 }, async (t) => {
+  const home = mkdtempSync(join(tmpdir(), 'ds-bot-main-write-'))
+  const statePath = join(home, 'state.json')
+  const rename = fsp.rename
+  let failWrite = false
+  let entered
+  let release
+  const atRename = new Promise(resolve => { entered = resolve })
+  const gate = new Promise(resolve => { release = resolve })
+  fsp.rename = async (from, to) => {
+    if (failWrite && to === statePath) {
+      failWrite = false
+      entered()
+      await gate
+      throw Object.assign(new Error('Main Bot disk error'), { code: 'EIO' })
+    }
+    return rename(from, to)
+  }
+  syncBuiltinESMExports()
+  t.after(() => {
+    fsp.rename = rename
+    syncBuiltinESMExports()
+    rmSync(home, { recursive: true, force: true, maxRetries: 5 })
+  })
+  const options = { home, keepHome: true }
+  const kickoff = { main: true, text: 'Held Main Bot greeting', from: null }
+  const first = start({ ...TEAM_WITH_PART, bots: { ...TEAM_WITH_PART.bots, m1: { ...TEAM_WITH_PART.bots.m1, kickoff } } }, options)
+  const change = { id: 'm1', main: false }
+  try {
+    const { value: before } = await first.call('state', {})
+    failWrite = true
+    const demotion = first.call('set-main', change)
+    await atRename
+    const { value: during } = await first.call('state', {})
+    assert.deepEqual(during.mainBotIds, ['m1'])
+    assert.equal(during.revision, before.revision)
+    release()
+    const failed = await demotion
+    assert.equal(failed.ok, false)
+    assert.equal(failed.error.code, 'bot/internal')
+    assert.match(failed.error.message, /Main Bot disk error/)
+    const { value: after } = await first.call('state', {})
+    assert.deepEqual(after.mainBotIds, ['m1'])
+    assert.equal(after.revision, before.revision)
+    assert.deepEqual(first.rt.botOf('m1').kickoff, kickoff)
+    const saved = JSON.parse(readFileSync(statePath, 'utf8'))
+    assert.deepEqual(saved.mainBotIds, ['m1'])
+    assert.deepEqual(saved.bots.m1.kickoff, kickoff)
+
+    failWrite = true
+    const failedRetry = await first.call('set-main', change)
+    assert.equal(failedRetry.ok, false)
+    assert.match(failedRetry.error.message, /Main Bot disk error/)
+  } finally {
+    release()
+    await first.stop()
+  }
+  const reloaded = start(undefined, options)
+  try {
+    const { value } = await reloaded.call('state', {})
+    assert.deepEqual(value.mainBotIds, ['m1'])
+    assert.deepEqual(reloaded.rt.botOf('m1').kickoff, kickoff)
+    const retried = await reloaded.call('set-main', change)
+    assert.equal(retried.ok, true)
+    assert.deepEqual(retried.value.mainBotIds, [])
+    assert.equal(reloaded.rt.botOf('m1').kickoff, undefined)
+    const saved = JSON.parse(readFileSync(statePath, 'utf8'))
+    assert.deepEqual(saved.mainBotIds, [])
+    assert.equal(saved.bots.m1.kickoff, undefined)
   } finally {
     await reloaded.stop()
   }
