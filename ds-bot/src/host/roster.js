@@ -373,7 +373,7 @@ export function install(rt) {
   // its name was checked. The name is held from the check until the create ends, so a
   // create or rename that runs meanwhile cannot take it too.
   const held = { bot: new Set(), room: new Set() }
-  const pendingBotWrites = new Set()
+  const pendingBotWrites = new Map()
   // deleteBot waits for the Bot's memory archive and running turns before removing it
   // from state.bots; while it is on its way out, no group or Bot change treats it as
   // alive, and a second deleteBot does not start.
@@ -523,11 +523,11 @@ export function install(rt) {
         .catch(error => rt.warn('ds-bot: scoped tools for %s not applied: %s', cleanName, error))
       if (modelRef === undefined) bot.kickoff = greeting
       const saving = rt.save()
-      pendingBotWrites.add(saving)
+      pendingBotWrites.set(id, saving)
       try {
         await saving
       } finally {
-        pendingBotWrites.delete(saving)
+        pendingBotWrites.delete(id)
       }
       // The Session was resolved before the Bot existed, so its scoped tools land now.
       await scopeTools()
@@ -1392,16 +1392,14 @@ export function install(rt) {
   }
 
   async function deleteBot(id) {
-    while (mainRoleWrite !== undefined || pendingBotWrites.size > 0) {
-      if (mainRoleWrite !== undefined) await mainRoleWrite
-      else await Promise.allSettled(pendingBotWrites)
-    }
-    const bot = liveBot(id)
+    if (pendingBotWrites.size > 0) await Promise.allSettled(pendingBotWrites.values())
+    while (mainRoleWrite !== undefined) await mainRoleWrite
+    const bot = pendingBotWrites.has(id) ? undefined : liveBot(id)
     if (bot === undefined) throw new Error('Unknown Bot')
     if (rt.isMain(id)) throw new Error('A Main Bot cannot be deleted; remove its Main Bot role first')
     deleting.add(id)
     try {
-      const workspaceId = !state.workspaceId && Object.keys(state.bots).every(botId => deleting.has(botId))
+      const workspaceId = !state.workspaceId && Object.keys(state.bots).every(botId => deleting.has(botId) || pendingBotWrites.has(botId))
         ? await resolveTeamWorkspace()
         : undefined
       sentKickoffs.delete(id)

@@ -791,19 +791,26 @@ test('overlapping Bot deletions on an older team prepare the workspace before re
   assert.deepEqual(last.value.bots, [])
 })
 
-test('deleting the last Bot preserves its data when a concurrent creation rolls back', { timeout: 5000 }, async (t) => {
+test('deleting the last Bot preserves its data when a concurrent creation rolls back', { timeout: 5000 }, t => checkDeleteCreateRollback(t, false))
+
+test('deleting the last Bot disregards a creation that starts during the wait and rolls back', { timeout: 5000 }, t => checkDeleteCreateRollback(t, true))
+
+async function checkDeleteCreateRollback(t, startLaterCreation) {
   const task = { id: 'step04-task', title: 'Synthetic task', sessionId: 'step04-session', status: 'completed', reportFile: 'step04-task.txt' }
   const bot = { ...TEAM_WITH_PART.bots.w1, tasks: [task] }
   const fixture = mkdtempSync(join(tmpdir(), 'ds-bot-delete-create-'))
   const home = join(fixture, 'team')
   mkdirSync(home)
   const { call, stop, rt, archived } = start({ ...TEAM_WITH_PART, mainBotIds: [], bots: { w1: bot } }, { home })
-  const atRename = Promise.withResolvers()
-  const finishRename = Promise.withResolvers()
+  const writes = Array.from({ length: startLaterCreation ? 2 : 1 }, () => ({
+    atRename: Promise.withResolvers(),
+    finishRename: Promise.withResolvers(),
+  }))
   const atDelete = Promise.withResolvers()
+  const atRelease = Promise.withResolvers()
   const rename = fsp.rename
   t.after(async () => {
-    finishRename.resolve()
+    for (const write of writes) write.finishRename.resolve()
     fsp.rename = rename
     syncBuiltinESMExports()
     await stop()
@@ -830,16 +837,16 @@ test('deleting the last Bot preserves its data when a concurrent creation rolls 
     memory: contents(memory),
     memoryArchives: existsSync(archive) ? readdirSync(archive) : [],
     taskReport: contents(report),
-    archivedSessions: archived.filter(([id]) => id !== 's1'),
+    archivedSessions: archived.filter(([id]) => id !== 's1' && id !== 's2'),
   })
   const before = snapshot()
 
-  let failWrite = true
+  let nextWrite = 0
   fsp.rename = async (from, to) => {
-    if (failWrite && to === statePath) {
-      failWrite = false
-      atRename.resolve()
-      await finishRename.promise
+    if (to === statePath && nextWrite < writes.length) {
+      const write = writes[nextWrite++]
+      write.atRename.resolve()
+      await write.finishRename.promise
       throw Object.assign(new Error('New Bot disk error'), { code: 'EIO' })
     }
     return rename(from, to)
@@ -851,27 +858,106 @@ test('deleting the last Bot preserves its data when a concurrent creation rolls 
     atDelete.resolve()
     return deletion
   }
-  const creation = call('create-bot', { name: 'Pending Bot', workDir })
+  const creations = [call('create-bot', { name: 'Pending Bot', workDir })]
   const releaseBot = rt.releaseBot
   rt.releaseBot = async (...args) => {
-    await creation
+    atRelease.resolve()
+    await Promise.all(creations)
     return releaseBot(...args)
   }
 
-  await atRename.promise
+  await writes[0].atRename.promise
   assert.equal(rt.botOf('s1').name, 'Pending Bot')
   const deletion = call('delete-bot', { id: bot.id })
   await atDelete.promise
-  finishRename.resolve()
-  const [created, deleted] = await Promise.all([creation, deletion])
-  assert.equal(created.ok, false)
-  assert.match(created.error.message, /New Bot disk error/)
+  if (startLaterCreation) {
+    creations.push(call('create-bot', { name: 'Later Pending Bot', workDir }))
+    await until(() => rt.botOf('s2')?.name === 'Later Pending Bot')
+    writes[0].finishRename.resolve()
+    await writes[1].atRename.promise
+    await Promise.race([deletion, atRelease.promise])
+    writes[1].finishRename.resolve()
+  } else {
+    writes[0].finishRename.resolve()
+  }
+  const [deleted, ...created] = await Promise.all([deletion, ...creations])
+  for (const result of created) {
+    assert.equal(result.ok, false)
+    assert.match(result.error.message, /New Bot disk error/)
+  }
   await rt.save()
   assert.deepEqual({
     ok: deleted.ok,
     workspaceError: /EEXIST/.test(deleted.error?.message ?? ''),
     ...snapshot(),
   }, { ok: false, workspaceError: true, ...before })
+}
+
+test('deletion enters cleanup after its first write batch while new Bots keep saving', { timeout: 5000 }, async (t) => {
+  const { call, stop, rt, home } = start({ ...TEAM_WITH_PART, mainBotIds: [], workspaceId: 'saved-workspace' })
+  const statePath = join(home, 'state.json')
+  const workDir = mkdtempSync(join(tmpdir(), 'ds-bot-delete-progress-'))
+  const writes = Array.from({ length: 5 }, (_, index) => ({
+    id: `s${index + 1}`,
+    name: `New Bot ${index + 1}`,
+    atRename: Promise.withResolvers(),
+    finishRename: Promise.withResolvers(),
+  }))
+  const rename = fsp.rename
+  t.after(async () => {
+    for (const write of writes) write.finishRename.resolve()
+    fsp.rename = rename
+    syncBuiltinESMExports()
+    await stop()
+    rmSync(workDir, { recursive: true, force: true, maxRetries: 5 })
+  })
+  assert.equal((await call('state', {})).ok, true)
+  await rt.save()
+
+  let nextWrite = 0
+  fsp.rename = async (from, to) => {
+    const write = writes[nextWrite]
+    if (write !== undefined && to === statePath && JSON.parse(readFileSync(from, 'utf8')).bots[write.id]?.name === write.name) {
+      nextWrite += 1
+      write.atRename.resolve()
+      await write.finishRename.promise
+    }
+    return rename(from, to)
+  }
+  syncBuiltinESMExports()
+  const atDelete = Promise.withResolvers()
+  const deleteBot = rt.deleteBot
+  rt.deleteBot = id => {
+    const deletion = deleteBot(id)
+    atDelete.resolve()
+    return deletion
+  }
+  let finishedBatches = 0
+  let batchesBeforeCleanup
+  rt.onBotDelete(() => { batchesBeforeCleanup = finishedBatches })
+
+  const create = write => call('create-bot', { name: write.name, workDir })
+  const creations = [create(writes[0])]
+  await writes[0].atRename.promise
+  const deletion = call('delete-bot', { id: 'w1' })
+  await atDelete.promise
+  for (const [index, write] of writes.entries()) {
+    const next = writes[index + 1]
+    if (next !== undefined) {
+      creations.push(create(next))
+      await until(() => rt.botOf(next.id)?.name === next.name)
+    }
+    finishedBatches += 1
+    write.finishRename.resolve()
+    assert.equal((await creations[index]).ok, true)
+    if (next !== undefined) await next.atRename.promise
+  }
+
+  assert.equal((await deletion).ok, true)
+  assert.equal(batchesBeforeCleanup, 1)
+  const saved = JSON.parse(readFileSync(statePath, 'utf8')).bots
+  assert.equal(saved.w1, undefined)
+  assert.deepEqual(writes.map(write => saved[write.id]?.name), writes.map(write => write.name))
 })
 
 test('a fresh workspace retries Chief creation if opening its first Session fails', async (t) => {
