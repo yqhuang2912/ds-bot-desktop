@@ -4,6 +4,8 @@ import { test } from 'node:test'
 import { dirname, join } from 'node:path'
 import { fileURLToPath } from 'node:url'
 import { build } from 'esbuild'
+import * as React from 'react'
+import { renderToStaticMarkup } from 'react-dom/server'
 import { makeStatefulReact as makeMountAwareReact } from './stateful-react.js'
 
 const repoRoot = dirname(dirname(dirname(fileURLToPath(import.meta.url))))
@@ -453,7 +455,7 @@ test('Task group creation opens the room only while the submitting form is activ
         const named = findAll(render(), node => node.type === 'input' && node.props.placeholder === 'Name after members')[0]
         named.props.onChange({ target: { value: 'Delayed group' } })
         button(render(), 'Create group chat').props.onClick()
-        assert.deepEqual(submitted, [{ members: ['chief', 'writer'], admin: 'chief', greet: true, name: 'Delayed group' }])
+        assert.deepEqual(submitted, [{ members: ['chief', 'writer'], admin: 'chief', greet: true, taskGroup: true, name: 'Delayed group' }])
 
         let botName
         if (scenario === 'cancels and drafts a Bot') {
@@ -485,6 +487,32 @@ test('Task group creation opens the room only while the submitting form is activ
       }
     }))
   }
+})
+
+test('Only a marked task group shows its current admin as account manager in the chat header', async () => {
+  const code = await loadBundle("export { HeaderPill } from './src/client/header.js'")
+  const mod = { exports: {} }
+  new Function('module', 'exports', 'require', code)(mod, mod.exports, id => (
+    id === '@deepseek-ai/dsh-client-ui-primitives' ? primitivesStub : id === 'react-dom' ? { createPortal: el => el } : React
+  ))
+  const { HeaderPill } = mod.exports
+  const empty = select => select({})
+  const room = { ...baseRoster.roomsById.r1, admin: 'writer' }
+  const render = currentRoom => renderToStaticMarkup(React.createElement(HeaderPill, {
+    sessionId: room.id,
+    useRoster: select => select({ ...baseRoster, roomsById: { [room.id]: currentRoom } }),
+    useSessions: select => select({ byId: {} }),
+    useSessionStatus: select => select(new Map()),
+    useSession: empty, useActivity: empty, useUi: empty, useTurnClock: empty, useLive: empty,
+    actions: {},
+  }))
+  const marked = render({ ...room, taskGroup: true })
+  assert.match(marked, />Account manager · Writer</)
+  assert.doesNotMatch(marked, /Account manager · Chief/)
+  assert.match(render({ ...room, taskGroup: true, admin: 'chief' }), />Account manager · Chief</)
+  assert.doesNotMatch(render({ ...room, taskGroup: true, admin: null }), /Account manager/)
+  assert.doesNotMatch(render(room), /Account manager/)
+  assert.doesNotMatch(render({ ...room, taskGroup: false }), /Account manager/)
 })
 
 test('Settings search opens as a palette from the rail or ⌘K, finds settings, Bots and models, and Escape closes it before Settings', async () => {

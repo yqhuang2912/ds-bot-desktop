@@ -181,19 +181,24 @@ export function HeaderPill({ sessionId, useRoster, useSessions, useSessionStatus
     else delete document.body.dataset.btGoal
     return () => { delete document.body.dataset.btGoal }
   }, [podRows])
+  const manager = !away && room?.taskGroup === true ? roster.byId[room.admin] : undefined
+  const managerLabel = manager ? t('Account manager · {name}', { name: manager.name }) : undefined
+  const pillTitle = goalShown
+    ? h('span', { className: 'bt-pill-swap' },
+      h('span', { className: 'bt-pill-goal' }, h('span', { className: 'bt-pill-ico', 'aria-hidden': true }, h(GoalIcon)), h('span', { className: 'bt-pill-title' }, view.title)),
+      h('span', { className: 'bt-pill-name' }, name))
+    : h('span', { className: 'bt-pill-name' }, away ? t('Back to chat') : bot?.name ?? room?.name ?? (title || t('New chat')), !away && bot?.engine ? h(AgentBadge, { engine: bot.engine }) : null)
   const pill = h('button', {
     type: 'button', className: 'bt-pill', 'aria-expanded': away ? undefined : detailsOpen, 'data-memory': memoryNotice ? 'updated' : undefined,
     'aria-label': away ? t('Back to chat') : memoryNotice ? t('Memory updated. Open {name}\'s memory', { name: roster.byId[changed]?.name ?? name }) : t('View conversation details'),
+    'aria-description': managerLabel,
     title: away ? name : undefined,
     onClick: () => (away ? selectView('chat') : memoryNotice ? actions.openMemory(changed) : actions.toggleDetails(sessionId)),
   },
     bot ? h(BotAvatar, { bot, size: 24, state: botMarkState, badge: false })
       : room ? h(RoomAvatar, { room, roster, size: 24 }) : null,
-    goalShown
-      ? h('span', { className: 'bt-pill-swap' },
-        h('span', { className: 'bt-pill-goal' }, h('span', { className: 'bt-pill-ico', 'aria-hidden': true }, h(GoalIcon)), h('span', { className: 'bt-pill-title' }, view.title)),
-        h('span', { className: 'bt-pill-name' }, name))
-      : h('span', { className: 'bt-pill-name' }, away ? t('Back to chat') : bot?.name ?? room?.name ?? (title || t('New chat')), !away && bot?.engine ? h(AgentBadge, { engine: bot.engine }) : null),
+    managerLabel ? h('span', { className: 'bt-pill-group-title' }, pillTitle,
+      h('span', { className: 'bt-pill-manager', title: managerLabel }, managerLabel)) : pillTitle,
     goalShown && view?.number !== undefined ? h('span', { className: 'bt-pill-count' }, `${view.number}/${view.count}`) : null,
     h(MemoryNotice, { shown: memoryNotice }),
     h('span', { className: 'bt-pill-go', 'aria-hidden': true }, h(GoArrow)))

@@ -728,6 +728,7 @@ export const DE = {
   'Copy conversation as Markdown': 'Chatverlauf als Markdown kopieren',
   'This conversation is not part of your Bot team.': 'Dieser Chat gehört nicht zu deinem Bot-Team.',
   'Admin {name}': 'Admin {name}',
+  'Account manager · {name}': 'Kundenbetreuung · {name}',
   'No admin': 'Kein Admin',
   'Bot name': 'Bot-Name',
   'Group name': 'Gruppenname',

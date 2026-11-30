@@ -503,7 +503,7 @@ function TaskGroupForm({ roster, actions, run, onCancel, close }) {
     return () => { active.current = false }
   }, [])
   return h('div', { className: 'bt-settings-form' }, h(NewGroupForm, {
-    roster, actions, run, onCancel,
+    roster, actions, run, onCancel, taskGroup: true,
     onCreated: room => {
       if (!active.current) return
       close()

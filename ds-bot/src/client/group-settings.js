@@ -162,7 +162,7 @@ export function GroupSettingsForm({ room, roster, actions, run, onDeleted }) {
 
 // A new group chat from Settings: its admin first, then the other members, then a name
 // if the member names will not do.
-export function NewGroupForm({ roster, actions, run, onCreated, onCancel }) {
+export function NewGroupForm({ roster, actions, run, onCreated, onCancel, taskGroup }) {
   const [admin, setAdmin] = useState(null)
   const [members, setMembers] = useState([])
   const [name, setName] = useState('')
@@ -173,7 +173,11 @@ export function NewGroupForm({ roster, actions, run, onCreated, onCancel }) {
     if (busy || admin === null || members.length === 0) return
     setBusy(true)
     let room
-    const done = await run(actions.createRoom([admin, ...members], { admin, greet: true, ...(name.trim() ? { name: name.trim() } : {}) }).then((value) => { room = value }))
+    const done = await run(actions.createRoom([admin, ...members], {
+      admin, greet: true,
+      ...(taskGroup ? { taskGroup: true } : {}),
+      ...(name.trim() ? { name: name.trim() } : {}),
+    }).then((value) => { room = value }))
     if (done && room) onCreated(room)
     else setBusy(false)
   }

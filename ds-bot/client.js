@@ -639,6 +639,7 @@ var init_zh = __esm({
       "Copy conversation as Markdown": "把对话复制为 Markdown",
       "This conversation is not part of your Bot team.": "这个对话不属于你的 Bot 团队。",
       "Admin {name}": "管理员 {name}",
+      "Account manager · {name}": "本群客户经理 · {name}",
       "No admin": "无管理员",
       "Bot name": "Bot 名字",
       "Group name": "群名",
@@ -4181,6 +4182,7 @@ var init_ja = __esm({
       "Copy conversation as Markdown": "会話を Markdown としてコピー",
       "This conversation is not part of your Bot team.": "この会話はあなたの Bot チームのものではありません。",
       "Admin {name}": "管理者 {name}",
+      "Account manager · {name}": "顧客担当 · {name}",
       "No admin": "管理者なし",
       "Bot name": "Bot の名前",
       "Group name": "グループ名",
@@ -8081,6 +8083,7 @@ var init_ko = __esm({
       "Copy conversation as Markdown": "대화를 Markdown으로 복사",
       "This conversation is not part of your Bot team.": "이 대화는 현재 Bot 팀에 속해 있지 않습니다.",
       "Admin {name}": "관리자 {name}",
+      "Account manager · {name}": "고객 담당자 · {name}",
       "No admin": "관리자 없음",
       "Bot name": "Bot 이름",
       "Group name": "그룹 이름",
@@ -12017,6 +12020,7 @@ var init_es = __esm({
       "Copy conversation as Markdown": "Copiar conversación como Markdown",
       "This conversation is not part of your Bot team.": "Esta conversación no forma parte de tu equipo de Bots.",
       "Admin {name}": "Administrador {name}",
+      "Account manager · {name}": "Responsable de cuenta · {name}",
       "No admin": "Sin administrador",
       "Bot name": "Nombre del Bot",
       "Group name": "Nombre del grupo",
@@ -15944,6 +15948,7 @@ var init_fr = __esm({
       "Copy conversation as Markdown": "Copier la discussion en Markdown",
       "This conversation is not part of your Bot team.": "Cette discussion ne fait pas partie de votre équipe de Bots.",
       "Admin {name}": "Admin {name}",
+      "Account manager · {name}": "Gestionnaire de compte · {name}",
       "No admin": "Aucun admin",
       "Bot name": "Nom du Bot",
       "Group name": "Nom du groupe",
@@ -19844,6 +19849,7 @@ var init_de = __esm({
       "Copy conversation as Markdown": "Chatverlauf als Markdown kopieren",
       "This conversation is not part of your Bot team.": "Dieser Chat gehört nicht zu deinem Bot-Team.",
       "Admin {name}": "Admin {name}",
+      "Account manager · {name}": "Kundenbetreuung · {name}",
       "No admin": "Kein Admin",
       "Bot name": "Bot-Name",
       "Group name": "Gruppenname",
@@ -34598,6 +34604,8 @@ html[data-windows-titlebar] .bt-leftcol,html[data-platform=darwin] .bt-leftcol{b
 .bt-pill:hover{background:color-mix(in srgb,var(--bt-ink) 5%,var(--bt-glass-bg))}
 .bt-pill:active{transform:scale(.965)}
 .bt-pill-name{white-space:nowrap;overflow:hidden;text-overflow:ellipsis;font-weight:500}
+.bt-pill-group-title{display:flex;flex-direction:column;min-width:0;line-height:16px;text-align:start}
+.bt-pill-manager{overflow:hidden;text-overflow:ellipsis;white-space:nowrap;font-size:12px;line-height:14px;color:var(--bt-ink-2)}
 .bt-pill-mem{flex:none;display:inline-flex;width:0;margin-left:-8px;overflow:hidden;transition:${spring(SPRING_SHAPE, "width", "margin-left")}}
 .bt-pill[data-memory=updated] .bt-pill-mem{width:var(--bt-mem-w);margin-left:0;transition:${spring(SPRING_STRETCH, "width", "margin-left")}}
 .bt-pill-mem-in{flex:none;display:inline-flex;align-items:center;gap:5px;white-space:nowrap;color:var(--bt-ink-2);font-size:13px;font-weight:500;opacity:0;filter:blur(6px);transform:translateX(-8px);transition:opacity .14s ease,filter .18s ease,${spring(SPRING_SHAPE, "transform")}}
@@ -62780,7 +62788,7 @@ function GroupSettingsForm({ room: room2, roster, actions, run: run2, onDeleted 
     )
   );
 }
-function NewGroupForm({ roster, actions, run: run2, onCreated, onCancel }) {
+function NewGroupForm({ roster, actions, run: run2, onCreated, onCancel, taskGroup }) {
   const [admin, setAdmin] = (0, import_react60.useState)(null);
   const [members, setMembers] = (0, import_react60.useState)([]);
   const [name, setName] = (0, import_react60.useState)("");
@@ -62794,7 +62802,12 @@ function NewGroupForm({ roster, actions, run: run2, onCreated, onCancel }) {
     if (busy || admin === null || members.length === 0) return;
     setBusy(true);
     let room2;
-    const done = await run2(actions.createRoom([admin, ...members], { admin, greet: true, ...name.trim() ? { name: name.trim() } : {} }).then((value) => {
+    const done = await run2(actions.createRoom([admin, ...members], {
+      admin,
+      greet: true,
+      ...taskGroup ? { taskGroup: true } : {},
+      ...name.trim() ? { name: name.trim() } : {}
+    }).then((value) => {
       room2 = value;
     }));
     if (done && room2) onCreated(room2);
@@ -72507,6 +72520,7 @@ function TaskGroupForm({ roster, actions, run: run2, onCancel, close }) {
     actions,
     run: run2,
     onCancel,
+    taskGroup: true,
     onCreated: (room2) => {
       if (!active.current) return;
       close();
@@ -75453,6 +75467,14 @@ function HeaderPill({ sessionId, useRoster, useSessions, useSessionStatus, useSe
       delete document.body.dataset.btGoal;
     };
   }, [podRows]);
+  const manager = !away && room2?.taskGroup === true ? roster.byId[room2.admin] : void 0;
+  const managerLabel = manager ? t("Account manager · {name}", { name: manager.name }) : void 0;
+  const pillTitle = goalShown ? (0, import_react83.createElement)(
+    "span",
+    { className: "bt-pill-swap" },
+    (0, import_react83.createElement)("span", { className: "bt-pill-goal" }, (0, import_react83.createElement)("span", { className: "bt-pill-ico", "aria-hidden": true }, (0, import_react83.createElement)(GoalIcon)), (0, import_react83.createElement)("span", { className: "bt-pill-title" }, view.title)),
+    (0, import_react83.createElement)("span", { className: "bt-pill-name" }, name)
+  ) : (0, import_react83.createElement)("span", { className: "bt-pill-name" }, away ? t("Back to chat") : bot?.name ?? room2?.name ?? (title || t("New chat")), !away && bot?.engine ? (0, import_react83.createElement)(AgentBadge, { engine: bot.engine }) : null);
   const pill = (0, import_react83.createElement)(
     "button",
     {
@@ -75461,16 +75483,17 @@ function HeaderPill({ sessionId, useRoster, useSessions, useSessionStatus, useSe
       "aria-expanded": away ? void 0 : detailsOpen,
       "data-memory": memoryNotice ? "updated" : void 0,
       "aria-label": away ? t("Back to chat") : memoryNotice ? t("Memory updated. Open {name}'s memory", { name: roster.byId[changed]?.name ?? name }) : t("View conversation details"),
+      "aria-description": managerLabel,
       title: away ? name : void 0,
       onClick: () => away ? selectView("chat") : memoryNotice ? actions.openMemory(changed) : actions.toggleDetails(sessionId)
     },
     bot ? (0, import_react83.createElement)(BotAvatar, { bot, size: 24, state: botMarkState, badge: false }) : room2 ? (0, import_react83.createElement)(RoomAvatar, { room: room2, roster, size: 24 }) : null,
-    goalShown ? (0, import_react83.createElement)(
+    managerLabel ? (0, import_react83.createElement)(
       "span",
-      { className: "bt-pill-swap" },
-      (0, import_react83.createElement)("span", { className: "bt-pill-goal" }, (0, import_react83.createElement)("span", { className: "bt-pill-ico", "aria-hidden": true }, (0, import_react83.createElement)(GoalIcon)), (0, import_react83.createElement)("span", { className: "bt-pill-title" }, view.title)),
-      (0, import_react83.createElement)("span", { className: "bt-pill-name" }, name)
-    ) : (0, import_react83.createElement)("span", { className: "bt-pill-name" }, away ? t("Back to chat") : bot?.name ?? room2?.name ?? (title || t("New chat")), !away && bot?.engine ? (0, import_react83.createElement)(AgentBadge, { engine: bot.engine }) : null),
+      { className: "bt-pill-group-title" },
+      pillTitle,
+      (0, import_react83.createElement)("span", { className: "bt-pill-manager", title: managerLabel }, managerLabel)
+    ) : pillTitle,
     goalShown && view?.number !== void 0 ? (0, import_react83.createElement)("span", { className: "bt-pill-count" }, `${view.number}/${view.count}`) : null,
     (0, import_react83.createElement)(MemoryNotice, { shown: memoryNotice }),
     (0, import_react83.createElement)("span", { className: "bt-pill-go", "aria-hidden": true }, (0, import_react83.createElement)(GoArrow))

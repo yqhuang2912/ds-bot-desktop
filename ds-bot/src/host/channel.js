@@ -915,7 +915,12 @@ export function install(rt) {
           return ok(view())
         case 'create-room': {
           await rt.load()
-          const room = await rt.createRoom({ members: Array.isArray(body.members) ? body.members : [], name: body.name, avatar: body.avatar, section: body.section, sectionId: body.sectionId, ...(typeof body.admin === 'string' ? { admin: body.admin } : {}) })
+          const room = await rt.createRoom({
+            members: Array.isArray(body.members) ? body.members : [],
+            name: body.name, avatar: body.avatar, section: body.section, sectionId: body.sectionId,
+            taskGroup: body.taskGroup,
+            ...(typeof body.admin === 'string' ? { admin: body.admin } : {}),
+          })
           if (body.greet === true) await rt.greetRoom(room.id).catch(error => rt.warn('ds-bot: greeting in %s failed: %s', room.name, error))
           return ok(room)
         }

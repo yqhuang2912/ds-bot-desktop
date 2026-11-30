@@ -573,6 +573,42 @@ const TEAM_WITH_PART = {
   questions: {},
 }
 
+test('a task group keeps its explicit admin and marker after the host reloads', async (t) => {
+  const legacy = { id: 'legacy', name: 'Legacy', named: true, members: ['m1', 'w1'], admin: 'w1', mode: 'everyone', notice: '' }
+  const team = { ...TEAM_WITH_PART, rooms: { [legacy.id]: legacy } }
+  const home = mkdtempSync(join(tmpdir(), 'ds-bot-task-room-'))
+  t.after(() => rmSync(home, { recursive: true, force: true, maxRetries: 5 }))
+  const options = { home, keepHome: true, models: ['deepseek-v4-flash'] }
+  const first = start(team, options)
+  let task
+  let ordinary
+  try {
+    const group = { members: ['m1', 'w1'], admin: 'w1' }
+    task = (await first.call('create-room', { ...group, name: 'Task', taskGroup: true })).value
+    ordinary = (await first.call('create-room', { ...group, name: 'Ordinary' })).value
+    const { rooms } = JSON.parse(readFileSync(join(home, 'state.json'), 'utf8'))
+    assert.equal(rooms[task.id].taskGroup, true)
+    assert.equal(rooms[task.id].admin, 'w1')
+    assert.equal(Object.hasOwn(rooms[ordinary.id], 'taskGroup'), false)
+  } finally {
+    await first.stop()
+  }
+  const reloaded = start(undefined, options)
+  try {
+    const { value } = await reloaded.call('state', {})
+    const rooms = Object.fromEntries(value.rooms.map(room => [room.id, room]))
+    assert.equal(rooms[task.id].taskGroup, true)
+    assert.equal(rooms[task.id].admin, 'w1')
+    assert.equal(rooms[ordinary.id].admin, 'w1')
+    assert.equal(Object.hasOwn(rooms[ordinary.id], 'taskGroup'), false)
+    assert.equal(Object.hasOwn(rooms[legacy.id], 'taskGroup'), false)
+    assert.equal(rooms[legacy.id].admin, legacy.admin)
+    assert.equal(rooms[legacy.id].mode, legacy.mode)
+  } finally {
+    await reloaded.stop()
+  }
+})
+
 test("deleting a Bot also stops its past parts' Sessions, where tasks can stay armed", async (t) => {
   const { call, stop, archived } = start(TEAM_WITH_PART, { models: ['deepseek-v4-flash'] })
   t.after(stop)
