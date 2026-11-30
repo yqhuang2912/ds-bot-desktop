@@ -315,8 +315,9 @@ export function install(rt) {
     for (const key of Object.keys(state)) delete state[key]
     Object.assign(state, JSON.parse(EMPTY), parsed ?? {})
     let migrated = !hadCapabilities
-    if (!hadPersistedTeam && (state.skipMainBotBootstrap === true
-      || (Array.isArray(state.privateArchives) && state.privateArchives.some(archive => sessionIdOf(archive?.id) !== undefined)))) {
+    if (state.skipMainBotBootstrap === true
+      || (!hadPersistedTeam && Array.isArray(state.privateArchives)
+        && state.privateArchives.some(archive => sessionIdOf(archive?.id) !== undefined))) {
       state.teamInitialized = true
       hadPersistedTeam = true
       migrated = true

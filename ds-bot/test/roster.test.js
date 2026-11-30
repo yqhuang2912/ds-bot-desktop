@@ -1036,6 +1036,41 @@ test('legacy empty teams keep their roster empty across restarts and allow manua
   }
 })
 
+test('a legacy opt-out survives deleting the last group and restarting', async (t) => {
+  const home = mkdtempSync(join(tmpdir(), 'ds-bot-step05-last-group-'))
+  t.after(() => rmSync(home, { recursive: true, force: true, maxRetries: 5 }))
+  const options = { home, keepHome: true }
+  const room = { id: 'legacy-room', name: 'Legacy group', members: [] }
+  const team = {
+    version: 1, mainBotIds: [], bots: {}, rooms: { [room.id]: room },
+    skipMainBotBootstrap: true,
+  }
+  const first = start(team, options)
+  try {
+    const before = await first.call('state', {})
+    assert.equal(before.ok, true)
+    assert.deepEqual(before.value.rooms.map(room => room.id), [room.id])
+    assert.deepEqual(before.value.bots, [])
+    assert.equal((await first.call('delete-room', { id: room.id })).ok, true)
+  } finally {
+    await first.stop()
+  }
+  const restarted = start(undefined, options)
+  try {
+    const after = await restarted.call('state', {})
+    assert.equal(after.ok, true)
+    assert.deepEqual(after.value.bots.map(bot => bot.name), [])
+    assert.deepEqual(after.value.mainBotIds, [])
+    assert.deepEqual(after.value.rooms, [])
+    const saved = JSON.parse(readFileSync(join(home, 'state.json'), 'utf8'))
+    assert.equal(Object.hasOwn(saved, 'workspaceId'), false)
+    assert.equal(saved.teamInitialized, true)
+    assert.equal(Object.hasOwn(saved, 'skipMainBotBootstrap'), false)
+  } finally {
+    await restarted.stop()
+  }
+})
+
 test('a failed Main Bot save leaves the live and restarted team intact, and retry saves', { timeout: 5000 }, async (t) => {
   const home = mkdtempSync(join(tmpdir(), 'ds-bot-main-write-'))
   const statePath = join(home, 'state.json')
