@@ -177,7 +177,9 @@ export function install(rt) {
     const path = rt.defaultTeamFolder()
     await mkdir(path, { recursive: true })
     const workspace = await ctx.workspaceRegistry.resolveByPath(path) ?? await ctx.workspaceRegistry.create(path, 'DS Bot')
-    return workspace.id
+    const id = workspace?.id
+    if (typeof id !== 'string' || id.trim() === '') throw new Error('The DS Bot workspace has no valid ID')
+    return id
   }
 
   async function ensureWorkspace() {
@@ -371,6 +373,7 @@ export function install(rt) {
   // its name was checked. The name is held from the check until the create ends, so a
   // create or rename that runs meanwhile cannot take it too.
   const held = { bot: new Set(), room: new Set() }
+  const pendingBotWrites = new Set()
   // deleteBot waits for the Bot's memory archive and running turns before removing it
   // from state.bots; while it is on its way out, no group or Bot change treats it as
   // alive, and a second deleteBot does not start.
@@ -518,15 +521,17 @@ export function install(rt) {
       // The Bot is saved by now; a failure here must not archive it in the catch below.
       const scopeTools = () => rt.resolveAgent(id)
         .catch(error => rt.warn('ds-bot: scoped tools for %s not applied: %s', cleanName, error))
-      if (modelRef === undefined) {
-        bot.kickoff = greeting
-        await rt.save()
-        // The Session was resolved before the Bot existed, so its scoped tools land now.
-        await scopeTools()
-        return bot
+      if (modelRef === undefined) bot.kickoff = greeting
+      const saving = rt.save()
+      pendingBotWrites.add(saving)
+      try {
+        await saving
+      } finally {
+        pendingBotWrites.delete(saving)
       }
-      await rt.save()
+      // The Session was resolved before the Bot existed, so its scoped tools land now.
       await scopeTools()
+      if (modelRef === undefined) return bot
       // The greeting runs on the Bot's own model, once its provider is registered.
       // Reading the model catalog can throw: the greeting then goes out on the model
       // the Bot has, as a released greeting does. Nothing awaits this chain, so an
@@ -1387,7 +1392,10 @@ export function install(rt) {
   }
 
   async function deleteBot(id) {
-    while (mainRoleWrite !== undefined) await mainRoleWrite
+    while (mainRoleWrite !== undefined || pendingBotWrites.size > 0) {
+      if (mainRoleWrite !== undefined) await mainRoleWrite
+      else await Promise.allSettled(pendingBotWrites)
+    }
     const bot = liveBot(id)
     if (bot === undefined) throw new Error('Unknown Bot')
     if (rt.isMain(id)) throw new Error('A Main Bot cannot be deleted; remove its Main Bot role first')

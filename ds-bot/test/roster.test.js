@@ -693,7 +693,11 @@ test('deleting the last member keeps an older team empty across polls and a rest
 })
 
 test('deleting the last Bot on an older team preserves its data when workspace setup fails', async (t) => {
-  for (const failure of ['default folder is a file', 'workspace registration fails']) {
+  for (const [failure, expectedError] of [
+    ['default folder is a file', /EEXIST/],
+    ['workspace registration fails', /Workspace registration failed/],
+    ['workspace ID is empty', /The DS Bot workspace has no valid ID/],
+  ]) {
     await t.test(failure, async (t) => {
       const task = { id: 'step04-task', title: 'Synthetic task', sessionId: 'step04-session', status: 'completed', reportFile: 'step04-task.txt' }
       const bot = { ...TEAM_WITH_PART.bots.w1, tasks: [task] }
@@ -714,7 +718,8 @@ test('deleting the last Bot on an older team preserves its data when workspace s
       }
       const create = ctx.workspaceRegistry.create
       if (workspaceId === undefined) writeFileSync(folder, 'This is a file')
-      else ctx.workspaceRegistry.create = async () => { throw new Error('Workspace registration failed') }
+      else if (failure === 'workspace registration fails') ctx.workspaceRegistry.create = async () => { throw new Error('Workspace registration failed') }
+      else ctx.workspaceRegistry.create = async () => ({ id: '' })
 
       const snapshot = () => ({
         roster: structuredClone(rt.botOf(bot.id)),
@@ -727,7 +732,6 @@ test('deleting the last Bot on an older team preserves its data when workspace s
       })
       assert.equal((await call('state', {})).ok, true)
       const before = snapshot()
-      const expectedError = workspaceId === undefined ? /EEXIST/ : /Workspace registration failed/
       const after = []
       for (let attempt = 0; attempt < 2; attempt += 1) {
         const result = await call('delete-bot', { id: bot.id })
@@ -785,6 +789,89 @@ test('overlapping Bot deletions on an older team prepare the workspace before re
   assert.equal(last.ok, true)
   assert.ok(last.value.workspaceId)
   assert.deepEqual(last.value.bots, [])
+})
+
+test('deleting the last Bot preserves its data when a concurrent creation rolls back', { timeout: 5000 }, async (t) => {
+  const task = { id: 'step04-task', title: 'Synthetic task', sessionId: 'step04-session', status: 'completed', reportFile: 'step04-task.txt' }
+  const bot = { ...TEAM_WITH_PART.bots.w1, tasks: [task] }
+  const fixture = mkdtempSync(join(tmpdir(), 'ds-bot-delete-create-'))
+  const home = join(fixture, 'team')
+  mkdirSync(home)
+  const { call, stop, rt, archived } = start({ ...TEAM_WITH_PART, mainBotIds: [], bots: { w1: bot } }, { home })
+  const atRename = Promise.withResolvers()
+  const finishRename = Promise.withResolvers()
+  const atDelete = Promise.withResolvers()
+  const rename = fsp.rename
+  t.after(async () => {
+    finishRename.resolve()
+    fsp.rename = rename
+    syncBuiltinESMExports()
+    await stop()
+    rmSync(fixture, { recursive: true, force: true, maxRetries: 5 })
+  })
+  const statePath = join(home, 'state.json')
+  const workDir = join(fixture, 'independent')
+  const memory = join(home, 'memory', 'bots', bot.id, 'MEMORY.md')
+  const archive = join(home, 'memory', 'archive')
+  const report = join(home, 'task-reports', task.reportFile)
+  const contents = path => existsSync(path) ? readFileSync(path, 'utf8') : null
+  mkdirSync(workDir)
+  mkdirSync(join(home, 'memory', 'bots', bot.id), { recursive: true })
+  mkdirSync(join(home, 'task-reports'))
+  writeFileSync(join(home, 'workspace'), 'This is a file')
+  writeFileSync(memory, '# Memory\n\n- Synthetic memory\n\n## Index\n')
+  writeFileSync(report, 'Synthetic task report\n')
+  assert.equal((await call('state', {})).ok, true)
+  await rt.save()
+  const snapshot = () => ({
+    roster: structuredClone(rt.state.bots),
+    savedRoster: JSON.parse(readFileSync(statePath, 'utf8')).bots,
+    workspaceId: rt.state.workspaceId,
+    memory: contents(memory),
+    memoryArchives: existsSync(archive) ? readdirSync(archive) : [],
+    taskReport: contents(report),
+    archivedSessions: archived.filter(([id]) => id !== 's1'),
+  })
+  const before = snapshot()
+
+  let failWrite = true
+  fsp.rename = async (from, to) => {
+    if (failWrite && to === statePath) {
+      failWrite = false
+      atRename.resolve()
+      await finishRename.promise
+      throw Object.assign(new Error('New Bot disk error'), { code: 'EIO' })
+    }
+    return rename(from, to)
+  }
+  syncBuiltinESMExports()
+  const deleteBot = rt.deleteBot
+  rt.deleteBot = id => {
+    const deletion = deleteBot(id)
+    atDelete.resolve()
+    return deletion
+  }
+  const creation = call('create-bot', { name: 'Pending Bot', workDir })
+  const releaseBot = rt.releaseBot
+  rt.releaseBot = async (...args) => {
+    await creation
+    return releaseBot(...args)
+  }
+
+  await atRename.promise
+  assert.equal(rt.botOf('s1').name, 'Pending Bot')
+  const deletion = call('delete-bot', { id: bot.id })
+  await atDelete.promise
+  finishRename.resolve()
+  const [created, deleted] = await Promise.all([creation, deletion])
+  assert.equal(created.ok, false)
+  assert.match(created.error.message, /New Bot disk error/)
+  await rt.save()
+  assert.deepEqual({
+    ok: deleted.ok,
+    workspaceError: /EEXIST/.test(deleted.error?.message ?? ''),
+    ...snapshot(),
+  }, { ok: false, workspaceError: true, ...before })
 })
 
 test('a fresh workspace retries Chief creation if opening its first Session fails', async (t) => {
