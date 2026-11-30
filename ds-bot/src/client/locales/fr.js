@@ -322,6 +322,7 @@ export const FR = {
   "Make Main Bot": "Définir comme Bot principal",
   "Remove Main Bot role": "Retirer le rôle de Bot principal",
   "Create group chat": "Créer une discussion de groupe",
+  "Create task group": "Créer un groupe de tâches",
   "Delete group": "Supprimer le groupe",
   "Open {name}'s chat": "Ouvrir la discussion de {name}",
   "New Bot": "Nouveau Bot",

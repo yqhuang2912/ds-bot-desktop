@@ -676,14 +676,15 @@ export function SettingsDialog({ page, id, roster, actions, useUpdate, leaving =
   // A Bot or group deleted while its form is open leaves its page on the list.
   const creatingBot = shown === 'bots' && id === 'new'
   const bot = shown === 'bots' && id && !creatingBot ? roster.byId[id] : undefined
-  const room = shown === 'groups' && id ? roster.roomsById[id] : undefined
+  const creatingGroup = shown === 'groups' && id === 'new:task-group'
+  const room = shown === 'groups' && id && !creatingGroup ? roster.roomsById[id] : undefined
   const activeGroup = section ? null : groups.find(group => group.pages.some(([key]) => key === shown)) ?? groups[0]
   const usageFocus = shown === 'usage' && id ? id : null
-  const depth = bot || creatingBot || room || enginePlugins || providerRoute ? 1 : 0
+  const depth = bot || creatingBot || room || creatingGroup || enginePlugins || providerRoute ? 1 : 0
   const atHome = shown === 'overview'
-  const label = section ? section.label : creatingBot ? t('New Bot') : enginePlugins ? t('Engine plugins') : atHome && narrowNav ? t('Settings') : t(activeGroup.label)
+  const label = section ? section.label : creatingBot ? t('New Bot') : creatingGroup ? t('Create task group') : enginePlugins ? t('Engine plugins') : atHome && narrowNav ? t('Settings') : t(activeGroup.label)
   // Phone width: the rail hides and Overview lists the pages, so each page leads back there.
-  const back = bot || creatingBot ? t('Back to Bots') : room ? t('Back to group chats') : usageFocus ? t('All usage') : providerRoute ? t('Back to models') : enginePlugins ? t('Back to Plugins') : narrowNav && !atHome ? t('Settings') : null
+  const back = bot || creatingBot ? t('Back to Bots') : room || creatingGroup ? t('Back to group chats') : usageFocus ? t('All usage') : providerRoute ? t('Back to models') : enginePlugins ? t('Back to Plugins') : narrowNav && !atHome ? t('Settings') : null
   const goBack = () => actions.openSettings(depth > 0 || usageFocus ? shown : 'overview')
   const navKey = section ? `dsh:${section.id}` : activeGroup.id
   const nav = useGlide(navKey, { axis: 'y' })
@@ -726,7 +727,7 @@ export function SettingsDialog({ page, id, roster, actions, useUpdate, leaving =
   // its own entrance and its data across its own levels, so they share one page.
   const pageKey = parts
     ? `group:${activeGroup.id}`
-    : `${shown}:${bot?.id ?? (creatingBot ? 'new' : null) ?? room?.id ?? section?.id ?? providerRoute ?? (enginePlugins ? 'dsh' : shown === 'schedules' ? (id ?? '') : '')}`
+    : `${shown}:${bot?.id ?? (creatingBot || creatingGroup ? id : null) ?? room?.id ?? section?.id ?? providerRoute ?? (enginePlugins ? 'dsh' : shown === 'schedules' ? (id ?? '') : '')}`
   // The part an anchor scrolled to itself; the route it sets preserves any saved part request.
   const anchored = useRef(null)
   // A request a part opened with (a search's model preset, a new-task link, a Bot filter) stays
@@ -1098,8 +1099,12 @@ export function SettingsDialog({ page, id, roster, actions, useUpdate, leaving =
         creatingBot ? h('div', { className: 'bt-settings-form' }, h(CreateBot, { roster, actions, inline: true, onBack: () => actions.openSettings('bots'), onCreated: created => actions.openSettings('bots', created.id) })) : null,
         providerRoute ? h(ProviderPage, { key: providerRoute, route: providerRoute, actions, roster }) : null,
         bot ? h('div', { className: 'bt-settings-form' }, h(BotSettingsForm, { key: bot.id, bot, roster, actions, run })) : null,
+        creatingGroup ? h('div', { className: 'bt-settings-form' }, h(NewGroupForm, {
+          roster, actions, run, onCancel: goBack,
+          onCreated: room => { close(); actions.openSession(room.id) },
+        })) : null,
         room ? h('div', { className: 'bt-settings-form' }, h(GroupSettingsForm, { key: room.id, room, roster, actions, run })) : null,
-        !parts && !atHome && !bot && !creatingBot && !room && !enginePlugins && !providerRoute && !section && !['account', 'general', 'appearance', 'plugins', 'usage'].includes(shown) ? partPage(shown) : null))
+        !parts && !atHome && !bot && !creatingBot && !room && !creatingGroup && !enginePlugins && !providerRoute && !section && !['account', 'general', 'appearance', 'plugins', 'usage'].includes(shown) ? partPage(shown) : null))
   }
 
   return h('div', { className: 'bt-settings-layer', 'data-leaving': leaving || undefined },
@@ -1125,7 +1130,7 @@ export function SettingsDialog({ page, id, roster, actions, useUpdate, leaving =
       h('div', { className: 'bt-settings-main' },
         h('div', { className: 'bt-settings-head', 'data-parts': parts ? '' : undefined },
           back ? h('button', { type: 'button', className: 'bt-icon-btn', 'aria-label': back, title: back, onClick: goBack }, h(ChevronLeftIcon)) : null,
-          h('h2', { key: bot?.id ?? (creatingBot ? 'new' : null) ?? room?.id ?? section?.id ?? providerRoute ?? (enginePlugins ? 'dsh' : activeGroup.id) }, bot?.name ?? room?.name ?? label),
+          h('h2', { key: bot?.id ?? (creatingBot || creatingGroup ? id : null) ?? room?.id ?? section?.id ?? providerRoute ?? (enginePlugins ? 'dsh' : activeGroup.id) }, bot?.name ?? room?.name ?? label),
           h('div', { className: 'bt-settings-head-end' },
             dsh ? h('div', { className: 'bt-settings-actions' }, dsh.renderSlot('settings.action', {})) : null,
             showSectionGuide ? h('button', {

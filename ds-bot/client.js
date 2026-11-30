@@ -231,6 +231,7 @@ var init_zh = __esm({
       "Make Main Bot": "设为主 Bot",
       "Remove Main Bot role": "取消主 Bot",
       "Create group chat": "新建群聊",
+      "Create task group": "新建任务群",
       "Delete group": "删除群聊",
       "Open {name}'s chat": "打开 {name} 的对话",
       "New Bot": "新 Bot",
@@ -3787,6 +3788,7 @@ var init_ja = __esm({
       "Make Main Bot": "メイン Bot に設定",
       "Remove Main Bot role": "メイン Bot を解除",
       "Create group chat": "グループチャットを作成",
+      "Create task group": "タスクグループを作成",
       "Delete group": "グループを削除",
       "Open {name}'s chat": "{name} とのチャットを開く",
       "New Bot": "新しい Bot",
@@ -7678,6 +7680,7 @@ var init_ko = __esm({
       "Make Main Bot": "메인 Bot으로 지정",
       "Remove Main Bot role": "메인 Bot 해제",
       "Create group chat": "그룹 채팅 만들기",
+      "Create task group": "작업 그룹 만들기",
       "Delete group": "그룹 채팅 삭제",
       "Open {name}'s chat": "{name} 대화 열기",
       "New Bot": "새 Bot",
@@ -11613,6 +11616,7 @@ var init_es = __esm({
       "Make Main Bot": "Hacer Bot principal",
       "Remove Main Bot role": "Quitar rol de Bot principal",
       "Create group chat": "Crear chat grupal",
+      "Create task group": "Crear grupo de tareas",
       "Delete group": "Eliminar grupo",
       "Open {name}'s chat": "Abrir el chat de {name}",
       "New Bot": "Nuevo Bot",
@@ -15547,6 +15551,7 @@ var init_fr = __esm({
       "Make Main Bot": "Définir comme Bot principal",
       "Remove Main Bot role": "Retirer le rôle de Bot principal",
       "Create group chat": "Créer une discussion de groupe",
+      "Create task group": "Créer un groupe de tâches",
       "Delete group": "Supprimer le groupe",
       "Open {name}'s chat": "Ouvrir la discussion de {name}",
       "New Bot": "Nouveau Bot",
@@ -19438,6 +19443,7 @@ var init_de = __esm({
       "Make Main Bot": "Zum Haupt-Bot machen",
       "Remove Main Bot role": "Haupt-Bot-Rolle entfernen",
       "Create group chat": "Gruppenchat erstellen",
+      "Create task group": "Aufgabengruppe erstellen",
       "Delete group": "Gruppenchat löschen",
       "Open {name}'s chat": "Chat von {name} öffnen",
       "New Bot": "Neuer Bot",
@@ -72641,13 +72647,14 @@ function SettingsDialog({ page, id, roster, actions, useUpdate, leaving = false,
   const shown = section ? "dsh" : validPage ? resolvedPage : "overview";
   const creatingBot = shown === "bots" && id === "new";
   const bot = shown === "bots" && id && !creatingBot ? roster.byId[id] : void 0;
-  const room2 = shown === "groups" && id ? roster.roomsById[id] : void 0;
+  const creatingGroup = shown === "groups" && id === "new:task-group";
+  const room2 = shown === "groups" && id && !creatingGroup ? roster.roomsById[id] : void 0;
   const activeGroup = section ? null : groups.find((group) => group.pages.some(([key]) => key === shown)) ?? groups[0];
   const usageFocus = shown === "usage" && id ? id : null;
-  const depth = bot || creatingBot || room2 || enginePlugins || providerRoute ? 1 : 0;
+  const depth = bot || creatingBot || room2 || creatingGroup || enginePlugins || providerRoute ? 1 : 0;
   const atHome = shown === "overview";
-  const label = section ? section.label : creatingBot ? t("New Bot") : enginePlugins ? t("Engine plugins") : atHome && narrowNav ? t("Settings") : t(activeGroup.label);
-  const back = bot || creatingBot ? t("Back to Bots") : room2 ? t("Back to group chats") : usageFocus ? t("All usage") : providerRoute ? t("Back to models") : enginePlugins ? t("Back to Plugins") : narrowNav && !atHome ? t("Settings") : null;
+  const label = section ? section.label : creatingBot ? t("New Bot") : creatingGroup ? t("Create task group") : enginePlugins ? t("Engine plugins") : atHome && narrowNav ? t("Settings") : t(activeGroup.label);
+  const back = bot || creatingBot ? t("Back to Bots") : room2 || creatingGroup ? t("Back to group chats") : usageFocus ? t("All usage") : providerRoute ? t("Back to models") : enginePlugins ? t("Back to Plugins") : narrowNav && !atHome ? t("Settings") : null;
   const goBack = () => actions.openSettings(depth > 0 || usageFocus ? shown : "overview");
   const navKey = section ? `dsh:${section.id}` : activeGroup.id;
   const nav = useGlide(navKey, { axis: "y" });
@@ -72677,7 +72684,7 @@ function SettingsDialog({ page, id, roster, actions, useUpdate, leaving = false,
   (0, import_react78.useEffect)(() => {
     anchors.box.current?.querySelector?.("[aria-current=location]")?.scrollIntoView?.({ block: "nearest", inline: "nearest" });
   }, [activePart]);
-  const pageKey = parts ? `group:${activeGroup.id}` : `${shown}:${bot?.id ?? (creatingBot ? "new" : null) ?? room2?.id ?? section?.id ?? providerRoute ?? (enginePlugins ? "dsh" : shown === "schedules" ? id ?? "" : "")}`;
+  const pageKey = parts ? `group:${activeGroup.id}` : `${shown}:${bot?.id ?? (creatingBot || creatingGroup ? id : null) ?? room2?.id ?? section?.id ?? providerRoute ?? (enginePlugins ? "dsh" : shown === "schedules" ? id ?? "" : "")}`;
   const anchored = (0, import_react78.useRef)(null);
   const requests = (0, import_react78.useRef)({ pageKey, route: null, parts: {} });
   if (requests.current.pageKey !== pageKey) requests.current = { pageKey, route: null, parts: {} };
@@ -73098,8 +73105,18 @@ function SettingsDialog({ page, id, roster, actions, useUpdate, leaving = false,
         creatingBot ? (0, import_react78.createElement)("div", { className: "bt-settings-form" }, (0, import_react78.createElement)(CreateBot, { roster, actions, inline: true, onBack: () => actions.openSettings("bots"), onCreated: (created) => actions.openSettings("bots", created.id) })) : null,
         providerRoute ? (0, import_react78.createElement)(ProviderPage, { key: providerRoute, route: providerRoute, actions, roster }) : null,
         bot ? (0, import_react78.createElement)("div", { className: "bt-settings-form" }, (0, import_react78.createElement)(BotSettingsForm, { key: bot.id, bot, roster, actions, run: run2 })) : null,
+        creatingGroup ? (0, import_react78.createElement)("div", { className: "bt-settings-form" }, (0, import_react78.createElement)(NewGroupForm, {
+          roster,
+          actions,
+          run: run2,
+          onCancel: goBack,
+          onCreated: (room3) => {
+            close();
+            actions.openSession(room3.id);
+          }
+        })) : null,
         room2 ? (0, import_react78.createElement)("div", { className: "bt-settings-form" }, (0, import_react78.createElement)(GroupSettingsForm, { key: room2.id, room: room2, roster, actions, run: run2 })) : null,
-        !parts && !atHome && !bot && !creatingBot && !room2 && !enginePlugins && !providerRoute && !section && !["account", "general", "appearance", "plugins", "usage"].includes(shown) ? partPage(shown) : null
+        !parts && !atHome && !bot && !creatingBot && !room2 && !creatingGroup && !enginePlugins && !providerRoute && !section && !["account", "general", "appearance", "plugins", "usage"].includes(shown) ? partPage(shown) : null
       )
     );
   };
@@ -73146,7 +73163,7 @@ function SettingsDialog({ page, id, roster, actions, useUpdate, leaving = false,
           "div",
           { className: "bt-settings-head", "data-parts": parts ? "" : void 0 },
           back ? (0, import_react78.createElement)("button", { type: "button", className: "bt-icon-btn", "aria-label": back, title: back, onClick: goBack }, (0, import_react78.createElement)(ChevronLeftIcon)) : null,
-          (0, import_react78.createElement)("h2", { key: bot?.id ?? (creatingBot ? "new" : null) ?? room2?.id ?? section?.id ?? providerRoute ?? (enginePlugins ? "dsh" : activeGroup.id) }, bot?.name ?? room2?.name ?? label),
+          (0, import_react78.createElement)("h2", { key: bot?.id ?? (creatingBot || creatingGroup ? id : null) ?? room2?.id ?? section?.id ?? providerRoute ?? (enginePlugins ? "dsh" : activeGroup.id) }, bot?.name ?? room2?.name ?? label),
           (0, import_react78.createElement)(
             "div",
             { className: "bt-settings-head-end" },
@@ -77979,6 +77996,9 @@ function NewChat({ mode, sectionId = null, paneLeft, roster, actions }) {
       setCursor(0);
       inputRef.current?.focus();
     } });
+    if (!roster.readOnly) {
+      options.push({ key: "task-group", icon: (0, import_react91.createElement)(PeopleIcon), label: t("Create task group"), run: () => actions.openSettings("groups", "new:task-group") });
+    }
     if ((roster.agents ?? []).length === 0 && actions.addAgent) {
       options.push({ key: "agent", icon: (0, import_react91.createElement)(import_dsh_client_ui_primitives.FishLogo, { size: 16 }), label: t("Add DSH Agent"), run: () => run2(async () => {
         await actions.addAgent();

@@ -322,6 +322,7 @@ export const JA = {
   "Make Main Bot": "メイン Bot に設定",
   "Remove Main Bot role": "メイン Bot を解除",
   "Create group chat": "グループチャットを作成",
+  "Create task group": "タスクグループを作成",
   "Delete group": "グループを削除",
   "Open {name}'s chat": "{name} とのチャットを開く",
   "New Bot": "新しい Bot",

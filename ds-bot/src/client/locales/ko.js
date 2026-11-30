@@ -323,6 +323,7 @@ export const KO = {
   'Make Main Bot': '메인 Bot으로 지정',
   'Remove Main Bot role': '메인 Bot 해제',
   'Create group chat': '그룹 채팅 만들기',
+  'Create task group': '작업 그룹 만들기',
   'Delete group': '그룹 채팅 삭제',
   "Open {name}'s chat": '{name} 대화 열기',
   'New Bot': '새 Bot',
