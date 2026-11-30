@@ -903,7 +903,7 @@ export function install(rt) {
   let queued
   const save = ({ required = false, prepare } = {}) => {
     if (stopped) return required ? Promise.reject(new Error('The Bot team cannot be saved after this host stopped.')) : writing
-    indexSessions()
+    if (prepare === undefined) indexSessions()
     // A reading host keeps the file's revision, so its window does not skip the next change.
     if (!writable()) return required ? Promise.reject(new Error(`This host cannot save the Bot team: ${readOnly()}`)) : writing
     // A save made while another waits in the queue joins it: that write takes its
@@ -980,6 +980,7 @@ export function install(rt) {
         if (change !== undefined) {
           change.commit()
           state.revision = revision
+          try { indexSessions() } catch (error) { warn('ds-bot: indexing the saved Bot team failed: %s', error) }
         }
         rt.capabilitiesStateSaved?.()
         for (const listener of savedListeners) {
