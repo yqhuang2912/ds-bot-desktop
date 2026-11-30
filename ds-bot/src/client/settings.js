@@ -1,4 +1,4 @@
-import { Component, createElement as h, useCallback, useEffect, useMemo, useRef, useState } from 'react'
+import { Component, createElement as h, useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState } from 'react'
 import { isMainOf } from './sources.js'
 import { ApiIcon, BlocksIcon, CheckIcon, ChevronDownIcon, ChevronLeftIcon, ChevronRightIcon, ClockIcon, CloseIcon, CompassIcon, ConnectorIcon, GlobeIcon, InfoIcon, KeyboardIcon, LayersIcon, MonitorIcon, OverviewIcon, PaletteIcon, PersonIcon, PhoneIcon, PlusIcon, PuzzleIcon, SearchIcon, SendIcon, ShieldIcon, SlidersIcon, TerminalIcon, WaveIcon, SETTINGS_ICONS } from './icons.js'
 import { IconAgentPresetOutlineMedium, IconArchiveOutlineMedium, IconSettingsOutlineMedium, IconUserOutlineMedium } from './dsh-primitives.js'
@@ -494,6 +494,22 @@ function GroupsPage({ roster, actions, run }) {
               h('span', { className: 'bt-chevron' }, h(ChevronRightIcon)))
           })),
   ]
+}
+
+function TaskGroupForm({ roster, actions, run, onCancel, close }) {
+  const active = useRef(false)
+  useLayoutEffect(() => {
+    active.current = true
+    return () => { active.current = false }
+  }, [])
+  return h('div', { className: 'bt-settings-form' }, h(NewGroupForm, {
+    roster, actions, run, onCancel,
+    onCreated: room => {
+      if (!active.current) return
+      close()
+      actions.openSession(room.id)
+    },
+  }))
 }
 
 // A page that throws while it renders shows a line in its place. Uncaught, the
@@ -1099,10 +1115,7 @@ export function SettingsDialog({ page, id, roster, actions, useUpdate, leaving =
         creatingBot ? h('div', { className: 'bt-settings-form' }, h(CreateBot, { roster, actions, inline: true, onBack: () => actions.openSettings('bots'), onCreated: created => actions.openSettings('bots', created.id) })) : null,
         providerRoute ? h(ProviderPage, { key: providerRoute, route: providerRoute, actions, roster }) : null,
         bot ? h('div', { className: 'bt-settings-form' }, h(BotSettingsForm, { key: bot.id, bot, roster, actions, run })) : null,
-        creatingGroup ? h('div', { className: 'bt-settings-form' }, h(NewGroupForm, {
-          roster, actions, run, onCancel: goBack,
-          onCreated: room => { close(); actions.openSession(room.id) },
-        })) : null,
+        creatingGroup && !leaving ? h(TaskGroupForm, { roster, actions, run, onCancel: goBack, close }) : null,
         room ? h('div', { className: 'bt-settings-form' }, h(GroupSettingsForm, { key: room.id, room, roster, actions, run })) : null,
         !parts && !atHome && !bot && !creatingBot && !room && !creatingGroup && !enginePlugins && !providerRoute && !section && !['account', 'general', 'appearance', 'plugins', 'usage'].includes(shown) ? partPage(shown) : null))
   }

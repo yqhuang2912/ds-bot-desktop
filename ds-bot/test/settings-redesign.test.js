@@ -4,6 +4,7 @@ import { test } from 'node:test'
 import { dirname, join } from 'node:path'
 import { fileURLToPath } from 'node:url'
 import { build } from 'esbuild'
+import { makeStatefulReact as makeMountAwareReact } from './stateful-react.js'
 
 const repoRoot = dirname(dirname(dirname(fileURLToPath(import.meta.url))))
 
@@ -420,6 +421,70 @@ test('SettingsDialog opens on Overview, lists 10 nav groups, and switches discre
     assert.equal(newBotButton(creatingTree).length, 0, 'the form replaces its button')
     harness.unmount()
   })
+})
+
+test('Task group creation opens the room only while the submitting form is active', async (t) => {
+  const code = await loadBundle("export { SettingsDialog } from './src/client/settings.js'")
+  for (const scenario of ['stays on form', 'cancels and drafts a Bot', 'goes back', 'switches settings page', 'closes settings', 'reopens the task group form']) {
+    await t.test(scenario, () => withGlobals(async () => {
+      const harness = makeMountAwareReact()
+      const mod = { exports: {} }
+      new Function('module', 'exports', 'require', code)(mod, mod.exports, id => (
+        id === '@deepseek-ai/dsh-client-ui-primitives' ? primitivesStub : id === 'react-dom' ? { createPortal: el => el } : harness.React
+      ))
+      const { SettingsDialog } = mod.exports
+      const result = Promise.withResolvers()
+      const submitted = []
+      const navigation = []
+      const taskForm = { page: 'groups', id: 'new:task-group' }
+      let route = taskForm
+      const actions = {
+        openSettings(page, id) { route = { page, id } },
+        closeSettings() { navigation.push('close') },
+        openSession(id) { navigation.push(id) },
+        createRoom(members, options) { submitted.push({ members, ...options }); return result.promise },
+        folders: async () => ({ team: '/work' }),
+      }
+      const render = () => harness.render(harness.React.createElement(SettingsDialog, { ...route, roster: baseRoster, actions }))
+      const button = (tree, label) => findAll(tree, node => node.type === 'button' && textOf(node) === label)[0]
+      try {
+        button(render(), 'Chief').props.onClick()
+        findAll(render(), node => node.props.role === 'checkbox' && textOf(node) === 'Writer')[0].props.onClick()
+        const named = findAll(render(), node => node.type === 'input' && node.props.placeholder === 'Name after members')[0]
+        named.props.onChange({ target: { value: 'Delayed group' } })
+        button(render(), 'Create group chat').props.onClick()
+        assert.deepEqual(submitted, [{ members: ['chief', 'writer'], admin: 'chief', greet: true, name: 'Delayed group' }])
+
+        let botName
+        if (scenario === 'cancels and drafts a Bot') {
+          button(render(), 'Cancel').props.onClick()
+          assert.equal(route.page, 'groups')
+          assert.equal(route.id, undefined)
+          render()
+          actions.openSettings('bots', 'new')
+          botName = tree => findAll(tree, node => node.type === 'input' && node.props['aria-label'] === 'Name')[0]
+          botName(render()).props.onChange({ target: { value: 'Bot draft' } })
+        } else if (scenario === 'goes back') {
+          findAll(render(), node => node.props['aria-label'] === 'Back to group chats')[0].props.onClick()
+        } else if (scenario === 'switches settings page') {
+          actions.openSettings('general')
+        } else if (scenario === 'closes settings' || scenario === 'reopens the task group form') {
+          route = { ...taskForm, leaving: true }
+          render()
+          if (scenario === 'reopens the task group form') route = taskForm
+        }
+        render()
+
+        result.resolve({ id: 'created-room' })
+        await new Promise(resolve => setImmediate(resolve))
+        assert.deepEqual(navigation, scenario === 'stays on form' ? ['close', 'created-room'] : [])
+        if (botName) assert.equal(botName(render()).props.value, 'Bot draft')
+        if (scenario === 'reopens the task group form') assert.ok(button(render(), 'Chief'))
+      } finally {
+        harness.unmount()
+      }
+    }))
+  }
 })
 
 test('Settings search opens as a palette from the rail or ⌘K, finds settings, Bots and models, and Escape closes it before Settings', async () => {

@@ -72494,6 +72494,26 @@ function GroupsPage({ roster, actions, run: run2 }) {
     )
   ];
 }
+function TaskGroupForm({ roster, actions, run: run2, onCancel, close }) {
+  const active = (0, import_react78.useRef)(false);
+  (0, import_react78.useLayoutEffect)(() => {
+    active.current = true;
+    return () => {
+      active.current = false;
+    };
+  }, []);
+  return (0, import_react78.createElement)("div", { className: "bt-settings-form" }, (0, import_react78.createElement)(NewGroupForm, {
+    roster,
+    actions,
+    run: run2,
+    onCancel,
+    onCreated: (room2) => {
+      if (!active.current) return;
+      close();
+      actions.openSession(room2.id);
+    }
+  }));
+}
 var PageBoundary = class extends import_react78.Component {
   state = { failed: false, reset: this.props.reset };
   static getDerivedStateFromError() {
@@ -73105,16 +73125,7 @@ function SettingsDialog({ page, id, roster, actions, useUpdate, leaving = false,
         creatingBot ? (0, import_react78.createElement)("div", { className: "bt-settings-form" }, (0, import_react78.createElement)(CreateBot, { roster, actions, inline: true, onBack: () => actions.openSettings("bots"), onCreated: (created) => actions.openSettings("bots", created.id) })) : null,
         providerRoute ? (0, import_react78.createElement)(ProviderPage, { key: providerRoute, route: providerRoute, actions, roster }) : null,
         bot ? (0, import_react78.createElement)("div", { className: "bt-settings-form" }, (0, import_react78.createElement)(BotSettingsForm, { key: bot.id, bot, roster, actions, run: run2 })) : null,
-        creatingGroup ? (0, import_react78.createElement)("div", { className: "bt-settings-form" }, (0, import_react78.createElement)(NewGroupForm, {
-          roster,
-          actions,
-          run: run2,
-          onCancel: goBack,
-          onCreated: (room3) => {
-            close();
-            actions.openSession(room3.id);
-          }
-        })) : null,
+        creatingGroup && !leaving ? (0, import_react78.createElement)(TaskGroupForm, { roster, actions, run: run2, onCancel: goBack, close }) : null,
         room2 ? (0, import_react78.createElement)("div", { className: "bt-settings-form" }, (0, import_react78.createElement)(GroupSettingsForm, { key: room2.id, room: room2, roster, actions, run: run2 })) : null,
         !parts && !atHome && !bot && !creatingBot && !room2 && !creatingGroup && !enginePlugins && !providerRoute && !section && !["account", "general", "appearance", "plugins", "usage"].includes(shown) ? partPage(shown) : null
       )
