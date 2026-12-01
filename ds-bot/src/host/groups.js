@@ -1948,9 +1948,8 @@ export function install(rt) {
   }
 
   const recoveringDelegationRelays = new Set()
-  const delegationLoadRetryMs = [100, 500]
-  async function recoverDelegationRelay(room, workId, { agent, afterIdle = false, wakeTried = false, loadRetries = 0 } = {}) {
-    if (disposed || room !== rt.roomOf(room.id) || recoveringDelegationRelays.has(workId)) return
+  async function recoverDelegationRelay(room, workId, { agent, afterIdle = false, wakeTried = false, loadRetryMs = 100 } = {}) {
+    if (disposed || !writes() || room !== rt.roomOf(room.id) || recoveringDelegationRelays.has(workId)) return
     const work = getRoomWork(workId)
     if (!awaitingDelegationDelivery(work)) return
     const callerId = work.meta.callerBotId
@@ -1972,30 +1971,29 @@ export function install(rt) {
     }
     if (canDeliver && round?.slots.some(slot => slot.workId === workId)) return
     if (canDeliver && ownsPost(round?.startingPosts)) {
-      recheckAfter(round.ready, { agent, afterIdle, wakeTried, loadRetries })
+      recheckAfter(round.ready, { agent, afterIdle, wakeTried, loadRetryMs })
       return
     }
     const runs = roundRuns.get(room.id)
     if (canDeliver && runs?.size > 0 && ownsPost(laterPosts.get(room.id))) {
-      recheckAfter(Promise.allSettled(runs), { agent, afterIdle, wakeTried, loadRetries })
+      recheckAfter(Promise.allSettled(runs), { agent, afterIdle, wakeTried, loadRetryMs })
       return
     }
     if (canDeliver && agent === undefined) {
       recoveringDelegationRelays.add(workId)
       try {
-        agent = await rt.resolveAgent(rt.sessionOfRoom(room)) ?? null
+        agent = await rt.resolveAgent(rt.sessionOfRoom(room))
       } catch (error) {
         rt.warn('ds-bot: loading the group Session for delegation %s failed: %s', workId, error)
-        agent = null
       } finally {
         recoveringDelegationRelays.delete(workId)
       }
-      if (agent === null && loadRetries < delegationLoadRetryMs.length) {
-        const retry = new Promise(resolve => setTimeout(resolve, delegationLoadRetryMs[loadRetries]).unref())
-        recheckAfter(retry, { afterIdle, wakeTried, loadRetries: loadRetries + 1 })
+      if (agent == null) {
+        const retry = new Promise(resolve => setTimeout(resolve, loadRetryMs).unref())
+        recheckAfter(retry, { afterIdle, wakeTried, loadRetryMs: Math.min(Math.max(loadRetryMs * 2, 500), 15_000) })
         return
       }
-      return recoverDelegationRelay(room, workId, { agent, afterIdle, wakeTried, loadRetries })
+      return recoverDelegationRelay(room, workId, { agent, afterIdle, wakeTried })
     }
     if (canDeliver && agent) {
       const queued = [...(agent.inbox?.nextStep ?? []), ...(agent.inbox?.nextTurn ?? [])].find(({ source }) =>
@@ -2017,7 +2015,7 @@ export function install(rt) {
       }
       if (woken || (!afterIdle && (queued || ownsPost(rt.roomInbox.get(room.id)) || agent.status === 'running'))) {
         if (typeof agent.whenIdle === 'function') {
-          recheckAfter(agent.whenIdle(), { agent, afterIdle: true, wakeTried: wakeTried || woken, loadRetries })
+          recheckAfter(agent.whenIdle(), { agent, afterIdle: true, wakeTried: wakeTried || woken })
         }
         return
       }

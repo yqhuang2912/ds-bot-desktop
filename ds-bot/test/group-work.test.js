@@ -32,7 +32,7 @@ const seed = (room = {}, extraRooms = {}, bots = {}, top = {}) => ({
   ...top,
 })
 
-async function start(t, room, services, extraRooms, bots, llm, top, files = {}, restartHome) {
+async function start(t, room, services, extraRooms, bots, llm, top, files = {}, restartHome, beforeLoad) {
   const home = restartHome ?? mkdtempSync(join(tmpdir(), 'ds-bot-work-'))
   if (restartHome === undefined) writeFileSync(join(home, 'state.json'), JSON.stringify(seed(room, extraRooms, bots, top)))
   for (const [name, value] of Object.entries(files)) writeFileSync(join(home, name), JSON.stringify(value))
@@ -72,6 +72,7 @@ async function start(t, room, services, extraRooms, bots, llm, top, files = {}, 
   const register = ctx.connection.fetch.register
   ctx.connection.fetch.register = (options) => { route = options; return register(options) }
   rt = createRuntime(ctx, { home })
+  beforeLoad?.(agentOf)
   const roundStops = []
   t.after(async () => {
     for (const stop of roundStops) stop.abort()
@@ -350,7 +351,7 @@ test('task-group assignments require a saved record before in-round or queued de
 test('startup recovers queued task-group assignments or shows why they were not delivered', async (t) => {
   for (const relay of [
     'queued', 'parked', 'taken', 'claimed', 'missing', 'vanished during recovery', 'missing recipient delivery',
-    'group round save fails', 'group Session load fails once', 'relay survives the recipient key',
+    'group round save fails', 'group Session load fails once', 'group Session load fails repeatedly', 'relay survives the recipient key',
     'group inbox removal has one EIO after the required save',
     'stopped during member Session preparation', 'stopped before member inbox enqueue',
   ]) {
@@ -374,12 +375,30 @@ test('startup recovers queued task-group assignments or shows why they were not 
       await rt.save()
       await host.ctx.dispose()
 
-      const reopened = await start(caseTest, undefined, undefined, undefined, undefined, undefined, undefined, {}, host.home)
-      const roomAgent = reopened.agentOf('r1')
       const { promise: idle, resolve: reachIdle } = Promise.withResolvers()
+      const loadFails = relay.startsWith('group Session load fails')
+      let loadFailures = 0
+      let storageReadable = false
+      const prepareLoadFailure = agentOf => {
+        const roomAgent = agentOf('r1')
+        roomAgent.status = 'idle'
+        roomAgent.inbox.nextTurn.push({ ...post, id: 'original-relay' })
+        roomAgent.whenIdle = () => idle
+        const resolveAgent = rt.resolveAgent
+        rt.resolveAgent = async sessionId => {
+          if (sessionId === 'r1' && !storageReadable) {
+            loadFailures += 1
+            throw Object.assign(new Error('Reading the group Session failed'), { code: 'EIO' })
+          }
+          return resolveAgent(sessionId)
+        }
+      }
+      const reopened = await start(caseTest, undefined, undefined, undefined, undefined, undefined, undefined, {}, host.home,
+        loadFails ? prepareLoadFailure : undefined)
+      const roomAgent = reopened.agentOf('r1')
       if (relay === 'queued' || relay === 'vanished during recovery') roomAgent.inbox.nextTurn.push(post)
-      const parked = ['parked', 'group Session load fails once', 'relay survives the recipient key'].includes(relay)
-      if (parked) {
+      const parked = loadFails || relay === 'parked' || relay === 'relay survives the recipient key'
+      if (parked && !loadFails) {
         roomAgent.status = 'idle'
         roomAgent.inbox.nextTurn.push({ ...post, id: 'original-relay' })
       }
@@ -393,17 +412,6 @@ test('startup recovers queued task-group assignments or shows why they were not 
         rt.queryDeliveryStatus = async (_sessionId, query) => {
           assert.deepEqual(query, { idempotencyKey: 'recipient-key' })
           return { status: 'not_found', consumed: false }
-        }
-      }
-      if (relay === 'group Session load fails once') {
-        const resolveAgent = rt.resolveAgent
-        let rejectOnce = true
-        rt.resolveAgent = async sessionId => {
-          if (sessionId === 'r1' && rejectOnce) {
-            rejectOnce = false
-            throw Object.assign(new Error('Reading the group Session failed'), { code: 'EIO' })
-          }
-          return resolveAgent(sessionId)
         }
       }
       if (relay === 'group round save fails') {
@@ -422,6 +430,18 @@ test('startup recovers queued task-group assignments or shows why they were not 
         await settle(() => !rt.roomActive('r1') && rt.coordDb.getWork(workId).status === 'stopped', 1500)
       } else {
         await rt.settleRoomBatches()
+      }
+
+      if (loadFails) {
+        const failures = relay.endsWith('once') ? 1 : 3
+        await settle(() => loadFailures >= failures)
+        assert.equal(rt.coordDb.getWork(workId).status, 'running', 'a read failure cannot establish that the relay is missing')
+        const [pendingWait] = rt.coordDb.listWaits({ workId: call.parentWorkId, kind: 'call', targetId: call.callId })
+        assert.equal(pendingWait.status, 'open')
+        assert.deepEqual(roomAgent.inbox.nextTurn, [{ ...post, id: 'original-relay' }])
+        assert.deepEqual(roomAgent.calls, [])
+        assert.deepEqual(reopened.agentOf('gb').calls, [])
+        storageReadable = true
       }
 
       if (relay === 'vanished during recovery') {
@@ -463,7 +483,7 @@ test('startup recovers queued task-group assignments or shows why they were not 
       } else {
         assert.equal(rt.coordDb.getWork(workId).status, 'running', 'startup must leave the original relay eligible for delivery')
         if (parked) {
-          await settle(() => roomAgent.calls.length === 1, 2000)
+          await settle(() => roomAgent.calls.length === 1, 3000)
           assert.deepEqual(roomAgent.calls, [{ ...post, id: 'original-relay' }])
           assert.deepEqual(roomAgent.inbox.nextTurn, roomAgent.calls)
         }
