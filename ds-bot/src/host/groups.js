@@ -24,6 +24,7 @@ import {
   HISTORY_PAGE,
   HISTORY_TIMEOUT_MS,
   INSTANT_WORK_TOOLS,
+  ROOM_DELEGATION_NOT_DELIVERED,
   ROOM_REPLY_TIMEOUT_MS,
   ROOM_STEP_GAP_MS,
   ROOM_WORK_GRACE_MS,
@@ -1920,6 +1921,75 @@ export function install(rt) {
     }
   }
 
+  const awaitingDelegationDelivery = work => work?.meta?.delegation !== undefined
+    && work.status === 'running' && work.activeDeliveryKey == null && work.activeTurn == null
+    && openChildWaitsOf(work.workId).length === 0 && unreadChildResultsOf(work.workId).length === 0
+
+  async function settleUndeliveredDelegation(room, work) {
+    const { callerName, calleeName } = work.meta.delegation
+    const message = 'Not delivered before DS Bot restarted.'
+    await settleRoomCallWork(room, work.workId, 'stopped', {
+      text: message,
+      error: { code: ROOM_DELEGATION_NOT_DELIVERED, message },
+    })
+    if (!work.privacyScoped && work.visibility === 'room') {
+      say(room, {
+        who: 'DS Bot', kind: 'notice', reason: 'delegation-not-delivered',
+        text: `${callerName}'s assignment to ${calleeName} (${work.workId}): ${message}`,
+      })
+      await rt.save()
+    }
+  }
+
+  const recoveringDelegationRelays = new Set()
+  async function recoverDelegationRelay(room, workId, agent, { afterIdle = false, wakeTried = false } = {}) {
+    if (disposed || room !== rt.roomOf(room.id) || recoveringDelegationRelays.has(workId)) return
+    const work = getRoomWork(workId)
+    if (!awaitingDelegationDelivery(work)) return
+    const callerId = work.meta.callerBotId
+    const canDeliver = [callerId, work.botId].every(id => room.members.includes(id) && rt.botOf(id) !== undefined)
+    const isOriginalPost = post => post.delegationWorkId === workId
+      && (post.botId ?? post.senderSessionId) === callerId && isCallRoute(post.route)
+      && post.route.to?.length === 1 && post.route.to[0] === work.botId && !isStoppedRelay(post)
+    const ownsPost = posts => posts?.some(isOriginalPost)
+    const round = runningRound(room.id)
+    if (canDeliver && (round?.slots.some(slot => slot.workId === workId)
+      || ownsPost(round?.startingPosts) || ownsPost(laterPosts.get(room.id)))) return
+
+    if (canDeliver && agent) {
+      const queued = [...(agent.inbox?.nextStep ?? []), ...(agent.inbox?.nextTurn ?? [])].find(({ source }) =>
+        source?.kind === SOURCE_KIND && source.role === 'post' && source.roomId === room.id && isOriginalPost(source))
+      let woken = false
+      if (queued && agent.status === 'idle' && !wakeTried) {
+        const exchangeId = queued.source.exchangeId
+        rt.beginWithdrawingRelay(exchangeId)
+        try {
+          if (agent.inbox.remove(queued.id)) {
+            agent.followup(queued)
+            woken = true
+          }
+        } catch (error) {
+          rt.warn('ds-bot: waking queued delegation %s failed: %s', workId, error)
+        } finally {
+          rt.endWithdrawingRelay(exchangeId)
+        }
+      }
+      if (woken || (!afterIdle && (queued || ownsPost(rt.roomInbox.get(room.id)) || agent.status === 'running'))) {
+        if (typeof agent.whenIdle === 'function') {
+          recoveringDelegationRelays.add(workId)
+          const recheck = () => {
+            recoveringDelegationRelays.delete(workId)
+            return recoverDelegationRelay(room, workId, agent, { afterIdle: true, wakeTried: wakeTried || woken })
+          }
+          void agent.whenIdle().then(recheck, recheck)
+            .catch(error => rt.warn('ds-bot: reconciling delegation %s after the group turn failed: %s', workId, error))
+        }
+        return
+      }
+    }
+    await settleUndeliveredDelegation(room, work)
+  }
+
   // Startup reconciliation of persisted `room_work` call rows in `coordination.sqlite`.
   // Uses cold DSH D2 `queryDeliveryStatus` whenever a durable delivery key was recorded so
   // restarts recover completed results, adopt queued/running turns via group-owned observers,
@@ -1945,7 +2015,16 @@ export function install(rt) {
       if (isHeldRoomStatus(work.status)) continue
       const room = rt.roomOf(work.roomId)
       const member = rt.botOf(work.botId)
-      if (room === undefined || member === undefined) {
+      if (room === undefined) {
+        handle.stopWork(work.workId, { reason: 'Group or member no longer exists' })
+        continue
+      }
+      if (isCallWork(work) && awaitingDelegationDelivery(work)) {
+        const agent = await rt.resolveAgent(rt.sessionOfRoom(room)).catch(() => undefined)
+        await recoverDelegationRelay(room, work.workId, agent)
+        continue
+      }
+      if (member === undefined) {
         handle.stopWork(work.workId, { reason: 'Group or member no longer exists' })
         continue
       }
@@ -1988,6 +2067,14 @@ export function install(rt) {
           if (await applyRoomDeliveryStatus(room, member, work, sessionId, deliveryStatus, wokenThisPass)) continue
           if (deliveryStatus?.status === 'queued' || deliveryStatus?.status === 'running') {
             await adoptGroupRoomDelivery(room, member, work, sessionId, query, deliveryStatus)
+            continue
+          }
+          if (work.meta?.delegation && work.lastDeliveredSeq === 0 && query.idempotencyKey && deliveryStatus?.status === 'not_found'
+            && openChildWaitsOf(work.workId).length === 0 && unreadChildResultsOf(work.workId).length === 0) {
+            const current = getRoomWork(work.workId)
+            if (current?.activeDeliveryKey === query.idempotencyKey && !isHeldRoomStatus(current.status)) {
+              await settleUndeliveredDelegation(room, current)
+            }
             continue
           }
         }
@@ -2368,9 +2455,9 @@ export function install(rt) {
     let childWorkByBot = existingChildren
     if (delegationWorkId !== undefined) {
       const work = getRoomWork(delegationWorkId)
-      if (!isCallWork(work) || work.roomId !== round.roomId || work.meta.callerBotId !== by
-        || callees.length !== 1 || work.botId !== callees[0].id || isHeldRoomStatus(work.status)
-        || work.activeDeliveryKey != null || round.slots.some(slot => slot.workId === delegationWorkId)) return { ok: false }
+      if (!isCallWork(work) || !awaitingDelegationDelivery(work) || work.roomId !== round.roomId || work.meta.callerBotId !== by
+        || callees.length !== 1 || work.botId !== callees[0].id
+        || round.slots.some(slot => slot.workId === delegationWorkId)) return { ok: false }
       childWorkByBot = new Map([[work.botId, delegationWorkId]])
     } else if (by !== undefined && !resultOnly && resumeWorkId === undefined && childWorkByBot === undefined && room !== undefined) {
       const opened = openRoomCall(room, by, callees, { parentWorkId, callerExchangeId, follows, returnAddress, delegation })
@@ -3072,7 +3159,7 @@ export function install(rt) {
 
   function startRound(room, queued, agent, key = randomUUID(), anchor) {
     const controller = new AbortController()
-    const holder = { roomId: room.id, slots: [], starting: true, abort: controller, ...(anchor !== undefined ? { anchor } : {}) }
+    const holder = { roomId: room.id, slots: [], starting: true, startingPosts: queued, abort: controller, ...(anchor !== undefined ? { anchor } : {}) }
     holder.ready = new Promise((resolve) => { holder.settle = resolve })
     rt.roomProgress.set(key, holder)
     rt.publishFeed?.('live', {})

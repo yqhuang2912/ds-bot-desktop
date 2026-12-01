@@ -32,9 +32,9 @@ const seed = (room = {}, extraRooms = {}, bots = {}, top = {}) => ({
   ...top,
 })
 
-async function start(t, room, services, extraRooms, bots, llm, top, files = {}) {
-  const home = mkdtempSync(join(tmpdir(), 'ds-bot-work-'))
-  writeFileSync(join(home, 'state.json'), JSON.stringify(seed(room, extraRooms, bots, top)))
+async function start(t, room, services, extraRooms, bots, llm, top, files = {}, restartHome) {
+  const home = restartHome ?? mkdtempSync(join(tmpdir(), 'ds-bot-work-'))
+  if (restartHome === undefined) writeFileSync(join(home, 'state.json'), JSON.stringify(seed(room, extraRooms, bots, top)))
   for (const [name, value] of Object.entries(files)) writeFileSync(join(home, name), JSON.stringify(value))
   const selected = []
   const ctx = fakeContext({ services })
@@ -76,7 +76,7 @@ async function start(t, room, services, extraRooms, bots, llm, top, files = {}) 
   t.after(async () => {
     for (const stop of roundStops) stop.abort()
     await ctx.dispose()
-    rmSync(home, { recursive: true, force: true, maxRetries: 10, retryDelay: 50 })
+    if (restartHome === undefined) rmSync(home, { recursive: true, force: true, maxRetries: 10, retryDelay: 50 })
   })
   let seq = 0
   const turns = new Map()
@@ -109,7 +109,7 @@ async function start(t, room, services, extraRooms, bots, llm, top, files = {}) 
   // The user's message in the group, or a Bot's post the group Session took up, and the
   // round it starts.
   const round = (callId, message, sessionId = 'r1') => {
-    emit(sessionId, 'user/message', message)
+    if (message !== undefined) emit(sessionId, 'user/message', message)
     let result
     const stop = new AbortController()
     roundStops.push(stop)
@@ -245,7 +245,7 @@ test('a task-group manager delegates a goal and acceptance criteria, and the pan
   const records = await host.call('room-delegations', { roomId: 'r1' })
   assert.deepEqual(records.value, [{
     workId: work.workId, roomId: 'r1', botId: 'b', callerBotId: 'a', callerName: 'Chief', calleeName: 'Writer',
-    goal, acceptanceCriteria: criteria,
+    goal, acceptanceCriteria: criteria, status: 'running', waitingForResult: true,
   }])
   assert.deepEqual((await host.call('room-delegations', { roomId: 'elsewhere' })).value, [])
   host.finish('gb', '木棉-17')
@@ -262,7 +262,7 @@ test('a task-group manager delegates a goal and acceptance criteria, and the pan
   assert.equal(host.begin('gb').source.askedBy, undefined)
   host.finish('gb', '已签到')
   await settle(() => mention() !== undefined)
-  assert.deepEqual((await host.call('room-delegations', { roomId: 'r1' })).value, records.value)
+  assert.deepEqual((await host.call('room-delegations', { roomId: 'r1' })).value, [{ ...records.value[0], status: 'done', waitingForResult: false }])
   assert.equal(rt.coordDb.listCalls().length, 1)
 })
 
@@ -343,6 +343,98 @@ test('task-group assignments require a saved record before in-round or queued de
       assert.equal(activeCallWorks('r1').length, 1)
       host.finish('gb', '[PASS]')
       await settle(() => delivery() !== undefined)
+    })
+  }
+})
+
+test('startup recovers queued task-group assignments or shows why they were not delivered', async (t) => {
+  for (const relay of ['queued', 'parked', 'taken', 'claimed', 'missing', 'vanished during recovery', 'missing recipient delivery']) {
+    await t.test(relay, async (caseTest) => {
+      const host = await start(caseTest, { taskGroup: true })
+      const managerRound = host.round('manager', host.say('Assign Writer the release check.'))
+      await settle(() => host.agentOf('ga').calls.length === 1)
+      const managerTurn = host.begin('ga')
+      rt.roomWaiters.get(managerTurn.source.exchangeId).resolve({ working: true })
+      await settle(() => managerRound() !== undefined)
+      const args = { to: 'Writer', goal: 'Check the release', acceptance_criteria: 'Report the published version' }
+      assert.match(await host.tool('delegate_work', args, 'ga'), /^Called Writer/)
+      host.finish('ga', '[PASS]')
+      const post = host.takePost()
+      const workId = post.source.delegationWorkId
+      const original = rt.coordDb.getWork(workId)
+      const [call] = rt.coordDb.listCalls({ childWorkId: workId })
+      assert.equal(original.activeDeliveryKey, null)
+      assert.equal(rt.coordDb.listWaits({ workId: call.parentWorkId, status: 'open' }).length, 1)
+      assert.deepEqual(host.agentOf('gb').calls, [])
+      await rt.save()
+      await host.ctx.dispose()
+
+      const reopened = await start(caseTest, undefined, undefined, undefined, undefined, undefined, undefined, {}, host.home)
+      const roomAgent = reopened.agentOf('r1')
+      const { promise: idle, resolve: reachIdle } = Promise.withResolvers()
+      if (relay === 'queued' || relay === 'vanished during recovery') roomAgent.inbox.nextTurn.push(post)
+      if (relay === 'parked') {
+        roomAgent.status = 'idle'
+        roomAgent.inbox.nextTurn.push({ ...post, id: 'original-relay' })
+      }
+      if (relay === 'taken') reopened.emit('r1', 'user/message', post)
+      if (relay === 'claimed') roomAgent.status = 'running'
+      roomAgent.whenIdle = () => idle
+      if (relay === 'missing recipient delivery') {
+        rt.coordDb.recordDirectDeliveryAttempt({ workId, idempotencyKey: 'recipient-key', sessionId: 'gb' })
+        rt.queryDeliveryStatus = async (_sessionId, query) => {
+          assert.deepEqual(query, { idempotencyKey: 'recipient-key' })
+          return { status: 'not_found', consumed: false }
+        }
+      }
+      await rt.settleRoomBatches()
+
+      if (relay === 'vanished during recovery') {
+        assert.equal(rt.coordDb.getWork(workId).status, 'running')
+        roomAgent.inbox.nextTurn.length = 0
+        reachIdle()
+        await settle(() => rt.coordDb.getWork(workId).status === 'stopped')
+      }
+      if (relay.startsWith('missing') || relay === 'vanished during recovery') {
+        const [work] = (await reopened.call('room-delegations', { roomId: 'r1' })).value
+        assert.equal(work.workId, workId)
+        assert.equal(work.notDelivered, true)
+        assert.equal(work.waitingForResult, false)
+        assert.deepEqual(reopened.agentOf('gb').calls, [])
+        assert.equal(rt.coordDb.getWork(workId).status, 'stopped')
+        assert.match(await reopened.tool('read_group_chat', { group: 'Ops' }, 'ga'), /not delivered/i)
+      } else {
+        assert.equal(rt.coordDb.getWork(workId).status, 'running', 'startup must leave the original relay eligible for delivery')
+        if (relay === 'parked') {
+          assert.deepEqual(roomAgent.calls, [{ ...post, id: 'original-relay' }])
+          assert.deepEqual(roomAgent.inbox.nextTurn, roomAgent.calls)
+        }
+        roomAgent.inbox.nextTurn.length = 0
+        const recovered = reopened.round('recovered', relay === 'taken' ? undefined : post)
+        reachIdle()
+        await settle(() => reopened.agentOf('gb').calls.length === 1)
+        const delivered = reopened.begin('gb')
+        assert.equal(delivered.source.work, workId)
+        assert.equal(delivered.source.askedBy, 'a')
+        assert.match(text(delivered), /Report the published version/)
+        const replayWhileRunning = reopened.round('duplicate-while-running', post)
+        reopened.finish('gb', 'Version 1.2.3.')
+        await settle(() => reopened.agentOf('ga').calls.length === 1)
+        reopened.begin('ga')
+        reopened.finish('ga', '[PASS]')
+        await settle(() => recovered() !== undefined && replayWhileRunning() !== undefined)
+        const replay = reopened.round('duplicate', post)
+        await settle(() => replay() !== undefined)
+        assert.equal(reopened.agentOf('gb').calls.length, 1)
+        assert.equal(rt.coordDb.getWork(workId).status, 'done')
+        const [work] = (await reopened.call('room-delegations', { roomId: 'r1' })).value
+        assert.deepEqual([work.workId, work.status, work.waitingForResult], [workId, 'done', false])
+      }
+      assert.deepEqual(rt.coordDb.listCalls({ childWorkId: workId }).map(row => [row.callId, row.callerBotId, row.calleeBotId]), [[call.callId, 'a', 'b']])
+      assert.deepEqual(rt.coordDb.listWaits({ workId: call.parentWorkId, status: 'open' }), [])
+      assert.deepEqual(activeRoomWorks('r1'), [])
+      await rt.save()
+      await reopened.ctx.dispose()
     })
   }
 })

@@ -10,6 +10,10 @@ import { t } from './i18n.js'
 
 const OPEN = ['active', 'review', 'blocked']
 const STATUS_KEY = { active: 'In progress', review: 'Awaiting review', blocked: 'Blocked', done: 'Done', cancelled: 'Cancelled' }
+const DELEGATION_STATUS_KEY = {
+  running: 'In progress', queued: 'Waiting to deliver', waiting: 'Waiting', done: 'Done', failed: 'Failed',
+  stopped: 'Stopped', stopping: 'Stopping', paused: 'Paused', needs_verification: 'Needs verification',
+}
 // A block DS Bot set from how the member's work ended, not one the Bot reported.
 const blockedLine = blocked => blocked.cause === 'stopped' ? t('Stopped by the user')
   : blocked.cause === 'restarted' ? t('Not updated after a restart')
@@ -90,11 +94,14 @@ function Delegations({ roomId, roomSeq, roster, actions }) {
     h('div', { className: 'bt-tasks-head' }, h('div', { className: 'bt-section-title' }, t('Delegations'))),
     h('div', { className: 'bt-task-list' }, works.map(work => {
       const bot = roster.byId?.[work.botId]
+      const status = work.notDelivered ? 'Not delivered before restart' : DELEGATION_STATUS_KEY[work.status]
       return h('div', { key: work.workId, className: 'bt-task bt-delegation' },
         h('div', { className: 'bt-task-head' },
           bot ? h(BotMark, { bot, size: 22 }) : null,
           h('span', { className: 'bt-task-name' }, t('{caller} assigned {assignee}', { caller: work.callerName, assignee: work.calleeName }))),
         h('div', { className: 'bt-task-progress' }, t('Work ID: {id}', { id: work.workId })),
+        status ? h('div', { className: 'bt-task-progress' }, t(status)) : null,
+        h('div', { className: 'bt-task-progress' }, work.waitingForResult ? t('Waiting for the result') : t('Wait ended')),
         h('div', { className: 'bt-task-goal' }, t('Goal: {goal}', { goal: work.goal })),
         h('div', { className: 'bt-task-goal' }, t('Acceptance criteria: {criteria}', { criteria: work.acceptanceCriteria })))
     })))

@@ -8,7 +8,7 @@ import { handoffReply, questionReply, viewReply } from './parts.js'
 import { threadCurrentOfPart, threadOfPart } from './threads.js'
 import { validateViewAnswer } from 'deep-view/core'
 import { validateOnePasswordConfig } from './secret-providers/onepassword.js'
-import { BACKGROUND_AFTER_MAX_SEC, COLORS, EXTRA_COLORS, ROUTE } from './constants.js'
+import { BACKGROUND_AFTER_MAX_SEC, COLORS, EXTRA_COLORS, ROOM_DELEGATION_NOT_DELIVERED, ROUTE } from './constants.js'
 import { presentedFileName } from '../shared/group-replies.js'
 import { COMPUTER_APPEARANCE_FIELDS } from '../shared/appearance.js'
 
@@ -1051,10 +1051,16 @@ export function install(rt) {
           await rt.load()
           const room = rt.roomOf(String(body.roomId ?? ''))
           if (room?.taskGroup !== true) return ok([])
-          const works = existingCoord()?.listWorks({ roomId: room.id, kind: 'room_work', delegationsOnly: true, limit: -1 }) ?? []
-          return ok(works.map(({ workId, roomId, botId, meta }) => {
+          const coord = existingCoord()
+          const works = coord?.listWorks({ roomId: room.id, kind: 'room_work', delegationsOnly: true, limit: -1 }) ?? []
+          return ok(works.map(({ workId, roomId, botId, status, activeDeliveryKey, activeTurn, error, meta }) => {
             const { goal, acceptanceCriteria, callerName, calleeName } = meta.delegation
-            return { workId, roomId, botId, callerBotId: meta.callerBotId, callerName, calleeName, goal, acceptanceCriteria }
+            return {
+              workId, roomId, botId, callerBotId: meta.callerBotId, callerName, calleeName, goal, acceptanceCriteria,
+              status: status === 'running' && activeDeliveryKey == null && activeTurn == null ? 'queued' : status,
+              waitingForResult: coord.listWaits({ targetWorkId: workId, kind: 'call', status: 'open', limit: 1 }).length > 0,
+              ...(error?.code === ROOM_DELEGATION_NOT_DELIVERED ? { notDelivered: true } : {}),
+            }
           }))
         }
         // The task board's two panel actions. A note the user adds is kept on the task
