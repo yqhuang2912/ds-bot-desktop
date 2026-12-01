@@ -2166,6 +2166,8 @@ export function install(rt) {
   }
   rt.continueRoomDelegation = continueRoomDelegation
 
+  const pendingDelegationKeyChecks = new Map()
+
   // Startup reconciliation of persisted `room_work` call rows in `coordination.sqlite`.
   // Uses cold DSH D2 `queryDeliveryStatus` whenever a durable delivery key was recorded so
   // restarts recover completed results, adopt queued/running turns via group-owned observers,
@@ -2224,35 +2226,56 @@ export function install(rt) {
           ? { idempotencyKey: work.activeDeliveryKey }
           : (Number.isInteger(work.activeTurn) ? { turn: work.activeTurn } : undefined)
         if (sessionId && query && typeof rt.queryDeliveryStatus === 'function') {
-          let deliveryStatus
+          const mayHaveOriginalRelay = work.meta?.delegation !== undefined && work.lastDeliveredSeq === 0
+            && work.activeTurn == null && query.idempotencyKey !== undefined
+          if (pendingDelegationKeyChecks.has(work.workId)) continue
+          const keyCheck = mayHaveOriginalRelay ? Promise.withResolvers() : undefined
+          if (keyCheck) pendingDelegationKeyChecks.set(work.workId, keyCheck.promise)
           try {
-            deliveryStatus = await rt.queryDeliveryStatus(sessionId, query)
-          } catch (error) {
-            rt.warn?.('ds-bot: room work %s cold delivery status unreadable: %s', work.workId, error?.message ?? error)
-            handle.pauseWork(work.workId, {
-              status: 'needs_verification',
-              reason: 'delivery_status_unreadable',
-              detail: {
-                sessionId,
-                error: String(error?.message ?? error).slice(0, 300),
-              },
-            })
-            continue
-          }
-          const stoppedWithQueuedDelivery = deliveryStatus?.status === 'queued'
-            && handle.getWork(work.workId)?.status === 'stopped'
-          if (!stoppedWithQueuedDelivery && await applyRoomDeliveryStatus(room, member, work, sessionId, deliveryStatus, wokenThisPass)) continue
-          if (deliveryStatus?.status === 'queued' || deliveryStatus?.status === 'running') {
-            await adoptGroupRoomDelivery(room, member, work, sessionId, query, deliveryStatus)
-            continue
-          }
-          if (work.meta?.delegation && work.lastDeliveredSeq === 0 && work.activeTurn == null
-            && query.idempotencyKey && deliveryStatus?.status === 'not_found' && deliveryStatus.consumed !== true
-            && openChildWaitsOf(work.workId).length === 0 && unreadChildResultsOf(work.workId).length === 0) {
-            if (handle.clearMissingDirectDeliveryAttempt(work.workId, query.idempotencyKey)) {
-              await recoverDelegationRelay(room, work.workId)
+            let deliveryStatus
+            try {
+              deliveryStatus = await rt.queryDeliveryStatus(sessionId, query)
+            } catch (error) {
+              rt.warn?.('ds-bot: room work %s cold delivery status unreadable: %s', work.workId, error?.message ?? error)
+              handle.pauseWork(work.workId, {
+                status: 'needs_verification',
+                reason: 'delivery_status_unreadable',
+                detail: {
+                  sessionId,
+                  error: String(error?.message ?? error).slice(0, 300),
+                },
+              })
+              continue
             }
-            continue
+            const stoppedWithQueuedDelivery = deliveryStatus?.status === 'queued'
+              && handle.getWork(work.workId)?.status === 'stopped'
+            if (!stoppedWithQueuedDelivery && await applyRoomDeliveryStatus(room, member, work, sessionId, deliveryStatus, wokenThisPass)) continue
+            if (deliveryStatus?.status === 'queued' || deliveryStatus?.status === 'running') {
+              await adoptGroupRoomDelivery(room, member, work, sessionId, query, deliveryStatus)
+              continue
+            }
+            if (mayHaveOriginalRelay && deliveryStatus?.status === 'not_found' && deliveryStatus.consumed !== true
+              && openChildWaitsOf(work.workId).length === 0 && unreadChildResultsOf(work.workId).length === 0) {
+              if (handle.clearMissingDirectDeliveryAttempt(work.workId, query.idempotencyKey)) {
+                await recoverDelegationRelay(room, work.workId)
+              }
+              continue
+            }
+            const relay = work.apiMeta?.delegationRelay
+            if (keyCheck && rt.roomInbox.get(room.id)?.some(post => originalDelegationPost(work, post)
+              && (relay === undefined || matchesDelegationRelay(relay, post.relayMessageId, post.exchangeId)))) {
+              handle.pauseWork(work.workId, {
+                status: 'needs_verification',
+                reason: 'delivery_state_ambiguous',
+                detail: { sessionId, status: deliveryStatus?.status ?? null },
+              })
+              continue
+            }
+          } finally {
+            if (keyCheck) {
+              pendingDelegationKeyChecks.delete(work.workId)
+              keyCheck.resolve()
+            }
           }
         }
         // A nested `room_call` work that parked in `waiting` after delegating child work
@@ -3632,7 +3655,13 @@ export function install(rt) {
       const room = rt.roomOf(exec.agent?.id)
       if (room === undefined) return JSON.stringify({ error: 'Not a group chat' })
       ensureRoomLog(room)
-      const queued = rt.roomInbox.get(room.id) ?? []
+      let queued = rt.roomInbox.get(room.id) ?? []
+      let pendingCheck = queued.map(post => pendingDelegationKeyChecks.get(post.delegationWorkId)).find(Boolean)
+      while (pendingCheck !== undefined) {
+        await pendingCheck
+        queued = rt.roomInbox.get(room.id) ?? []
+        pendingCheck = queued.map(post => pendingDelegationKeyChecks.get(post.delegationWorkId)).find(Boolean)
+      }
       rt.roomInbox.delete(room.id)
       const from = Math.min(room.seq + 1, ...queued.map(post => post.logged).filter(seq => typeof seq === 'number'))
       const anchor = randomUUID()

@@ -348,6 +348,71 @@ test('task-group assignments require a saved record before in-round or queued de
   }
 })
 
+test('a group relay consumed during the old member key check still delivers the original assignment', async (t) => {
+  const host = await start(t, { taskGroup: true })
+  const managerRound = host.round('manager', host.say('Assign Writer the release check.'))
+  await settle(() => host.agentOf('ga').calls.length === 1)
+  const managerTurn = host.begin('ga')
+  rt.roomWaiters.get(managerTurn.source.exchangeId).resolve({ working: true })
+  await settle(() => managerRound() !== undefined)
+  const args = { to: 'Writer', goal: 'Check the release', acceptance_criteria: 'Report the published version' }
+  assert.match(await host.tool('delegate_work', args, 'ga'), /^Called Writer/)
+  host.finish('ga', '[PASS]')
+  const post = host.takePost()
+  const workId = post.source.delegationWorkId
+  const [call] = rt.coordDb.listCalls({ childWorkId: workId })
+  const waits = () => rt.coordDb.listWaits({ workId: call.parentWorkId, kind: 'call', targetId: call.callId })
+  const [originalWait] = waits()
+  rt.coordDb.recordDirectDeliveryAttempt({ workId, idempotencyKey: 'old-recipient-key', sessionId: 'gb' })
+
+  const { promise: checking, resolve: reachCheck } = Promise.withResolvers()
+  const { promise: verdict, resolve: returnVerdict } = Promise.withResolvers()
+  const { promise: idle, resolve: reachIdle } = Promise.withResolvers()
+  rt.queryDeliveryStatus = (sessionId, query) => {
+    assert.equal(sessionId, 'gb')
+    assert.deepEqual(query, { idempotencyKey: 'old-recipient-key' })
+    reachCheck()
+    return verdict
+  }
+  const agent = host.agentOf('r1')
+  agent.status = 'running'
+  agent.whenIdle = () => idle
+  const reconciliation = rt.settleRoomBatches()
+  await checking
+  const round = host.round('normal-group-relay', post)
+  try {
+    await loopTurn()
+    assert.equal(rt.coordDb.getWork(workId).activeDeliveryKey, 'old-recipient-key')
+    assert.deepEqual(waits(), [originalWait])
+    assert.deepEqual(host.agentOf('gb').calls, [])
+    assert.equal(rt.roomInbox.get('r1')?.[0]?.exchangeId, post.source.exchangeId,
+      'the group must retain the consumed relay while the old key is checked')
+  } finally {
+    returnVerdict({ status: 'not_found', consumed: false })
+    await reconciliation
+    reachIdle()
+  }
+
+  await settle(() => host.agentOf('gb').calls.length === 1 || round() !== undefined)
+  assert.equal(host.agentOf('gb').calls.length, 1)
+  const delivered = host.begin('gb')
+  assert.equal(delivered.source.work, workId)
+  assert.equal(delivered.source.askedBy, 'a')
+  assert.notEqual(delivered.source.idempotencyKey, 'old-recipient-key')
+  host.finish('gb', 'Version 1.2.3.')
+  await settle(() => host.agentOf('ga').calls.length === 2)
+  host.begin('ga')
+  host.finish('ga', '[PASS]')
+  await settle(() => round() !== undefined)
+  assert.equal(host.agentOf('gb').calls.length, 1)
+  assert.equal(rt.coordDb.getWork(workId).status, 'done')
+  const [resolved] = waits()
+  assert.equal(waits().length, 1)
+  assert.equal(resolved.waitId, originalWait.waitId)
+  assert.equal(resolved.status, 'resolved')
+  assert.ok(Number.isFinite(resolved.resolvedAt))
+})
+
 test('startup recovers queued task-group assignments or shows why they were not delivered', async (t) => {
   for (const relay of [
     'queued', 'parked', 'taken', 'claimed', 'missing', 'vanished during recovery', 'missing recipient delivery',
