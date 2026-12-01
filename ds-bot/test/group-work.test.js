@@ -351,6 +351,7 @@ test('startup recovers queued task-group assignments or shows why they were not 
   for (const relay of [
     'queued', 'parked', 'taken', 'claimed', 'missing', 'vanished during recovery', 'missing recipient delivery',
     'group round save fails', 'group Session load fails once', 'relay survives the recipient key',
+    'group inbox removal has one EIO after the required save',
     'stopped during member Session preparation', 'stopped before member inbox enqueue',
   ]) {
     await t.test(relay, async (caseTest) => {
@@ -383,7 +384,8 @@ test('startup recovers queued task-group assignments or shows why they were not 
         roomAgent.inbox.nextTurn.push({ ...post, id: 'original-relay' })
       }
       const stoppedByUser = relay.startsWith('stopped')
-      if (relay === 'taken' || stoppedByUser) reopened.emit('r1', 'user/message', post)
+      const inboxEio = relay === 'group inbox removal has one EIO after the required save'
+      if (relay === 'taken' || stoppedByUser || inboxEio) reopened.emit('r1', 'user/message', post)
       if (relay === 'claimed') roomAgent.status = 'running'
       roomAgent.whenIdle = () => idle
       if (relay === 'missing recipient delivery' || relay === 'relay survives the recipient key') {
@@ -466,7 +468,40 @@ test('startup recovers queued task-group assignments or shows why they were not 
           assert.deepEqual(roomAgent.inbox.nextTurn, roomAgent.calls)
         }
         roomAgent.inbox.nextTurn.length = 0
-        const recovered = reopened.round('recovered', relay === 'taken' ? undefined : post)
+        let recovered
+        if (inboxEio) {
+          const line = { id: 'queued-user-line', ...reopened.say('@Tester Please acknowledge this note.') }
+          const save = rt.save
+          const remove = roomAgent.inbox.remove
+          let removals = 0
+          rt.save = async options => {
+            await save(options)
+            if (options?.required !== true) return
+            rt.save = save
+            roomAgent.inbox.nextTurn.push(line)
+            roomAgent.inbox.remove = id => {
+              assert.equal(id, line.id)
+              if (++removals === 1) throw Object.assign(new Error('Removing the queued group line failed'), { code: 'EIO' })
+              return remove(id)
+            }
+          }
+          let result
+          const run = reopened.tool('group_relay', {}, 'r1', { callId: 'recovered', agent: { ...roomAgent, id: 'r1' } })
+            .then(value => afterRound(rt, 'r1', value))
+            .then(value => { result = value })
+          run.catch(() => {})
+          recovered = () => result
+          reachIdle()
+          await settle(() => removals > 0 && (reopened.agentOf('gb').calls.length > 0 || !rt.roomActive('r1')))
+          assert.equal(reopened.agentOf('gb').calls.length, 1, 'the saved round must deliver the original work after one EIO')
+          assert.equal(removals, 2)
+          assert.deepEqual(roomAgent.inbox.nextTurn, [])
+          await settle(() => reopened.agentOf('gc').calls.length === 1)
+          reopened.begin('gc')
+          reopened.finish('gc', '[PASS]')
+        } else {
+          recovered = reopened.round('recovered', relay === 'taken' ? undefined : post)
+        }
         reachIdle()
         await settle(() => reopened.agentOf('gb').calls.length === 1)
         const delivered = reopened.begin('gb')

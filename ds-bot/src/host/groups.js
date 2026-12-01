@@ -2701,7 +2701,16 @@ export function install(rt) {
 
   function drainRoomInbox(room, round, agent) {
     if (round.kickoff) return
-    const lines = waitingLines(agent).filter(line => agent.inbox.remove(line.id))
+    const lines = waitingLines(agent).filter(line => {
+      try {
+        return agent.inbox.remove(line.id)
+      } catch (error) {
+        if (error?.code !== 'EIO' || !round.slots.some(slot => slot.workId !== undefined
+          && awaitingDelegationDelivery(getRoomWork(slot.workId)))) throw error
+        rt.warn('ds-bot: retrying group inbox removal in %s: %s', room.name, error)
+        return agent.inbox.remove(line.id)
+      }
+    })
     if (lines.length === 0) return
     const roomSid = rt.sessionOfRoom(room)
     round.userMessage = true
