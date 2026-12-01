@@ -1846,6 +1846,14 @@ export function install(rt) {
     adoptedRoomMonitors.set(work.workId, off)
   }
 
+  async function flushAdoptedRoomDelivery(session, workId) {
+    try {
+      await ctx.sessions?.flush?.(session)
+    } catch (error) {
+      rt.warn?.('ds-bot: saving adopted group room work %s on %s failed: %s', workId, session.id, error?.message ?? error)
+    }
+  }
+
   async function adoptGroupRoomDelivery(room, member, work, sessionId, query, deliveryStatus) {
     const handle = writableDb()
     if (handle === null) return
@@ -1872,7 +1880,7 @@ export function install(rt) {
         const caps = rt.dshCapabilities?.(agent)
         const latest = writableDb()?.getWork(work.workId)
         if (latest && TERMINAL_STATUSES.has(latest.status)) {
-          if (agent.inbox?.remove?.(parked.id)) await ctx.sessions?.flush?.(agent.session)
+          if (agent.inbox?.remove?.(parked.id)) await flushAdoptedRoomDelivery(agent.session, work.workId)
           return
         }
         if (!latest || isHeldRoomStatus(latest.status) || latest.activeDeliveryKey !== key) return
@@ -1886,7 +1894,7 @@ export function install(rt) {
           if (target === 'next-step' && typeof agent.steer === 'function') agent.steer(msg)
           else agent.followup(msg)
         }
-        await ctx.sessions?.flush?.(agent.session)
+        await flushAdoptedRoomDelivery(agent.session, work.workId)
         return
       }
       // Message left inbox between cold D2 check and hydration: re-query D2 and apply group rules.

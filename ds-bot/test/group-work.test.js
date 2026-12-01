@@ -3909,6 +3909,46 @@ test('after a restart a member whose pick-up is still queued keeps its batch wai
   assert.equal(host.agentOf('r1').calls.length, 0, 'the caller is not woken before the member answers')
 })
 
+test('startup adopts another group’s queued assignment after a member Session flush rejects', async (t) => {
+  let host
+  host = await start(t, { members: ['a', 'b'], sessions: { a: 'ga', b: 'gb' } },
+    { agents: { get: id => host?.agentOf(id) } },
+    { r2: { id: 'r2', name: 'Support', mode: 'admin', admin: 'c', members: ['c', 'd'], sessions: { c: 'gc', d: 'gd' }, log: [], seq: 0, seen: {} } },
+    { d: {} })
+  const park = (roomId, callerId, memberId, sessionId, key) => {
+    const work = rt.openRoomCall(rt.roomOf(roomId), callerId, [rt.botOf(memberId)]).children[0].work
+    rt.coordDb.recordDirectDeliveryAttempt({ workId: work.workId, idempotencyKey: key, sessionId })
+    const agent = host.agentOf(sessionId)
+    agent.session.snapshotEvents = () => []
+    agent.inbox.nextTurn.push({
+      id: `parked-${key}`,
+      content: [{ type: 'text', text: `Original assignment for ${roomId}` }],
+      source: { kind: 'ds-bot', role: 'room', roomId, askedBy: callerId, work: work.workId, exchangeId: `exchange-${key}`, idempotencyKey: key },
+    })
+    return work
+  }
+  const later = park('r2', 'c', 'd', 'gd', 'queued-support')
+  await loopTurn(5)
+  const earlier = park('r1', 'a', 'b', 'gb', 'queued-ops')
+  const flushed = []
+  const savedFlush = host.ctx.sessions.flush
+  host.ctx.sessions.flush = async session => {
+    flushed.push(session.id)
+    if (session.id === 'gb') throw Object.assign(new Error('Ops member check failed'), { code: 'EIO' })
+    return savedFlush(session)
+  }
+
+  await rt.settleRoomBatches()
+
+  assert.deepEqual(flushed, ['gb', 'gd'])
+  for (const [work, sessionId, key] of [[earlier, 'gb', 'queued-ops'], [later, 'gd', 'queued-support']]) {
+    assert.deepEqual(host.agentOf(sessionId).calls.map(message => message.source.idempotencyKey), [key])
+    assert.equal(rt.coordDb.getWork(work.workId).status, 'running')
+    const [call] = rt.coordDb.listCalls({ childWorkId: work.workId })
+    assert.equal(call.status, 'open')
+  }
+})
+
 test('startup respects a member stop committed during queued assignment recovery', async (t) => {
   for (const nativeSend of [true, false]) {
     for (const stopAt of ['query', 'adoption', 'subagent cleanup', undefined]) {
