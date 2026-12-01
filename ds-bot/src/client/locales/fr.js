@@ -717,6 +717,7 @@ export const FR = {
   "This conversation is not part of your Bot team.": "Cette discussion ne fait pas partie de votre équipe de Bots.",
   "Admin {name}": "Admin {name}",
   "Account manager · {name}": "Gestionnaire de compte · {name}",
+  "Reports to {name}": "Sous la responsabilité de {name}",
   "No admin": "Aucun admin",
   "Bot name": "Nom du Bot",
   "Group name": "Nom du groupe",

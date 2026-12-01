@@ -520,6 +520,46 @@ test('Only a marked task group shows its current admin as account manager in the
   assert.doesNotMatch(render({ ...room, taskGroup: false }), /Account manager/)
 })
 
+test('Group settings add a Bot by ID and label its manager in the current task group', async () => {
+  const code = await loadBundle("export { GroupSettingsForm } from './src/client/group-settings.js'")
+  await withGlobals(() => {
+    const harness = makeMountAwareReact()
+    const mod = { exports: {} }
+    new Function('module', 'exports', 'require', code)(mod, mod.exports, id => (
+      id === '@deepseek-ai/dsh-client-ui-primitives' ? primitivesStub : id === 'react-dom' ? { createPortal: el => el } : harness.React
+    ))
+    const { GroupSettingsForm } = mod.exports
+    const scout = { id: 'scout', name: 'Scout', sessionId: 'scout-current-part' }
+    const task = { ...baseRoster.roomsById.r1, taskGroup: true }
+    const other = { id: 'r2', name: 'Review', taskGroup: true, admin: 'writer', members: ['writer', scout.id] }
+    const roster = { ...baseRoster, bots: [...baseRoster.bots, scout], byId: { ...baseRoster.byId, scout } }
+    const updates = []
+    const actions = { updateRoom: (...args) => { updates.push(args); return Promise.resolve() } }
+    const render = room => harness.render(harness.React.createElement(GroupSettingsForm, { room, roster, actions, run: promise => promise }))
+    const reportsTo = (tree, name) => {
+      const row = findAll(tree, node => node.props.className?.includes('bt-gs-member') && textOf(node).startsWith(name))[0]
+      return findAll(row, node => node.props.className?.includes('bt-gs-manager')).map(textOf)
+    }
+    try {
+      const initial = render(task)
+      assert.deepEqual(reportsTo(initial, 'Chief'), [])
+      assert.deepEqual(reportsTo(initial, 'Writer'), ['Reports to Chief'])
+      findAll(initial, node => node.type === 'button' && textOf(node) === 'Add member')[0].props.onClick()
+      const picks = findAll(render(task), node => node.props.className?.includes('bt-gs-pick'))
+      assert.deepEqual(picks.map(textOf), ['ScoutAdd'])
+      picks[0].props.onClick()
+      assert.deepEqual(updates, [[task.id, { add: [scout.id] }]])
+      const updated = { ...task, members: [...task.members, scout.id] }
+      assert.deepEqual(reportsTo(render(updated), scout.name), ['Reports to Chief'])
+      assert.deepEqual(reportsTo(render(other), scout.name), ['Reports to Writer'])
+      assert.deepEqual(reportsTo(render({ ...updated, admin: null }), scout.name), [])
+      assert.deepEqual(reportsTo(render({ ...updated, taskGroup: false }), scout.name), [])
+    } finally {
+      harness.unmount()
+    }
+  })
+})
+
 test('Settings search opens as a palette from the rail or ⌘K, finds settings, Bots and models, and Escape closes it before Settings', async () => {
   const code = await loadBundle("export { SettingsDialog } from './src/client/settings.js'")
   await withGlobals(async (listeners) => {

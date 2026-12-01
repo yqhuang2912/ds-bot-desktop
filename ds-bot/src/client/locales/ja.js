@@ -717,6 +717,7 @@ export const JA = {
   "This conversation is not part of your Bot team.": "この会話はあなたの Bot チームのものではありません。",
   "Admin {name}": "管理者 {name}",
   "Account manager · {name}": "顧客担当 · {name}",
+  "Reports to {name}": "直属の顧客担当 · {name}",
   "No admin": "管理者なし",
   "Bot name": "Bot の名前",
   "Group name": "グループ名",

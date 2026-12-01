@@ -597,6 +597,7 @@ export const ZH = {
   'This conversation is not part of your Bot team.': '这个对话不属于你的 Bot 团队。',
   'Admin {name}': '管理员 {name}',
   'Account manager · {name}': '本群客户经理 · {name}',
+  'Reports to {name}': '直属客户经理 · {name}',
   'No admin': '无管理员',
   'Bot name': 'Bot 名字',
   'Group name': '群名',

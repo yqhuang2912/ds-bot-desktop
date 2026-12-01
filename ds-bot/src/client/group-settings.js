@@ -1,5 +1,5 @@
 import { createElement as h, useCallback, useEffect, useState } from 'react'
-import { isMainOf } from './sources.js'
+import { accountManagerOf, isMainOf } from './sources.js'
 import { PlusIcon, ChevronRightIcon, PencilIcon } from './icons.js'
 import { AdminStar, BotAvatar, BotMark, RoomAvatar } from './mark.js'
 import { AvatarEditor, Card, Row, InlineText, SwitchRow } from './bot-settings.js'
@@ -21,6 +21,11 @@ export const shownMode = (room, roster) => (roster.byId[room.admin] ? room.mode 
 export function roomSubtitle(room, roster) {
   const admin = roster.byId[room.admin]
   return [t('{count} members', { count: room.members.length }), admin ? t('Admin {name}', { name: admin.name }) : t('No admin')].join(' · ')
+}
+
+export function memberManagerLabel(room, roster, memberId) {
+  const manager = accountManagerOf(room, roster)
+  return manager && manager.id !== memberId ? t('Reports to {name}', { name: manager.name }) : undefined
 }
 
 // One preset for every member in the group, or each member's own. Turning it on starts
@@ -124,6 +129,7 @@ export function GroupSettingsForm({ room, roster, actions, run, onDeleted }) {
     h(Card, { title: t('Members · {count}', { count: members.length }) },
       members.map((member) => {
         const leads = room.admin === member.id
+        const managerLabel = memberManagerLabel(room, roster, member.id)
         return h('div', { key: member.id, className: 'bt-set-row bt-bs-row bt-gs-member' },
           h('button', { type: 'button', className: 'bt-gs-who', title: t("Open {name}'s chat", { name: member.name }), onClick: () => openBot(member.id) },
             h(BotAvatar, { bot: member, size: 26, main: isMainOf(roster, member.id), admin: leads, live: false }),
@@ -132,7 +138,8 @@ export function GroupSettingsForm({ room, roster, actions, run, onDeleted }) {
           leads
             ? h('button', { type: 'button', className: 'bt-mini', disabled: readOnly, title: t('Leave the group without an admin'), onClick: () => update({ admin: null }) }, t('Unset'))
             : h('button', { type: 'button', className: 'bt-mini', disabled: readOnly, onClick: () => update({ admin: member.id }) }, t('Make admin')),
-          members.length > 2 ? h('button', { type: 'button', className: 'bt-x', disabled: readOnly, 'aria-label': t('Remove {name} from the group', { name: member.name }), title: t('Remove from group'), onClick: () => update({ remove: [member.id] }) }, '×') : null)
+          members.length > 2 ? h('button', { type: 'button', className: 'bt-x', disabled: readOnly, 'aria-label': t('Remove {name} from the group', { name: member.name }), title: t('Remove from group'), onClick: () => update({ remove: [member.id] }) }, '×') : null,
+          managerLabel ? h('span', { className: 'bt-set-hint bt-gs-manager' }, managerLabel) : null)
       }),
       adding && !readOnly
         ? [...outside.map(bot => h('button', { key: bot.id, type: 'button', className: 'bt-set-row bt-bs-row bt-gs-pick', onClick: () => { setAdding(false); void update({ add: [bot.id] }) } },
@@ -214,6 +221,9 @@ export const GROUP_SETTINGS_CSS = `
 .bt-ng-name{max-width:140px;overflow:hidden;text-overflow:ellipsis;white-space:nowrap}
 @media (prefers-reduced-motion:reduce){.bt-ng,.bt-ng-step,.bt-ng-chip .bt-admin-star{animation:none}}
 .bt-gs-member{gap:8px}
+.bt-gs-member:has(>.bt-gs-manager){flex-wrap:wrap;row-gap:3px}
+.bt-gs-member>.bt-gs-manager{flex:0 0 100%;padding-inline-start:34px;box-sizing:border-box}
+.bt-gs-manager{overflow-wrap:anywhere}
 .bt-gs-who{flex:1;display:flex;align-items:center;gap:8px;min-width:0;padding:0;border:0;background:none;color:inherit;font:inherit;text-align:left;cursor:pointer}
 .bt-gs-who .bt-row-title{overflow:hidden;text-overflow:ellipsis;white-space:nowrap}
 .bt-gs-who:hover .bt-row-title{text-decoration:underline;text-underline-offset:2px}

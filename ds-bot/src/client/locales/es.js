@@ -730,6 +730,7 @@ export const ES = {
   'This conversation is not part of your Bot team.': 'Esta conversación no forma parte de tu equipo de Bots.',
   'Admin {name}': 'Administrador {name}',
   'Account manager · {name}': 'Responsable de cuenta · {name}',
+  'Reports to {name}': 'Depende de {name}',
   'No admin': 'Sin administrador',
   'Bot name': 'Nombre del Bot',
   'Group name': 'Nombre del grupo',

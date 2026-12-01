@@ -608,6 +608,45 @@ test('a task group keeps its explicit admin and marker after the host reloads', 
   }
 })
 
+test('adding an existing Bot to a saved task group keeps its other memberships after reload', async (t) => {
+  const scout = { id: 'scout', sessionId: 'scout-current-part', name: 'Scout', role: '', instructions: '', createdAt: 4 }
+  const task = { id: 'task', name: 'Task', named: true, members: ['m1', 'w1'], admin: 'w1', mode: 'admin', taskGroup: true }
+  const other = { ...task, id: 'other', name: 'Other', members: ['m1', scout.id], admin: 'm1' }
+  const ordinary = { ...task, id: 'ordinary', name: 'Ordinary', taskGroup: undefined, mode: 'everyone' }
+  const team = {
+    ...TEAM_WITH_PART,
+    bots: { ...TEAM_WITH_PART.bots, [scout.id]: scout },
+    rooms: { [task.id]: task, [other.id]: other, [ordinary.id]: ordinary },
+  }
+  const home = mkdtempSync(join(tmpdir(), 'ds-bot-task-member-'))
+  t.after(() => rmSync(home, { recursive: true, force: true, maxRetries: 5 }))
+  const options = { home, keepHome: true, models: ['deepseek-v4-flash'] }
+  const membership = room => ({ members: room.members, admin: room.admin, taskGroup: room.taskGroup, mode: room.mode })
+  const taskWithScout = { ...task, members: [...task.members, scout.id] }
+  const first = start(team, options)
+  try {
+    const updated = await first.call('update-room', { id: task.id, add: [scout.id] })
+    assert.equal(updated.ok, true)
+    assert.deepEqual(membership(updated.value.room), membership(taskWithScout))
+    const { rooms } = JSON.parse(readFileSync(join(home, 'state.json'), 'utf8'))
+    assert.deepEqual(membership(rooms[task.id]), membership(taskWithScout))
+    assert.deepEqual(membership(rooms[other.id]), membership(other))
+    assert.deepEqual(membership(rooms[ordinary.id]), membership(ordinary))
+  } finally {
+    await first.stop()
+  }
+  const reloaded = start(undefined, options)
+  try {
+    const { value } = await reloaded.call('state', {})
+    const rooms = Object.fromEntries(value.rooms.map(room => [room.id, room]))
+    for (const expected of [taskWithScout, other, ordinary]) {
+      assert.deepEqual(membership(rooms[expected.id]), membership(expected))
+    }
+  } finally {
+    await reloaded.stop()
+  }
+})
+
 test('an existing team can remove its last Main Bot, reload, and explicitly appoint a Main Bot again', async (t) => {
   const { mainBotIds, ...legacy } = TEAM_WITH_PART
   const task = { id: 'task', name: 'Task', named: true, members: ['m1', 'w1'], admin: 'w1', mode: 'admin', taskGroup: true }

@@ -1,5 +1,6 @@
 import { createElement as h, Fragment, useEffect, useLayoutEffect, useRef, useState } from 'react'
 import { createPortal } from 'react-dom'
+import { accountManagerOf } from './sources.js'
 import { currentPart, latestMemoryChange } from './text.js'
 import { ArrowUpIcon, CloseIcon, ArrowDownIcon, GoalIcon, MemoryIcon, SearchIcon } from './icons.js'
 import { botPendingOf, dmMarkState, lastTurnFailed, latestTurnOf, useBotApprovals, useBotHandoff, BotAvatar, RoomAvatar } from './mark.js'
@@ -181,7 +182,7 @@ export function HeaderPill({ sessionId, useRoster, useSessions, useSessionStatus
     else delete document.body.dataset.btGoal
     return () => { delete document.body.dataset.btGoal }
   }, [podRows])
-  const manager = !away && room?.taskGroup === true ? roster.byId[room.admin] : undefined
+  const manager = away ? undefined : accountManagerOf(room, roster)
   const managerLabel = manager ? t('Account manager · {name}', { name: manager.name }) : undefined
   const pillTitle = goalShown
     ? h('span', { className: 'bt-pill-swap' },

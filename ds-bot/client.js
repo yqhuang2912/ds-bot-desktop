@@ -641,6 +641,7 @@ var init_zh = __esm({
       "This conversation is not part of your Bot team.": "这个对话不属于你的 Bot 团队。",
       "Admin {name}": "管理员 {name}",
       "Account manager · {name}": "本群客户经理 · {name}",
+      "Reports to {name}": "直属客户经理 · {name}",
       "No admin": "无管理员",
       "Bot name": "Bot 名字",
       "Group name": "群名",
@@ -4185,6 +4186,7 @@ var init_ja = __esm({
       "This conversation is not part of your Bot team.": "この会話はあなたの Bot チームのものではありません。",
       "Admin {name}": "管理者 {name}",
       "Account manager · {name}": "顧客担当 · {name}",
+      "Reports to {name}": "直属の顧客担当 · {name}",
       "No admin": "管理者なし",
       "Bot name": "Bot の名前",
       "Group name": "グループ名",
@@ -8087,6 +8089,7 @@ var init_ko = __esm({
       "This conversation is not part of your Bot team.": "이 대화는 현재 Bot 팀에 속해 있지 않습니다.",
       "Admin {name}": "관리자 {name}",
       "Account manager · {name}": "고객 담당자 · {name}",
+      "Reports to {name}": "직속 고객 담당자 · {name}",
       "No admin": "관리자 없음",
       "Bot name": "Bot 이름",
       "Group name": "그룹 이름",
@@ -12025,6 +12028,7 @@ var init_es = __esm({
       "This conversation is not part of your Bot team.": "Esta conversación no forma parte de tu equipo de Bots.",
       "Admin {name}": "Administrador {name}",
       "Account manager · {name}": "Responsable de cuenta · {name}",
+      "Reports to {name}": "Depende de {name}",
       "No admin": "Sin administrador",
       "Bot name": "Nombre del Bot",
       "Group name": "Nombre del grupo",
@@ -15954,6 +15958,7 @@ var init_fr = __esm({
       "This conversation is not part of your Bot team.": "Cette discussion ne fait pas partie de votre équipe de Bots.",
       "Admin {name}": "Admin {name}",
       "Account manager · {name}": "Gestionnaire de compte · {name}",
+      "Reports to {name}": "Sous la responsabilité de {name}",
       "No admin": "Aucun admin",
       "Bot name": "Nom du Bot",
       "Group name": "Nom du groupe",
@@ -19856,6 +19861,7 @@ var init_de = __esm({
       "This conversation is not part of your Bot team.": "Dieser Chat gehört nicht zu deinem Bot-Team.",
       "Admin {name}": "Admin {name}",
       "Account manager · {name}": "Kundenbetreuung · {name}",
+      "Reports to {name}": "Berichtet an {name}",
       "No admin": "Kein Admin",
       "Bot name": "Bot-Name",
       "Group name": "Gruppenname",
@@ -23747,6 +23753,7 @@ function createSource(initial) {
 }
 var EMPTY_ROSTER = { revision: -1, mainBotId: null, mainBotIds: [], bots: [], rooms: [], agents: [], sections: [], exchangeTurns: {}, questions: {}, views: {}, btwCards: {}, sideChats: {}, learning: {}, secrets: [], capabilities: [], capabilityStatuses: {}, phone: null, secretRequests: {}, connectorRequests: {}, mailRequests: {}, models: [], defaultModel: null, modelsKey: null, prefs: {}, byId: {}, roomsById: {}, agentsById: {}, agentOf: {}, ready: false };
 var isMainOf = (roster, id) => id !== void 0 && (roster.mainBotIds ?? []).includes(id);
+var accountManagerOf = (room2, roster) => room2?.taskGroup === true ? roster.byId[room2.admin] : void 0;
 var sectionCollapsed = (section, sectionFolds) => sectionFolds?.[section.id] ?? section.collapsed;
 function indexRoster(value) {
   const byId = {};
@@ -62551,6 +62558,10 @@ function roomSubtitle(room2, roster) {
   const admin = roster.byId[room2.admin];
   return [t("{count} members", { count: room2.members.length }), admin ? t("Admin {name}", { name: admin.name }) : t("No admin")].join(" · ");
 }
+function memberManagerLabel(room2, roster, memberId) {
+  const manager = accountManagerOf(room2, roster);
+  return manager && manager.id !== memberId ? t("Reports to {name}", { name: manager.name }) : void 0;
+}
 function GroupPermission({ room: room2, catalog, update, disabled = false }) {
   if (!catalog?.options?.length) return null;
   const shared2 = room2.permission !== void 0;
@@ -62725,6 +62736,7 @@ function GroupSettingsForm({ room: room2, roster, actions, run: run2, onDeleted 
       { title: t("Members · {count}", { count: members.length }) },
       members.map((member) => {
         const leads = room2.admin === member.id;
+        const managerLabel = memberManagerLabel(room2, roster, member.id);
         return (0, import_react60.createElement)(
           "div",
           { key: member.id, className: "bt-set-row bt-bs-row bt-gs-member" },
@@ -62736,7 +62748,8 @@ function GroupSettingsForm({ room: room2, roster, actions, run: run2, onDeleted 
             leads ? (0, import_react60.createElement)("span", { className: "bt-tag" }, t("Admin")) : null
           ),
           leads ? (0, import_react60.createElement)("button", { type: "button", className: "bt-mini", disabled: readOnly, title: t("Leave the group without an admin"), onClick: () => update({ admin: null }) }, t("Unset")) : (0, import_react60.createElement)("button", { type: "button", className: "bt-mini", disabled: readOnly, onClick: () => update({ admin: member.id }) }, t("Make admin")),
-          members.length > 2 ? (0, import_react60.createElement)("button", { type: "button", className: "bt-x", disabled: readOnly, "aria-label": t("Remove {name} from the group", { name: member.name }), title: t("Remove from group"), onClick: () => update({ remove: [member.id] }) }, "×") : null
+          members.length > 2 ? (0, import_react60.createElement)("button", { type: "button", className: "bt-x", disabled: readOnly, "aria-label": t("Remove {name} from the group", { name: member.name }), title: t("Remove from group"), onClick: () => update({ remove: [member.id] }) }, "×") : null,
+          managerLabel ? (0, import_react60.createElement)("span", { className: "bt-set-hint bt-gs-manager" }, managerLabel) : null
         );
       }),
       adding && !readOnly ? [
@@ -62868,6 +62881,9 @@ var GROUP_SETTINGS_CSS = `
 .bt-ng-name{max-width:140px;overflow:hidden;text-overflow:ellipsis;white-space:nowrap}
 @media (prefers-reduced-motion:reduce){.bt-ng,.bt-ng-step,.bt-ng-chip .bt-admin-star{animation:none}}
 .bt-gs-member{gap:8px}
+.bt-gs-member:has(>.bt-gs-manager){flex-wrap:wrap;row-gap:3px}
+.bt-gs-member>.bt-gs-manager{flex:0 0 100%;padding-inline-start:34px;box-sizing:border-box}
+.bt-gs-manager{overflow-wrap:anywhere}
 .bt-gs-who{flex:1;display:flex;align-items:center;gap:8px;min-width:0;padding:0;border:0;background:none;color:inherit;font:inherit;text-align:left;cursor:pointer}
 .bt-gs-who .bt-row-title{overflow:hidden;text-overflow:ellipsis;white-space:nowrap}
 .bt-gs-who:hover .bt-row-title{text-decoration:underline;text-underline-offset:2px}
@@ -75462,7 +75478,7 @@ function HeaderPill({ sessionId, useRoster, useSessions, useSessionStatus, useSe
       delete document.body.dataset.btGoal;
     };
   }, [podRows]);
-  const manager = !away && room2?.taskGroup === true ? roster.byId[room2.admin] : void 0;
+  const manager = away ? void 0 : accountManagerOf(room2, roster);
   const managerLabel = manager ? t("Account manager · {name}", { name: manager.name }) : void 0;
   const pillTitle = goalShown ? (0, import_react83.createElement)(
     "span",
@@ -79750,6 +79766,7 @@ function MemberPile({ room: room2, roster }) {
 }
 var markOf = (entry) => entry?.state === "ask" ? "alert" : entry?.state === "work" ? workState(entry.doing) : "idle";
 function MemberRow({ member, entry, room: room2, roster, actions }) {
+  const managerLabel = memberManagerLabel(room2, roster, member.id);
   return (0, import_react96.createElement)(
     "div",
     { role: "listitem", className: "bt-member" },
@@ -79769,6 +79786,7 @@ function MemberRow({ member, entry, room: room2, roster, actions }) {
             (0, import_react96.createElement)("span", { className: "bt-member-name" }, member.name),
             room2.admin === member.id ? (0, import_react96.createElement)("span", { className: "bt-tag" }, t("Admin")) : null
           ),
+          managerLabel ? (0, import_react96.createElement)("span", { className: "bt-set-hint bt-gs-manager" }, managerLabel) : null,
           (0, import_react96.createElement)(MemberState, { entry, bot: member, room: room2, roster })
         )
       ),
