@@ -24,6 +24,7 @@ import {
   HISTORY_PAGE,
   HISTORY_TIMEOUT_MS,
   INSTANT_WORK_TOOLS,
+  ROOM_DELEGATION_DELIVERY_UNVERIFIED,
   ROOM_DELEGATION_NOT_DELIVERED,
   ROOM_DELEGATION_SESSION_UNREADABLE,
   ROOM_REPLY_TIMEOUT_MS,
@@ -1631,24 +1632,41 @@ export function install(rt) {
     return content.filter(b => b?.type === 'text' && typeof b.text === 'string').map(b => b.text).join('')
   }
 
-  async function applyRoomDeliveryStatus(room, member, work, sessionId, deliveryStatus, wokenThisPass) {
+  function pauseProbedRoomDelivery(room, work, reason, detail) {
+    const handle = writableDb()
+    const latest = handle?.getWork(work.workId)
+    if (!latest || TERMINAL_STATUSES.has(latest.status) || isHeldRoomStatus(latest.status)
+      || latest.activeDeliveryKey !== work.activeDeliveryKey) return
+    const overlap = originalRelayBufferedDuringCheck(room, work)
+    handle.pauseWork(work.workId, {
+      status: 'needs_verification',
+      reason: overlap ? ROOM_DELEGATION_DELIVERY_UNVERIFIED : reason,
+      detail: overlap ? { ...detail, reason } : detail,
+    })
+  }
+
+  const confirmedDeliveryEnd = result => result?.consumed === true && Number.isInteger(result.turn)
+    && (result.status === 'failed' || (result.status === 'completed' && result.yielded !== true))
+
+  async function applyRoomDeliveryStatus(room, member, work, sessionId, deliveryStatus, wokenThisPass, { verified = false } = {}) {
     const handle = writableDb()
     if (handle === null) return true
     const latest = handle.getWork(work.workId)
-    if (!latest || TERMINAL_STATUSES.has(latest.status) || isHeldRoomStatus(latest.status)) return true
+    if (!latest || TERMINAL_STATUSES.has(latest.status) || (!verified && isHeldRoomStatus(latest.status))) return true
+    if ((deliveryStatus?.status === 'completed' || deliveryStatus?.status === 'failed') && !confirmedDeliveryEnd(deliveryStatus)
+      && originalRelayBufferedDuringCheck(room, work)) {
+      pauseProbedRoomDelivery(room, work, 'delivery_state_ambiguous', { sessionId, status: deliveryStatus.status })
+      return true
+    }
     const hasOpenWaits = handle.listWaits({ workId: work.workId, status: 'open' }).length > 0
     if (deliveryStatus?.status === 'yielded' || deliveryStatus?.yielded === true
       || (deliveryStatus?.status === 'completed' && hasOpenWaits)) {
       // Never settle a yielded turn (or one with open waits) as `done`: it paused for approval, ask_back, or sub-work.
-      handle.pauseWork(work.workId, {
-        status: 'needs_verification',
-        reason: 'yielded_before_restart',
-        detail: {
-          sessionId,
-          turn: deliveryStatus.turn ?? null,
-          hasOpenWaits,
-          assistantText: String(deliveryStatus.assistantText ?? '').slice(0, 300),
-        },
+      pauseProbedRoomDelivery(room, work, 'yielded_before_restart', {
+        sessionId,
+        turn: deliveryStatus.turn ?? null,
+        hasOpenWaits,
+        assistantText: String(deliveryStatus.assistantText ?? '').slice(0, 300),
       })
       return true
     }
@@ -1672,6 +1690,7 @@ export function install(rt) {
         text: recoveredText,
         seq: record?.seq,
         worked: (deliveryStatus.toolCalls ?? 0) > 0,
+        allowPaused: verified,
       })
       if (res.wokenCount > 0 && work.parentWorkId) wokenThisPass?.add(work.parentWorkId)
       return true
@@ -1680,28 +1699,21 @@ export function install(rt) {
       || (deliveryStatus?.status === 'aborted' && deliveryStatus.consumed !== true && deliveryStatus.turn !== undefined)) {
       // Crash occurred after `inbox.claim()` inside `turn/start` before `user/message` committed:
       // fail closed to `needs_verification` instead of silently marking the delegation `stopped`.
-      handle.pauseWork(work.workId, {
-        status: 'needs_verification',
-        reason: 'claimed_before_restart',
-        detail: {
-          sessionId,
-          deliveryStatus: deliveryStatus.status,
-          turn: deliveryStatus.turn ?? null,
-        },
+      pauseProbedRoomDelivery(room, work, 'claimed_before_restart', {
+        sessionId,
+        deliveryStatus: deliveryStatus.status,
+        turn: deliveryStatus.turn ?? null,
       })
       return true
     }
     if (deliveryStatus?.status === 'aborted' && deliveryStatus.consumed === true) {
-      handle.pauseWork(work.workId, {
-        status: 'needs_verification',
-        reason: Array.isArray(deliveryStatus.interruptedTools) && deliveryStatus.interruptedTools.length > 0
-          ? 'interrupted_tools'
-          : 'interrupted_turn',
-        detail: {
-          sessionId,
-          interruptedTools: deliveryStatus.interruptedTools ?? [],
-          turn: deliveryStatus.turn ?? null,
-        },
+      const reason = Array.isArray(deliveryStatus.interruptedTools) && deliveryStatus.interruptedTools.length > 0
+        ? 'interrupted_tools'
+        : 'interrupted_turn'
+      pauseProbedRoomDelivery(room, work, reason, {
+        sessionId,
+        interruptedTools: deliveryStatus.interruptedTools ?? [],
+        turn: deliveryStatus.turn ?? null,
       })
       return true
     }
@@ -1709,6 +1721,7 @@ export function install(rt) {
       await settleRoomCallWork(room, work.workId, 'failed', {
         member,
         error: { code: 'room/delivery-failed', message: deliveryStatus.error ?? 'Group member turn failed before restart' },
+        allowPaused: verified,
       })
       return true
     }
@@ -1842,10 +1855,8 @@ export function install(rt) {
       agent = await rt.resolveAgent(sessionId)
     } catch (error) {
       rt.warn?.('ds-bot: adopting group room work %s on %s failed: %s', work.workId, sessionId, error?.message ?? error)
-      handle.pauseWork(work.workId, {
-        status: 'needs_verification',
-        reason: 'delivery_adoption_failed',
-        detail: { sessionId, error: String(error?.message ?? error).slice(0, 300) },
+      pauseProbedRoomDelivery(room, work, 'delivery_adoption_failed', {
+        sessionId, error: String(error?.message ?? error).slice(0, 300),
       })
       return
     }
@@ -1883,10 +1894,8 @@ export function install(rt) {
       try {
         rechecked = await rt.queryDeliveryStatus(sessionId, query)
       } catch (error) {
-        handle.pauseWork(work.workId, {
-          status: 'needs_verification',
-          reason: 'delivery_status_unreadable',
-          detail: { sessionId, error: String(error?.message ?? error).slice(0, 300) },
+        pauseProbedRoomDelivery(room, work, 'delivery_status_unreadable', {
+          sessionId, error: String(error?.message ?? error).slice(0, 300),
         })
         return
       }
@@ -1895,10 +1904,8 @@ export function install(rt) {
         watchAdoptedRoomTurn(room, member, work, sessionId, key, rechecked.turn)
         return
       }
-      handle.pauseWork(work.workId, {
-        status: 'needs_verification',
-        reason: 'delivery_state_ambiguous',
-        detail: { sessionId, status: rechecked?.status ?? null },
+      pauseProbedRoomDelivery(room, work, 'delivery_state_ambiguous', {
+        sessionId, status: rechecked?.status ?? null,
       })
       return
     }
@@ -1913,18 +1920,14 @@ export function install(rt) {
       try {
         rechecked = await rt.queryDeliveryStatus(sessionId, query, { liveStatus: 'idle' })
       } catch (error) {
-        handle.pauseWork(work.workId, {
-          status: 'needs_verification',
-          reason: 'delivery_status_unreadable',
-          detail: { sessionId, error: String(error?.message ?? error).slice(0, 300) },
+        pauseProbedRoomDelivery(room, work, 'delivery_status_unreadable', {
+          sessionId, error: String(error?.message ?? error).slice(0, 300),
         })
         return
       }
       if (await applyRoomDeliveryStatus(room, member, work, sessionId, rechecked)) return
-      handle.pauseWork(work.workId, {
-        status: 'needs_verification',
-        reason: 'interrupted_turn',
-        detail: { sessionId, turn: rechecked?.turn ?? deliveryStatus.turn ?? null },
+      pauseProbedRoomDelivery(room, work, 'interrupted_turn', {
+        sessionId, turn: rechecked?.turn ?? deliveryStatus.turn ?? null,
       })
     }
   }
@@ -1935,6 +1938,7 @@ export function install(rt) {
   const awaitingDelegationDelivery = work => work?.status === 'running' && hasUndeliveredDelegation(work)
 
   const delegationReadHeld = work => work?.status === 'needs_verification' && work.pauseReason === ROOM_DELEGATION_SESSION_UNREADABLE
+  const delegationDeliveryHeld = work => work?.status === 'needs_verification' && work.pauseReason === ROOM_DELEGATION_DELIVERY_UNVERIFIED
   const matchesDelegationRelay = (relay, messageId, exchangeId) => relay.messageId === messageId && relay.exchangeId === exchangeId
   const blockedDelegationPost = post => {
     const work = getRoomWork(post.delegationWorkId)
@@ -2167,6 +2171,37 @@ export function install(rt) {
   rt.continueRoomDelegation = continueRoomDelegation
 
   const pendingDelegationKeyChecks = new Map()
+  const originalRelayBufferedDuringCheck = (room, work) => {
+    if (!pendingDelegationKeyChecks.has(work.workId)) return false
+    const relay = work.apiMeta?.delegationRelay
+    return rt.roomInbox.get(room.id)?.some(post => originalDelegationPost(work, post)
+      && (relay === undefined || matchesDelegationRelay(relay, post.relayMessageId, post.exchangeId))) === true
+  }
+
+  async function verifyHeldDelegationDelivery(room, work) {
+    if (!delegationDeliveryHeld(work) || work.roomId !== room.id || !room.members.includes(work.botId)) return false
+    const member = rt.botOf(work.botId)
+    const sessionId = work.pauseDetail?.sessionId
+    const idempotencyKey = work.activeDeliveryKey
+    if (!member || !sessionId || !idempotencyKey || typeof rt.queryDeliveryStatus !== 'function') return false
+    let result
+    try {
+      result = await rt.queryDeliveryStatus(sessionId, { idempotencyKey })
+    } catch (error) {
+      rt.warn?.('ds-bot: verifying delivery for room work %s failed: %s', work.workId, error?.message ?? error)
+      return false
+    }
+    if (!confirmedDeliveryEnd(result) || (result.idempotencyKey !== undefined && result.idempotencyKey !== idempotencyKey)) return false
+    const handle = writableDb()
+    const latest = handle?.getWork(work.workId)
+    if (!delegationDeliveryHeld(latest) || latest.activeDeliveryKey !== idempotencyKey
+      || latest.pauseDetail?.sessionId !== sessionId || disposed || rt.roomOf(room.id) !== room
+      || !room.members.includes(member.id) || rt.botOf(member.id) === undefined) return false
+    if (result.status === 'completed' && (openChildWaitsOf(work.workId).length > 0
+      || handle.listWaits({ workId: work.workId, status: 'open' }).length > 0 || unreadChildResultsOf(work.workId).length > 0)) return false
+    await applyRoomDeliveryStatus(room, member, latest, sessionId, result, undefined, { verified: true })
+    return TERMINAL_STATUSES.has(handle.getWork(work.workId)?.status)
+  }
 
   // Startup reconciliation of persisted `room_work` call rows in `coordination.sqlite`.
   // Uses cold DSH D2 `queryDeliveryStatus` whenever a durable delivery key was recorded so
@@ -2237,13 +2272,9 @@ export function install(rt) {
               deliveryStatus = await rt.queryDeliveryStatus(sessionId, query)
             } catch (error) {
               rt.warn?.('ds-bot: room work %s cold delivery status unreadable: %s', work.workId, error?.message ?? error)
-              handle.pauseWork(work.workId, {
-                status: 'needs_verification',
-                reason: 'delivery_status_unreadable',
-                detail: {
-                  sessionId,
-                  error: String(error?.message ?? error).slice(0, 300),
-                },
+              pauseProbedRoomDelivery(room, work, 'delivery_status_unreadable', {
+                sessionId,
+                error: String(error?.message ?? error).slice(0, 300),
               })
               continue
             }
@@ -2254,21 +2285,15 @@ export function install(rt) {
               await adoptGroupRoomDelivery(room, member, work, sessionId, query, deliveryStatus)
               continue
             }
-            if (mayHaveOriginalRelay && deliveryStatus?.status === 'not_found' && deliveryStatus.consumed !== true
+            if (mayHaveOriginalRelay && deliveryStatus?.status === 'not_found' && deliveryStatus.consumed === false
               && openChildWaitsOf(work.workId).length === 0 && unreadChildResultsOf(work.workId).length === 0) {
               if (handle.clearMissingDirectDeliveryAttempt(work.workId, query.idempotencyKey)) {
                 await recoverDelegationRelay(room, work.workId)
               }
               continue
             }
-            const relay = work.apiMeta?.delegationRelay
-            if (keyCheck && rt.roomInbox.get(room.id)?.some(post => originalDelegationPost(work, post)
-              && (relay === undefined || matchesDelegationRelay(relay, post.relayMessageId, post.exchangeId)))) {
-              handle.pauseWork(work.workId, {
-                status: 'needs_verification',
-                reason: 'delivery_state_ambiguous',
-                detail: { sessionId, status: deliveryStatus?.status ?? null },
-              })
+            if (originalRelayBufferedDuringCheck(room, work)) {
+              pauseProbedRoomDelivery(room, work, 'delivery_state_ambiguous', { sessionId, status: deliveryStatus?.status ?? null })
               continue
             }
           } finally {
@@ -2748,7 +2773,8 @@ export function install(rt) {
     const handle = writableDb()
     if (handle === null || room === undefined) return 0
     const paused = handle.listWorks({ kind: 'room_work', roomId: room.id, statuses: ['paused', 'needs_verification'], limit: 200 })
-      .filter(work => !delegationReadHeld(work) && (isDelegationWork(work) || isChainWork(work)) && (workId === undefined || work.workId === workId))
+      .filter(work => !delegationReadHeld(work) && !delegationDeliveryHeld(work)
+        && (isDelegationWork(work) || isChainWork(work)) && (workId === undefined || work.workId === workId))
     if (paused.length === 0) {
       if (reason === 'user_message' || reason === 'goal_resume') resetRoomChainProgress(room)
       return 0
@@ -2800,8 +2826,13 @@ export function install(rt) {
     if (room === undefined) return false
     const handle = writableDb()
     if (handle === null) return false
+    if (workId !== undefined) {
+      const work = handle.getWork(workId)
+      if (delegationDeliveryHeld(work)) return await verifyHeldDelegationDelivery(room, work)
+    }
     const paused = handle.listWorks({ kind: 'room_work', roomId: room.id, statuses: ['paused', 'needs_verification'], limit: 200 })
-      .filter(work => !delegationReadHeld(work) && (isDelegationWork(work) || isChainWork(work)) && (workId === undefined || work.workId === workId))
+      .filter(work => !delegationReadHeld(work) && !delegationDeliveryHeld(work)
+        && (isDelegationWork(work) || isChainWork(work)) && (workId === undefined || work.workId === workId))
     const hadIdlePause = room.idlePaused !== undefined
     if (paused.length === 0 && !hadIdlePause) return false
     if (hadIdlePause) {
@@ -4077,6 +4108,11 @@ export function install(rt) {
       // Zero-await synchronous critical section: re-read SQLite work status, open waits, and unread child results
       // right before deciding whether to park, resume synthesis, or settle `done`.
       const work = workId !== undefined ? (handle?.getWork(workId) ?? getRoomWork(workId)) : undefined
+      if (delegationDeliveryHeld(work) && work.pauseDetail?.sessionId === sessionId && work.botId === member.id
+        && matchesKey(info, work.activeDeliveryKey)) {
+        await verifyHeldDelegationDelivery(room, work)
+        return
+      }
       if (work !== undefined && (TERMINAL_STATUSES.has(work.status) || isHeldRoomStatus(work.status))) {
         return
       }
@@ -4462,6 +4498,11 @@ export function install(rt) {
     try {
       const workId = activeWorkIdForSession(sessionId, info)
       const beforeWork = workId !== undefined ? writableDb()?.getWork(workId) : undefined
+      if (delegationDeliveryHeld(beforeWork) && beforeWork.pauseDetail?.sessionId === sessionId && beforeWork.botId === member.id
+        && matchesKey(info, beforeWork.activeDeliveryKey)) {
+        await verifyHeldDelegationDelivery(room, beforeWork)
+        return
+      }
       if (beforeWork !== undefined && (TERMINAL_STATUSES.has(beforeWork.status) || isHeldRoomStatus(beforeWork.status))) {
         return
       }

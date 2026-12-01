@@ -413,6 +413,168 @@ test('a group relay consumed during the old member key check still delivers the 
   assert.ok(Number.isFinite(resolved.resolvedAt))
 })
 
+test('ordinary group traffic cannot release a delegation held after the old key check', async (suite) => {
+  const cases = [
+    ['claimed', { status: 'claimed', consumed: false, turn: 9 }],
+    ['unreadable', Object.assign(new Error('Reading the old member delivery failed'), { code: 'EIO' })],
+    ['aborted after consumption', { status: 'aborted', consumed: true, turn: 9 }],
+    ['contradictory absence', { status: 'not_found', consumed: true }],
+  ]
+  for (const [name, outcome] of cases) {
+    await suite.test(name, async (t) => {
+      const host = await start(t, { taskGroup: true })
+      const managerRound = host.round('manager', host.say('Assign Writer the release check.'))
+      await settle(() => host.agentOf('ga').calls.length === 1)
+      const managerTurn = host.begin('ga')
+      rt.roomWaiters.get(managerTurn.source.exchangeId).resolve({ working: true })
+      await settle(() => managerRound() !== undefined)
+      assert.match(await host.tool('delegate_work', {
+        to: 'Writer', goal: 'Check the release', acceptance_criteria: 'Report the published version',
+      }, 'ga'), /^Called Writer/)
+      host.finish('ga', '[PASS]')
+      const post = host.takePost()
+      const workId = post.source.delegationWorkId
+      const [call] = rt.coordDb.listCalls({ childWorkId: workId })
+      const waits = () => rt.coordDb.listWaits({ targetId: call.callId, kind: 'call' })
+      const [originalWait] = waits()
+      const oldKey = 'old-recipient-key'
+      rt.coordDb.recordDirectDeliveryAttempt({ workId, idempotencyKey: oldKey, sessionId: 'gb' })
+
+      const checking = Promise.withResolvers()
+      const verdict = Promise.withResolvers()
+      const idle = Promise.withResolvers()
+      let checks = 0
+      const checkOriginal = (sessionId, query) => {
+        assert.equal(sessionId, 'gb')
+        assert.deepEqual(query, { idempotencyKey: oldKey })
+        checks += 1
+      }
+      rt.queryDeliveryStatus = (sessionId, query) => {
+        checkOriginal(sessionId, query)
+        checking.resolve()
+        return verdict.promise
+      }
+      const agent = host.agentOf('r1')
+      agent.id = 'r1'
+      agent.status = 'running'
+      agent.whenIdle = () => idle.promise
+      const reconciliation = rt.settleRoomBatches()
+      await checking.promise
+      const ordinary = '@Chief Please acknowledge this independent check-in.'
+      agent.inbox.nextTurn.push({ id: 'ordinary-check-in', ...host.say(ordinary) })
+      assert.equal(agent.inbox.remove(post.id), true)
+      host.emit('r1', 'user/message', post)
+      const relay = host.tool('group_relay', {}, 'r1', { agent, callId: 'normal-group-relay' })
+      try {
+        await loopTurn()
+        assert.ok(agent.inbox.nextTurn.some(item => item.id === 'ordinary-check-in'))
+        assert.deepEqual(rt.roomInbox.get('r1')?.map(item => [item.relayMessageId, item.exchangeId]),
+          [[post.id, post.source.exchangeId]])
+        assert.equal(host.agentOf('gb').calls.length, 0)
+        assert.deepEqual(waits(), [originalWait])
+      } finally {
+        if (outcome instanceof Error) verdict.reject(outcome)
+        else verdict.resolve(outcome)
+        await reconciliation
+        idle.resolve()
+      }
+      await relay
+      await settle(() => host.agentOf('ga').calls.length === 2)
+      assert.match(text(host.begin('ga')), /independent check-in/)
+      host.finish('ga', '[PASS]')
+      await settle(() => host.agentOf('gb').calls.length > 0 || !rt.roomActive('r1'))
+      assert.ok(!agent.inbox.nextTurn.some(item => item.id === 'ordinary-check-in'))
+      assert.equal(host.agentOf('gb').calls.length, 0, 'ordinary group traffic must not resend the original delegation')
+
+      const assertHeld = async (runtime, expectedChecks) => {
+        const work = rt.coordDb.getWork(workId)
+        assert.equal(work.status, 'needs_verification')
+        assert.equal(work.activeDeliveryKey, oldKey)
+        assert.deepEqual(waits(), [originalWait])
+        assert.equal(rt.coordDb.listCalls({ childWorkId: workId })[0].status, 'open')
+        assert.equal(rt.coordDb.listInbox(call.parentWorkId).filter(item => item.callId === call.callId).length, 0)
+        assert.equal(runtime.agentOf('gb').calls.length, 0)
+        assert.equal(checks, expectedChecks)
+        const [detail] = (await runtime.call('room-delegations', { roomId: 'r1' })).value
+        assert.equal(detail.workId, workId)
+        assert.equal(detail.status, 'needs_verification')
+        assert.equal(detail.waitingForResult, true)
+        assert.equal(detail.notDelivered, undefined)
+      }
+      await assertHeld(host, 1)
+      const next = host.round('later-message', host.say(ordinary))
+      await settle(() => host.agentOf('ga').calls.length === 3)
+      host.begin('ga')
+      host.finish('ga', '[PASS]')
+      await settle(() => next() !== undefined)
+      await assertHeld(host, 1)
+      await rt.save()
+      await host.ctx.dispose()
+
+      const reopened = await start(t, undefined, undefined, undefined, undefined, undefined, undefined, {}, host.home)
+      await rt.settleRoomBatches()
+      const later = reopened.round('after-reopen', reopened.say(ordinary))
+      await settle(() => reopened.agentOf('ga').calls.length === 1)
+      reopened.begin('ga')
+      reopened.finish('ga', '[PASS]')
+      await settle(() => later() !== undefined)
+      await assertHeld(reopened, 1)
+      assert.equal((await reopened.call('resume-room-pause', { roomId: 'r1' })).ok, false)
+      assert.ok(!rt.coordDb.resumeWork(call.parentWorkId).resumedWorkIds.includes(workId))
+      await assertHeld(reopened, 1)
+      rt.queryDeliveryStatus = async (sessionId, query) => {
+        checkOriginal(sessionId, query)
+        if (outcome instanceof Error) throw outcome
+        return outcome
+      }
+      assert.equal((await reopened.call('resume-work', { id: workId })).ok, false)
+      await assertHeld(reopened, 2)
+      rt.queryDeliveryStatus = async (sessionId, query) => {
+        checkOriginal(sessionId, query)
+        return { status: 'not_found', consumed: false }
+      }
+      assert.equal((await reopened.call('resume-work', { id: workId })).ok, false)
+      await assertHeld(reopened, 3)
+
+      rt.queryDeliveryStatus = async (sessionId, query) => {
+        checkOriginal(sessionId, query)
+        return { status: 'completed', consumed: true, turn: 9, assistantText: 'Version 1.2.3.' }
+      }
+      if (name === 'claimed') {
+        const receipt = {
+          content: post.content,
+          source: { kind: 'bot', role: 'room', roomId: 'r1', work: workId, askedBy: 'a', idempotencyKey: oldKey, exchangeId: 'original-member-exchange' },
+        }
+        reopened.emit('gb', 'turn/start', { turn: 9 })
+        reopened.emit('gb', 'user/message', receipt)
+        reopened.emit('gb', 'assistant/message', { message: { content: [{ type: 'text', text: 'Version 1.2.3.' }] } })
+        reopened.emit('gb', 'turn/end', { turn: 9, reason: { kind: 'completed' } })
+        await settle(() => reopened.agentOf('r1').calls.some(item => item.source?.done === true))
+      } else {
+        assert.equal((await reopened.call('resume-work', { id: workId })).ok, true)
+      }
+      const result = reopened.takePost()
+      assert.equal(result.source.done, true)
+      assert.equal(result.source.askedBy, 'a')
+      const returned = reopened.round('verified-original-result', result)
+      await settle(() => reopened.agentOf('ga').calls.length === 2)
+      assert.match(text(reopened.begin('ga')), /Version 1\.2\.3\./)
+      reopened.finish('ga', '[PASS]')
+      await settle(() => returned() !== undefined)
+      const [resolved] = waits()
+      assert.equal(resolved.waitId, originalWait.waitId)
+      assert.equal(resolved.status, 'resolved')
+      assert.ok(Number.isFinite(resolved.resolvedAt))
+      assert.equal(rt.coordDb.getWork(workId).status, 'done')
+      assert.equal(rt.coordDb.listCalls({ childWorkId: workId })[0].status, 'done')
+      assert.equal(rt.coordDb.listInbox(call.parentWorkId).filter(item => item.callId === call.callId && item.payload?.outcome === 'done').length, 1)
+      assert.equal(reopened.agentOf('gb').calls.length, 0)
+      assert.equal((await reopened.call('resume-work', { id: workId })).ok, false)
+      assert.deepEqual(waits(), [resolved])
+    })
+  }
+})
+
 test('startup recovers queued task-group assignments or shows why they were not delivered', async (t) => {
   for (const relay of [
     'queued', 'parked', 'taken', 'claimed', 'missing', 'vanished during recovery', 'missing recipient delivery',

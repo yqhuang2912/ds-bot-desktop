@@ -41,6 +41,7 @@ export const ROOM_STEP_GAP_MS = 30_000
 export const SOURCE_KIND = 'bot'
 export const ROOM_DELEGATION_NOT_DELIVERED = 'room/delegation-not-delivered'
 export const ROOM_DELEGATION_SESSION_UNREADABLE = 'room/delegation-session-unreadable'
+export const ROOM_DELEGATION_DELIVERY_UNVERIFIED = 'room/delegation-delivery-unverified'
 // The fixed reply that opens a fresh conversation part; it is never shown or sent on.
 export const HANDOFF_ACK = 'Noted. I have my handoff note and carry on from here.'
 // A result that arrives after the user gave up waiting for it: it settled once
