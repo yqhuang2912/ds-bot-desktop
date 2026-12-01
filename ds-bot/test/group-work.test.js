@@ -3335,6 +3335,106 @@ test('after a restart a member whose pick-up is still queued keeps its batch wai
   assert.equal(host.agentOf('r1').calls.length, 0, 'the caller is not woken before the member answers')
 })
 
+test('startup respects a member stop committed during queued assignment adoption', async (t) => {
+  for (const nativeSend of [true, false]) {
+    for (const stop of [true, false]) {
+      await t.test(`${nativeSend ? 'idempotent send' : 'followup'} ${stop ? 'after stop' : 'without stop'}`, async (caseTest) => {
+        const host = await start(caseTest, { taskGroup: true })
+        const round = host.round('manager', host.say('Assign Writer the release check.'))
+        await settle(() => host.agentOf('ga').calls.length === 1)
+        host.begin('ga')
+        const parkedId = 'parked-assignment'
+        const inbox = host.agentOf('gb').inbox.nextTurn
+        host.agentOf('gb').followup = message => inbox.push({ ...message, id: parkedId })
+        assert.match(await host.tool('delegate_work', {
+          to: 'Writer', goal: 'Check the release', acceptance_criteria: 'Report the published version',
+        }, 'ga'), /^Called Writer/)
+        host.finish('ga', '[PASS]')
+        await settle(() => inbox.length === 1)
+        const [parked] = inbox
+        const workId = parked.source.work
+        const work = rt.coordDb.getWork(workId)
+        const key = work.activeDeliveryKey
+        assert.ok(key)
+        const [call] = rt.coordDb.listCalls({ childWorkId: workId })
+        rt.roomWaiters.get(parked.source.exchangeId).resolve({ working: true })
+        await settle(() => round() !== undefined)
+        await rt.save()
+        await host.ctx.dispose()
+
+        const { promise: queryReady, resolve: allowQuery } = Promise.withResolvers()
+        let reopened
+        reopened = await start(caseTest, undefined, {
+          agents: {
+            get: id => id === 'gb' ? {
+              getDeliveryStatus: async () => {
+                await queryReady
+                return { status: 'queued', consumed: false }
+              },
+            } : reopened?.agentOf(id),
+          },
+        }, undefined, undefined, undefined, undefined, {}, host.home)
+        const recipient = reopened.agentOf('gb')
+        recipient.inbox.nextTurn.push(parked)
+        let turns = 0
+        const receive = message => {
+          recipient.calls.push(message)
+          reopened.begin('gb')
+          turns += 1
+        }
+        if (nativeSend) {
+          rt.dshCapabilities = () => ({ idempotency: true })
+          recipient.send = (message, target, wake, options) => {
+            assert.deepEqual([target, wake, options.idempotencyKey], ['next-turn', true, key])
+            receive(message)
+          }
+        } else {
+          recipient.followup = receive
+        }
+
+        const { promise: adopting, resolve: startAdoption } = Promise.withResolvers()
+        const { promise: prepared, resolve: finishPreparation } = Promise.withResolvers()
+        const ensureCapabilities = rt.ensureCapabilities
+        rt.ensureCapabilities = async sessionId => {
+          if (sessionId === 'gb') {
+            startAdoption()
+            await prepared
+          }
+          return ensureCapabilities(sessionId)
+        }
+        const recovery = rt.adoptLiveWork()
+        allowQuery()
+        try {
+          await adopting
+          assert.equal(rt.coordDb.getWork(workId).activeDeliveryKey, key)
+          assert.equal(rt.coordDb.listWaits({ workId: call.parentWorkId, targetId: call.callId, status: 'open' }).length, 1)
+          assert.equal(recipient.calls.length, 0)
+          if (stop) {
+            assert.equal((await reopened.call('stop-member-work', { roomId: 'r1', botId: 'b' })).value, true)
+            assert.equal(rt.coordDb.getWork(workId).status, 'stopped')
+            const [wait] = rt.coordDb.listWaits({ workId: call.parentWorkId, targetId: call.callId })
+            assert.equal(wait.status, 'resolved')
+            assert.ok(Number.isFinite(wait.resolvedAt) && wait.resolvedAt >= wait.createdAt)
+          }
+        } finally {
+          finishPreparation()
+          await recovery
+        }
+        assert.equal(recipient.calls.length, stop ? 0 : 1)
+        assert.equal(turns, stop ? 0 : 1)
+        assert.deepEqual(recipient.inbox.nextTurn, [])
+        if (!stop) {
+          assert.equal(recipient.calls[0].source.work, workId)
+          reopened.finish('gb', 'Version 1.2.3.')
+          await settle(() => rt.coordDb.getWork(workId).status === 'done')
+        }
+        await rt.save()
+        await reopened.ctx.dispose()
+      })
+    }
+  }
+})
+
 // Stop all while a round finishes: what waited on it does not start once it is done.
 test('stopping a group while its round finishes starts nothing afterwards', async (t) => {
   const host = await start(t)

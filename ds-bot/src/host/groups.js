@@ -1855,11 +1855,17 @@ export function install(rt) {
       const parked = nextStepHit ?? nextTurnHit
       const target = nextStepHit ? 'next-step' : 'next-turn'
       if (parked !== undefined) {
+        const msg = createUserMessage({ content: parked.content, source: parked.source })
+        const caps = rt.dshCapabilities?.(agent)
+        const latest = writableDb()?.getWork(work.workId)
+        if (latest && TERMINAL_STATUSES.has(latest.status)) {
+          if (agent.inbox?.remove?.(parked.id)) await ctx.sessions?.flush?.(agent.session)
+          return
+        }
+        if (!latest || isHeldRoomStatus(latest.status) || latest.activeDeliveryKey !== key) return
         // Attach the group-owned observer BEFORE waking the parked message so its `turn/end`
         // settles strictly through `settleRoomCallWork` (never generic `dsh-adapter` `activeClaims`).
         watchAdoptedRoomTurn(room, member, work, sessionId, key, undefined)
-        const msg = createUserMessage({ content: parked.content, source: parked.source })
-        const caps = rt.dshCapabilities?.(agent)
         if (caps?.idempotency && typeof agent.send === 'function') {
           agent.send(msg, target, true, { idempotencyKey: key })
         } else {
