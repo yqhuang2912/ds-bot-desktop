@@ -1556,6 +1556,22 @@ export function install(rt) {
     workSettledListeners.clear()
   }, 'ds-bot: dsh adapter')
 
+  async function readStoredSessionEvidence(sessionId, signal = AbortSignal.timeout(HISTORY_TIMEOUT_MS)) {
+    const persistence = ctx.get?.('sessionPersistence')
+    if (typeof persistence?.open !== 'function') return { status: 'unavailable' }
+    try {
+      const handle = await persistence.open(sessionId, 'read', { signal })
+      try {
+        const { events } = await handle.read(undefined, undefined, { signal })
+        return { status: 'ok', events }
+      } finally {
+        await handle.close()
+      }
+    } catch (error) {
+      return { status: 'error', error }
+    }
+  }
+
   // Shared durable session evidence reader used by `bot-tasks.js` and `resume.js`.
   // Works on official DSH `0.2.2-rc.5` (`sessionQuery.inspectSession` / `readSession`,
   // `sessionController.page`), live loaded sessions, and test `inspect` hooks,
@@ -1651,6 +1667,7 @@ export function install(rt) {
     dispatchNote,
     moveSilentNotes,
     queryDeliveryStatus,
+    readStoredSessionEvidence,
     readSessionEvidence,
     registerPromptGate,
     yieldToolTurn,

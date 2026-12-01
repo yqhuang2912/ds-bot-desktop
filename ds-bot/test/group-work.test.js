@@ -124,7 +124,7 @@ async function start(t, room, services, extraRooms, bots, llm, top, files = {}, 
   const say = text => ({ content: [{ type: 'text', text }], source: { kind: 'user' } })
   const takePost = () => {
     const post = agentOf('r1').calls.shift()
-    return { content: post.content, source: post.source }
+    return { id: post.id, content: post.content, source: post.source }
   }
   await tool('list_bots', {}, 'a')
   return { home, ctx, agentOf, emit, emitScoped, tool, call, begin, finish, round, say, takePost, selected }
@@ -382,7 +382,7 @@ test('startup recovers queued task-group assignments or shows why they were not 
       const prepareLoadFailure = agentOf => {
         const roomAgent = agentOf('r1')
         roomAgent.status = 'idle'
-        roomAgent.inbox.nextTurn.push({ ...post, id: 'original-relay' })
+        roomAgent.inbox.nextTurn.push(post)
         roomAgent.whenIdle = () => idle
         const resolveAgent = rt.resolveAgent
         rt.resolveAgent = async sessionId => {
@@ -400,7 +400,7 @@ test('startup recovers queued task-group assignments or shows why they were not 
       const parked = loadFails || relay === 'parked' || relay === 'relay survives the recipient key'
       if (parked && !loadFails) {
         roomAgent.status = 'idle'
-        roomAgent.inbox.nextTurn.push({ ...post, id: 'original-relay' })
+        roomAgent.inbox.nextTurn.push(post)
       }
       const stoppedByUser = relay.startsWith('stopped')
       const inboxEio = relay === 'group inbox removal has one EIO after the required save'
@@ -438,7 +438,7 @@ test('startup recovers queued task-group assignments or shows why they were not 
         assert.equal(rt.coordDb.getWork(workId).status, 'running', 'a read failure cannot establish that the relay is missing')
         const [pendingWait] = rt.coordDb.listWaits({ workId: call.parentWorkId, kind: 'call', targetId: call.callId })
         assert.equal(pendingWait.status, 'open')
-        assert.deepEqual(roomAgent.inbox.nextTurn, [{ ...post, id: 'original-relay' }])
+        assert.deepEqual(roomAgent.inbox.nextTurn, [post])
         assert.deepEqual(roomAgent.calls, [])
         assert.deepEqual(reopened.agentOf('gb').calls, [])
         storageReadable = true
@@ -484,7 +484,7 @@ test('startup recovers queued task-group assignments or shows why they were not 
         assert.equal(rt.coordDb.getWork(workId).status, 'running', 'startup must leave the original relay eligible for delivery')
         if (parked) {
           await settle(() => roomAgent.calls.length === 1, 3000)
-          assert.deepEqual(roomAgent.calls, [{ ...post, id: 'original-relay' }])
+          assert.deepEqual(roomAgent.calls, [post])
           assert.deepEqual(roomAgent.inbox.nextTurn, roomAgent.calls)
         }
         roomAgent.inbox.nextTurn.length = 0
@@ -564,7 +564,7 @@ test('unreadable delegation recovery holds each original assignment until its ow
   assert.match(await host.tool('delegate_work', { to: 'Writer', goal: 'Check the release', acceptance_criteria: 'Report the version' }, 'ga'), /^Called Writer/)
   assert.match(await host.tool('delegate_work', { to: 'Tester', goal: 'Check the tests', acceptance_criteria: 'Report the count' }, 'ga'), /^Called Tester/)
   host.finish('ga', '[PASS]')
-  const posts = [host.takePost(), host.takePost()].map((post, index) => ({ ...post, id: `original-relay-${index}` }))
+  const posts = [host.takePost(), host.takePost()]
   const [workId, siblingId] = posts.map(post => post.source.delegationWorkId)
   const [call] = rt.coordDb.listCalls({ childWorkId: workId })
   const originalWait = rt.coordDb.listWaits({ targetId: call.callId })[0]
@@ -584,7 +584,15 @@ test('unreadable delegation recovery holds each original assignment until its ow
   let readGate
   let enterRead
   let failures = 0
-  const reopened = await start(t, undefined, undefined, undefined, undefined, undefined, undefined, {}, host.home, agentOf => {
+  const sessionPersistence = {
+    async open() {
+      return {
+        read: async () => ({ events: [{ type: 'agent/inbox/spliced', data: { target: 'next-turn', start: 0, inserted: posts } }] }),
+        close: async () => {},
+      }
+    },
+  }
+  const reopened = await start(t, undefined, { sessionPersistence }, undefined, undefined, undefined, undefined, {}, host.home, agentOf => {
     const agent = agentOf('r1')
     agent.status = 'idle'
     agent.inbox.nextTurn.push(...posts)
@@ -602,6 +610,7 @@ test('unreadable delegation recovery holds each original assignment until its ow
       return resolve(sessionId)
     }
   })
+  reopened.ctx.sessions.flush = async () => true
   await rt.adoptLiveWork()
   const wait = () => rt.coordDb.listWaits({ targetId: call.callId })[0]
   const state = id => rt.coordDb.getWork(id).status
@@ -671,6 +680,158 @@ test('unreadable delegation recovery holds each original assignment until its ow
   assert.equal(state(siblingId), 'needs_verification')
   await rt.save()
   await reopened.ctx.dispose()
+})
+
+test('continuing a held assignment verifies the original relay against stored events', async t => {
+  for (const scenario of ['loaded queue EIO', 'failed replay flush', 'legacy earlier history', 'legacy identity conflict',
+    'legacy incomplete identity', 'legacy duplicate identity', 'recorded identity', 'recorded incomplete identity', 'confirmed removal']) {
+    await t.test(scenario, async t => {
+      const seeded = await start(t, { taskGroup: true })
+      const round = seeded.round('manager', seeded.say('Assign the release check.'))
+      await settle(() => seeded.agentOf('ga').calls.length === 1)
+      const manager = seeded.begin('ga')
+      rt.roomWaiters.get(manager.source.exchangeId).resolve({ working: true })
+      await settle(() => round() !== undefined)
+      assert.match(await seeded.tool('delegate_work', { to: 'Writer', goal: 'Check the release', acceptance_criteria: 'Report the version' }, 'ga'), /^Called Writer/)
+      seeded.finish('ga', '[PASS]')
+      const [original] = seeded.agentOf('r1').calls
+      const workId = original.source.delegationWorkId
+      const identity = { messageId: original.id, exchangeId: original.source.exchangeId }
+      if (scenario.startsWith('legacy')) {
+        rt.coordDb.updateApiMeta(workId, ({ delegationRelay, ...legacy }) => legacy)
+      } else if (scenario === 'recorded identity') {
+        assert.deepEqual(rt.coordDb.getWork(workId).apiMeta.delegationRelay, identity)
+      }
+      const [call] = rt.coordDb.listCalls({ childWorkId: workId })
+      const [wait] = rt.coordDb.listWaits({ targetId: call.callId })
+      await rt.save()
+      await seeded.ctx.dispose()
+
+      let now = Date.now()
+      t.mock.method(Date, 'now', () => now)
+      t.mock.timers.enable({ apis: ['setTimeout'] })
+      let readable = false
+      let readCount = 0
+      let closeCount = 0
+      let flushCount = 0
+      let readError = scenario === 'loaded queue EIO'
+      let flushError = scenario === 'failed replay flush'
+      const event = message => ({ type: 'user/message', time: now - 1, data: { ...message, messageId: message.id } })
+      const insertion = { type: 'agent/inbox/spliced', data: { target: 'next-turn', start: 0, inserted: [original] } }
+      const other = { ...original, id: 'other-message', source: { ...original.source, exchangeId: 'other-exchange' } }
+      const removal = { type: 'agent/inbox/spliced', data: { target: 'next-turn', start: 0, removedCount: 1, inserted: [], outcome: 'canceled' } }
+      const scenarios = {
+        'loaded queue EIO': [insertion],
+        'confirmed removal': [insertion, removal],
+        'legacy identity conflict': [event(other), event(original)],
+        'recorded identity': [event(other), event(original)],
+        'legacy incomplete identity': [event({ ...original, id: undefined })],
+        'recorded incomplete identity': [event({ ...original, source: undefined })],
+        'legacy duplicate identity': [event(original), event(original), insertion],
+      }
+      const events = scenarios[scenario] ?? [event(original)]
+      const sessionPersistence = {
+        async open(sessionId, access) {
+          assert.equal(sessionId, 'r1')
+          assert.equal(access, 'read')
+          return {
+            async read() {
+              readCount += 1
+              if (readError) throw Object.assign(new Error('History read EIO'), { code: 'EIO' })
+              return { events }
+            },
+            async close() { closeCount += 1 },
+          }
+        },
+      }
+      const host = await start(t, undefined, { sessionPersistence }, undefined, undefined, undefined, undefined, {}, seeded.home, agentOf => {
+        const agent = agentOf('r1')
+        agent.status = 'idle'
+        if (scenario === 'loaded queue EIO' || scenario === 'legacy duplicate identity') agent.inbox.nextTurn.push(original)
+        agent.whenIdle = () => new Promise(() => {})
+        agent.send = (message, lane, wake) => {
+          assert.equal(lane, 'next-turn')
+          assert.equal(wake, false)
+          agent.inbox.nextTurn.push(message)
+        }
+        const resolve = rt.resolveAgent
+        rt.resolveAgent = async sessionId => {
+          if (sessionId === 'r1' && !readable) throw Object.assign(new Error('Group load EIO'), { code: 'EIO' })
+          return resolve(sessionId)
+        }
+      })
+      host.ctx.sessions.flush = async session => {
+        if (session.id !== 'r1') return true
+        flushCount += 1
+        return !flushError
+      }
+      await rt.adoptLiveWork()
+      for (const elapsed of [100, 500, 1000, 2000, 4000, 8000, 14400]) {
+        now += elapsed
+        t.mock.timers.tick(elapsed)
+        await loopTurn()
+      }
+      const work = () => rt.coordDb.getWork(workId)
+      const currentWait = () => rt.coordDb.listWaits({ targetId: call.callId })[0]
+      const group = host.agentOf('r1')
+      const worker = host.agentOf('gb')
+      const assertHeld = () => {
+        assert.equal(work().status, 'needs_verification')
+        assert.deepEqual(currentWait(), wait)
+        assert.deepEqual(group.calls, [])
+        assert.deepEqual(worker.calls, [])
+      }
+      const click = async () => assert.equal((await host.call('resume-room-pause', { roomId: 'r1', workId })).value, true)
+      assertHeld()
+      readable = true
+      if (readError || flushError) {
+        await click()
+        assertHeld()
+        assert.equal(readCount, 1)
+        assert.equal(closeCount, 1)
+        if (flushError) {
+          assert.equal(group.inbox.nextTurn[0].id, original.id)
+          await click()
+          assertHeld()
+          assert.equal(readCount, 2)
+          assert.equal(flushCount, 2)
+        }
+        readError = false
+        flushError = false
+      }
+      await click()
+      assert.equal(readCount, scenario === 'failed replay flush' ? 3 : scenario === 'loaded queue EIO' ? 2 : 1)
+      if (scenario === 'legacy identity conflict' || scenario.endsWith('incomplete identity')) return assertHeld()
+      if (scenario === 'confirmed removal') {
+        assert.equal(work().status, 'stopped')
+        assert.equal(currentWait().status, 'resolved')
+        assert.equal(currentWait().resolvedAt, now)
+        assert.deepEqual(worker.calls, [])
+        return
+      }
+      assert.equal(work().status, 'running')
+      assert.deepEqual(work().apiMeta.delegationRelay, identity)
+      const [relay] = group.calls
+      assert.equal(group.calls.length, 1)
+      assert.deepEqual([relay.id, relay.source.exchangeId], [identity.messageId, identity.exchangeId])
+      t.mock.timers.reset()
+      if (scenario === 'recorded identity') host.emit('r1', 'user/message', other)
+      host.round('verified-original', relay)
+      await settle(() => worker.calls.length === 1)
+      assert.equal(host.begin('gb').source.work, workId)
+      host.finish('gb', 'Version 1.2.3')
+      await settle(() => work().status === 'done')
+      assert.equal(worker.calls.length, 1)
+      assert.equal(currentWait().waitId, wait.waitId)
+      assert.equal(currentWait().status, 'resolved')
+      assert.equal(currentWait().resolvedAt, now)
+      const resolved = currentWait()
+      host.round('duplicate-verified-original', relay)
+      await loopTurn(20)
+      assert.equal(worker.calls.length, 1)
+      assert.deepEqual(currentWait(), resolved)
+    })
+  }
 })
 
 test('replaying a queued group result after the batch closed cannot wake its caller again', async (t) => {
