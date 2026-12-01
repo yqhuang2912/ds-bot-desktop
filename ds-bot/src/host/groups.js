@@ -2361,11 +2361,18 @@ export function install(rt) {
     resumeBy,
     existingChildren,
     delegation,
+    delegationWorkId,
   } = {}) {
     if (callees.length === 0) return { ok: true }
     const room = rt.roomOf(round.roomId)
     let childWorkByBot = existingChildren
-    if (by !== undefined && !resultOnly && resumeWorkId === undefined && childWorkByBot === undefined && room !== undefined) {
+    if (delegationWorkId !== undefined) {
+      const work = getRoomWork(delegationWorkId)
+      if (!isCallWork(work) || work.roomId !== round.roomId || work.meta.callerBotId !== by
+        || callees.length !== 1 || work.botId !== callees[0].id || isHeldRoomStatus(work.status)
+        || work.activeDeliveryKey != null || round.slots.some(slot => slot.workId === delegationWorkId)) return { ok: false }
+      childWorkByBot = new Map([[work.botId, delegationWorkId]])
+    } else if (by !== undefined && !resultOnly && resumeWorkId === undefined && childWorkByBot === undefined && room !== undefined) {
       const opened = openRoomCall(room, by, callees, { parentWorkId, callerExchangeId, follows, returnAddress, delegation })
       if (opened?.cycle === true) {
         return { cycle: true, target: opened.target }
@@ -2373,6 +2380,7 @@ export function install(rt) {
       if (opened?.children) {
         childWorkByBot = new Map(opened.children.map(item => [item.peer.id, item.work.workId]))
       }
+      if (delegation && childWorkByBot === undefined) return { ok: false }
     }
     round.batches = (round.batches ?? 0) + 1
     const effectiveBy = resumeWorkId !== undefined ? resumeBy : by
@@ -2898,8 +2906,10 @@ export function install(rt) {
         follows: extra.route?.follows,
         returnAddress: extra.returnAddress,
         delegation: extra.delegation,
+        delegationWorkId: extra.delegationWorkId,
       })
       if (result.cycle) return 'cycle'
+      if (!result.ok) return false
       expandScopedReports(room.id, sender.id, speakers)
       if (rt.isAdminOf(room, sender.id)) for (const peer of speakers) rt.goalTaskWorking?.(room.id, peer.id)
       if (extra.reportBack) trackScopedReport(room, sender, extra, speakers.map(peer => peer.id))
@@ -3222,15 +3232,17 @@ export function install(rt) {
           }
         } else if (kind === 'call' && poster !== undefined) {
           const callParentId = post.parentWorkId ?? post.parentBatchKey
-          callIn(round, speakers, postNote ?? `${poster.name} delegated a task to you`, poster.id, {
+          const result = callIn(round, speakers, postNote ?? `${poster.name} delegated a task to you`, poster.id, {
             ordered,
             parentWorkId: callParentId,
             callerExchangeId: post.callerExchangeId,
             follows: post.route?.follows,
             returnAddress: post.returnAddress,
             delegation: post.delegation,
+            delegationWorkId: post.delegationWorkId,
           })
           clearPendingChildRelay(callParentId, post.exchangeId)
+          if (result.ok === false) continue
           if (rt.isAdminOf(room, poster.id)) for (const member of speakers) rt.goalTaskWorking?.(room.id, member.id)
           expandScopedReports(room.id, poster.id, speakers)
         } else {
@@ -3550,6 +3562,32 @@ export function install(rt) {
         : round.nudge !== undefined && !round.closed && !round.abort?.signal.aborted))
     const openingBotPost = postExtra.late !== true && postExtra.progress !== true && !noticeOnly
 
+    const relayAgent = running === undefined && postExtra.delegation
+      ? await rt.resolveAgent(rt.sessionOfRoom(room))
+      : undefined
+    if (postExtra.delegation) {
+      const { speakers } = openingCall(room, { ...postExtra, botId: sender.id, text })
+      if (rt.roomOf(room.id) !== room || speakers.length !== 1) return { targetUnavailable: true }
+      let opened
+      try {
+        opened = openRoomCall(room, sender.id, speakers, {
+          parentWorkId: postExtra.parentWorkId ?? postExtra.parentBatchKey,
+          callerExchangeId: postExtra.callerExchangeId,
+          follows: postExtra.route.follows,
+          returnAddress: postExtra.returnAddress,
+          delegation: postExtra.delegation,
+        })
+      } catch (error) {
+        rt.warn('ds-bot: saving delegation in %s failed: %s', room.name, error?.message ?? error)
+        return { coordinationUnavailable: true }
+      }
+      if (opened?.cycle) return { cycle: true }
+      const workId = opened?.children[0]?.work.workId
+      if (workId === undefined) return { coordinationUnavailable: true }
+      postExtra.delegationWorkId = workId
+      delete postExtra.delegation
+    }
+
     if (running !== undefined) {
       if (openingBotPost) rt.taintRoomImOrigin?.(room.id, postOrigin)
       const { tainted } = openingBotPost
@@ -3570,6 +3608,7 @@ export function install(rt) {
       const callOutcome = callPost(room, running, sender, text, postExtra)
       settleQueuedReportInRound(room, postExtra)
       await rt.save()
+      if (postExtra.delegationWorkId !== undefined && callOutcome === false) return { coordinationUnavailable: true }
       return callOutcome === 'cycle' ? { cycle: true } : undefined
     }
 
@@ -3592,7 +3631,7 @@ export function install(rt) {
       return undefined
     }
 
-    const agent = await rt.resolveAgent(rt.sessionOfRoom(room))
+    const agent = relayAgent ?? await rt.resolveAgent(rt.sessionOfRoom(room))
     const exchangeId = randomUUID()
     const tracksRelay = postExtra.reportBack === true
       || (!noticeOnly && (text !== '' || files.length > 0 || presented.length > 0 || openingSpeakers(room, { ...postExtra, botId: sender.id, name: sender.name, text }).length > 0))
@@ -3632,6 +3671,10 @@ export function install(rt) {
         }
       }
       if (withdrawn) {
+        if (postExtra.delegationWorkId !== undefined) {
+          await settleRoomCallWork(room, postExtra.delegationWorkId, 'stopped', { text: 'Group post could not be sent' })
+            .catch(err => rt.warn('ds-bot: settling delegation after withdrawn post failed: %s', err))
+        }
         if (tracksChildParent) clearPendingChildRelay(postExtra.parentWorkId, exchangeId)
         if (tracksRelay) roomRelayTaken(room.id, exchangeId)
         if (postExtra.reportId !== undefined) dropRoomReport(postExtra.reportId)

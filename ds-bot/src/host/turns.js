@@ -1381,6 +1381,7 @@ export function install(rt) {
             ...(source.parentWorkId ? { parentWorkId: source.parentWorkId } : {}),
             ...(source.returnAddress ? { returnAddress: source.returnAddress } : {}),
             ...(source.delegation ? { delegation: source.delegation } : {}),
+            ...(source.delegationWorkId ? { delegationWorkId: source.delegationWorkId } : {}),
             ...(source.wakeSnapshot !== undefined ? { wakeSnapshot: source.wakeSnapshot } : {}),
             ...(Number.isInteger(source.throughSeq) ? { throughSeq: source.throughSeq } : {}),
             ...(source.via !== undefined ? { via: source.via } : {}),

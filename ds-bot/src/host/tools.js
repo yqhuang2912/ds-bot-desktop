@@ -8,6 +8,7 @@ import {
   CATALOG_PACK_TOOLS,
   COLORS,
   EXTRA_COLORS,
+  GROUP_LINE_READ,
   GROUP_ONLY_TOOLS,
   MESSAGE_INLINE_MAX,
   ROOM_MODES,
@@ -209,14 +210,13 @@ export function install(rt) {
     return `Not sent: ${target.name} is not in "${room.name}", and work for this group stays in it. Ask the user to add ${target.name} to the group${add}.`
   }
 
-  const callInGroup = async (room, sender, target, message, follows, { worked = false, callerExchangeId, callerId, parentBatchKey, parentWorkId, returnAddress, delegation } = {}) => {
-    if (waitsOnMember(rt.coordDb ?? state.roomBatches, room.id, sender.id, target.id, { callerWorkId: parentWorkId })) {
+  const roomWaits = delegation => (delegation ? rt.existingCoordDb() : rt.coordDb) ?? state.roomBatches
+  const delegationNotSaved = (room, target) => `Not sent: the delegation record in "${room.name}" could not be saved. ${target.name} did not receive the assignment.`
+  const callInGroup = async (room, sender, target, message, follows, { worked = false, callerExchangeId, callerId, parentBatchKey, parentWorkId, returnAddress, delegation, request } = {}) => {
+    if (waitsOnMember(roomWaits(delegation), room.id, sender.id, target.id, { callerWorkId: parentWorkId })) {
       refuse(`Not sent: ${target.name} is already waiting for your result. Write the result or blocking question in your reply, or use ask_back.`)
     }
-    const call = `@${target.name}`
-    const everyone = room.members.map(rt.botOf).filter(Boolean)
-    const alreadyCalls = mentionSpans(message, everyone).some(span => !span.all && span.bot?.id === target.id)
-    const posted = await rt.postToRoom(room, sender, alreadyCalls ? message : `${call} ${message}`, {
+    const posted = await rt.postToRoom(room, sender, message, {
       progress: true,
       explicitDelegate: true,
       ...(worked ? { worked: true } : {}),
@@ -228,6 +228,13 @@ export function install(rt) {
       ...(delegation ? { delegation } : {}),
       route: { ...roomRequest([target.id]), expectsResult: true, ...(follows ? { follows } : {}) },
     })
+    if (delegation && (posted?.coordinationUnavailable || posted?.cycle || posted?.targetUnavailable)) {
+      if (request !== undefined) request.unsent = true
+      if (posted.cycle) return `Not sent: ${target.name} is already waiting for your result.`
+      if (posted.targetUnavailable) return `Not sent: ${target.name} is no longer available in "${room.name}".`
+      return delegationNotSaved(room, target)
+    }
+    rt.markExplicitRoomCall?.(callerExchangeId, target.id)
     if (posted?.paused === true) {
       return `Paused in "${room.name}": no progress detected on this chain. The call to ${target.name} waits until the user continues or writes in the group.`
     }
@@ -686,7 +693,10 @@ export function install(rt) {
         if (outcome.status === 'conflict') refuse(`Not sent: request_id "${name}" was already used for a different request. A request_id names one request; send this one under a new name.`)
         if (outcome.status === 'uncertain') refuse(`Not sent again: the outcome of request_id "${name}" is not known (the delivery failed, or DS Bot restarted while it was in flight), so it was not sent again. Check whether ${target.name} got it before sending it under a new name.`)
         if (outcome.status === 'expired') return `Nothing was sent again: request_id "${name}" was admitted before, but its receipt is no longer kept, so only the fact that it was sent is left. Send the work under a new request_id if it must be done again.`
-        if (outcome.status === 'readonly') refuse(`Not sent: this window cannot save the Bot team, so it cannot record the request_id "${name}". Send it from the window that owns the team, or leave the request_id out.`)
+        if (outcome.status === 'readonly') {
+          if (formalAssignment) return delegationNotSaved(room, target)
+          refuse(`Not sent: this window cannot save the Bot team, so it cannot record the request_id "${name}". Send it from the window that owns the team, or leave the request_id out.`)
+        }
         return outcome.receipt
       }
       if (request !== undefined) {
@@ -706,29 +716,33 @@ export function install(rt) {
       if (room !== undefined) {
         const refusal = groupRefusal(room, sender, target)
         if (refusal !== undefined) refuse(refusal)
+        const goal = text.trim()
+        const delegation = formalAssignment ? { goal, acceptanceCriteria: criteria } : undefined
+        const body = delegation ? `${goal}\n\nAcceptance criteria: ${criteria}` : goal
+        const everyone = room.members.map(rt.botOf).filter(Boolean)
+        const alreadyCalls = mentionSpans(body, everyone).some(span => !span.all && span.bot?.id === target.id)
+        const message = alreadyCalls ? body : `@${target.name} ${body}`
+        if (delegation && message.length > GROUP_LINE_READ) {
+          return `Not sent: the goal and acceptance criteria make a ${message.length}-character group message. Shorten the goal or acceptance criteria to fit the ${GROUP_LINE_READ}-character group message limit, preserving the user's exact requirements.`
+        }
         const activeWorks = worksOf(exec)
-        if (waitsOnMember(rt.coordDb ?? state.roomBatches, room.id, sender.id, target.id, { callerWorkId: activeWorks[0] }) || rt.upstreamOf(activeWorks).has(target.id)) {
+        if (waitsOnMember(roomWaits(delegation), room.id, sender.id, target.id, { callerWorkId: activeWorks[0] }) || rt.upstreamOf(activeWorks).has(target.id)) {
           refuse(`Not sent: ${target.name} is already waiting for your result. Write the result or blocking question in your reply.`)
         }
         const callerWorked = (rt.live.get(exec.agent?.id)?.workToolCount ?? 0) > 0
         const parentBatchKey = rt.activeRoomBatchKey?.(exec.agent?.id, trigger)
         const parentWorkId = activeWorks[0]
         const retAddr = rt.returnAddress?.({ sessionId: exec.agent?.id, botId: sender.id, roomId: room.id, workId: parentWorkId })
-        const goal = text.trim()
-        const delegation = formalAssignment ? { goal, acceptanceCriteria: criteria } : undefined
-        const send = async () => {
-          const receipt = await callInGroup(room, sender, target, criteria ? `${goal}\n\nAcceptance criteria: ${criteria}` : goal, followUp, {
-            worked: callerWorked,
-            callerExchangeId: trigger?.exchangeId,
-            callerId: trigger?.askedBy,
-            ...(parentBatchKey ? { parentBatchKey } : {}),
-            ...(parentWorkId ? { parentWorkId } : {}),
-            ...(retAddr ? { returnAddress: retAddr } : {}),
-            delegation,
-          })
-          rt.markExplicitRoomCall?.(trigger?.exchangeId, target.id)
-          return receipt
-        }
+        const send = () => callInGroup(room, sender, target, message, followUp, {
+          worked: callerWorked,
+          callerExchangeId: trigger?.exchangeId,
+          callerId: trigger?.askedBy,
+          parentBatchKey,
+          parentWorkId,
+          returnAddress: retAddr,
+          delegation,
+          request,
+        })
         return request === undefined ? await send() : answer(await rt.admitRequest(request, send))
       }
       const posted = calledInPosts.get(exec.agent?.id)

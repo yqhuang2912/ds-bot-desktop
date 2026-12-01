@@ -6,7 +6,7 @@ import { test } from 'node:test'
 import { afterRound, loopTurn } from './relay-rows.js'
 import { createRuntime } from '../index.js'
 import { fakeAttachments, fakeContext } from './fake-ctx.js'
-import { LONG_HEAD, MESSAGE_INLINE_MAX, ROOM_STEP_GAP_MS, ROOM_WORK_GRACE_MS } from '../src/host/constants.js'
+import { GROUP_LINE_READ, LONG_HEAD, MESSAGE_INLINE_MAX, ROOM_STEP_GAP_MS, ROOM_WORK_GRACE_MS } from '../src/host/constants.js'
 import { scopeTarget } from '@deepseek-ai/dsh-scope'
 import { promisesWork } from '../src/host/turns.js'
 
@@ -264,6 +264,87 @@ test('a task-group manager delegates a goal and acceptance criteria, and the pan
   await settle(() => mention() !== undefined)
   assert.deepEqual((await host.call('room-delegations', { roomId: 'r1' })).value, records.value)
   assert.equal(rt.coordDb.listCalls().length, 1)
+})
+
+test('task-group assignments reject an overlong group message and deliver the full criteria at the limit', async (t) => {
+  const host = await start(t, { taskGroup: true })
+  const round = host.round('length', host.say('Give Writer the full acceptance criteria.'))
+  await settle(() => host.agentOf('ga').calls.length === 1)
+  host.begin('ga')
+
+  const goal = 'Check the document'
+  const heading = `@Writer ${goal}\n\nAcceptance criteria: `
+  const tail = ' Keep the final marker 🧪'
+  const criteria = 'x'.repeat(GROUP_LINE_READ - heading.length - tail.length) + tail
+  const args = { to: 'Writer', goal, request_id: 'length-check' }
+  for (const acceptance_criteria of [criteria + '!', 'x'.repeat(GROUP_LINE_READ) + tail]) {
+    const receipt = await host.tool('delegate_work', { ...args, acceptance_criteria }, 'ga')
+    assert.match(receipt, /^Not sent: .+20000-character group message limit/)
+  }
+  assert.deepEqual(host.agentOf('gb').calls, [])
+  assert.deepEqual((await host.call('room-delegations', { roomId: 'r1' })).value, [])
+  assert.equal(rt.roomOf('r1').log.some(line => line.botId === 'a'), false)
+
+  const receipt = await host.tool('delegate_work', { ...args, acceptance_criteria: criteria }, 'ga')
+  assert.match(receipt, /^Called Writer/)
+  host.finish('ga', '[PASS]')
+  await settle(() => host.agentOf('gb').calls.length === 1)
+  assert.ok(text(host.begin('gb')).includes(heading + criteria))
+  const [record] = (await host.call('room-delegations', { roomId: 'r1' })).value
+  assert.equal(record.acceptanceCriteria, criteria)
+  const { seq } = rt.roomOf('r1').log.find(line => line.route?.expectsResult === true)
+  assert.ok((await host.tool('read_group_chat', { group: 'Ops', seq }, 'gb')).includes(heading + criteria))
+  host.finish('gb', '[PASS]')
+  await settle(() => round() !== undefined)
+})
+
+test('task-group assignments require a saved record before in-round or queued delivery', async (t) => {
+  for (const mode of ['unavailable during a round', 'read-only during a round', 'write failure during a round', 'unavailable before a queued relay']) {
+    await t.test(mode, async (caseTest) => {
+      const host = await start(caseTest, { taskGroup: true })
+      const round = host.round('storage', host.say('Assign Writer the document check.'))
+      await settle(() => host.agentOf('ga').calls.length === 1)
+      const managerTurn = host.begin('ga')
+      const queued = mode.includes('queued')
+      if (queued) {
+        rt.roomWaiters.get(managerTurn.source.exchangeId).resolve({ working: true })
+        await settle(() => round() !== undefined)
+        assert.equal(rt.roomActive('r1'), false)
+      }
+
+      const args = { to: 'Writer', goal: 'Check the document', acceptance_criteria: 'Report the page count', request_id: 'storage-check' }
+      const handle = rt.coordDb
+      const writeFailure = mode.includes('write failure')
+        ? caseTest.mock.method(handle, 'createCall', () => { throw new Error('SQLite write failed') })
+        : undefined
+      if (writeFailure === undefined) rt.coordDb = mode.includes('read-only') ? { ...handle, readonly: true } : null
+      try {
+        assert.match(await host.tool('delegate_work', args, 'ga'), /^Not sent: the delegation record in "Ops" could not be saved/)
+        assert.deepEqual((await host.call('room-delegations', { roomId: 'r1' })).value, [])
+      } finally {
+        if (writeFailure !== undefined) writeFailure.mock.restore()
+        else rt.coordDb = handle
+      }
+      assert.deepEqual(host.agentOf('gb').calls, [])
+      assert.deepEqual(host.agentOf('r1').calls, [])
+      assert.deepEqual((await host.call('room-delegations', { roomId: 'r1' })).value, [])
+      assert.equal(rt.roomOf('r1').log.some(line => line.route?.expectsResult === true), false)
+      assert.deepEqual(activeRoomWorks('r1'), [])
+
+      assert.match(await host.tool('delegate_work', args, 'ga'), /^Called Writer/)
+      const [record] = (await host.call('room-delegations', { roomId: 'r1' })).value
+      assert.equal(record.acceptanceCriteria, args.acceptance_criteria)
+      const delivery = queued ? host.round('relay', host.takePost()) : round
+      host.finish('ga', '[PASS]')
+      await settle(() => host.agentOf('gb').calls.length === 1)
+      const assignment = host.begin('gb')
+      assert.equal(assignment.source.work, record.workId)
+      assert.ok(text(assignment).includes(`Acceptance criteria: ${args.acceptance_criteria}`))
+      assert.equal(activeCallWorks('r1').length, 1)
+      host.finish('gb', '[PASS]')
+      await settle(() => delivery() !== undefined)
+    })
+  }
 })
 
 test('replaying a queued group result after the batch closed cannot wake its caller again', async (t) => {
