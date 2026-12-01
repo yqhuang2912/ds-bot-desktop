@@ -232,6 +232,7 @@ var init_zh = __esm({
       "Remove Main Bot role": "取消主 Bot",
       "Create group chat": "新建群聊",
       "Create task group": "新建任务群",
+      "Collaboration mode": "协作模式",
       "Delete group": "删除群聊",
       "Open {name}'s chat": "打开 {name} 的对话",
       "New Bot": "新 Bot",
@@ -3790,6 +3791,7 @@ var init_ja = __esm({
       "Remove Main Bot role": "メイン Bot を解除",
       "Create group chat": "グループチャットを作成",
       "Create task group": "タスクグループを作成",
+      "Collaboration mode": "コラボレーションモード",
       "Delete group": "グループを削除",
       "Open {name}'s chat": "{name} とのチャットを開く",
       "New Bot": "新しい Bot",
@@ -7683,6 +7685,7 @@ var init_ko = __esm({
       "Remove Main Bot role": "메인 Bot 해제",
       "Create group chat": "그룹 채팅 만들기",
       "Create task group": "작업 그룹 만들기",
+      "Collaboration mode": "협업 모드",
       "Delete group": "그룹 채팅 삭제",
       "Open {name}'s chat": "{name} 대화 열기",
       "New Bot": "새 Bot",
@@ -11620,6 +11623,7 @@ var init_es = __esm({
       "Remove Main Bot role": "Quitar rol de Bot principal",
       "Create group chat": "Crear chat grupal",
       "Create task group": "Crear grupo de tareas",
+      "Collaboration mode": "Modo de colaboración",
       "Delete group": "Eliminar grupo",
       "Open {name}'s chat": "Abrir el chat de {name}",
       "New Bot": "Nuevo Bot",
@@ -15556,6 +15560,7 @@ var init_fr = __esm({
       "Remove Main Bot role": "Retirer le rôle de Bot principal",
       "Create group chat": "Créer une discussion de groupe",
       "Create task group": "Créer un groupe de tâches",
+      "Collaboration mode": "Mode collaboratif",
       "Delete group": "Supprimer le groupe",
       "Open {name}'s chat": "Ouvrir la discussion de {name}",
       "New Bot": "Nouveau Bot",
@@ -19449,6 +19454,7 @@ var init_de = __esm({
       "Remove Main Bot role": "Haupt-Bot-Rolle entfernen",
       "Create group chat": "Gruppenchat erstellen",
       "Create task group": "Aufgabengruppe erstellen",
+      "Collaboration mode": "Zusammenarbeitsmodus",
       "Delete group": "Gruppenchat löschen",
       "Open {name}'s chat": "Chat von {name} öffnen",
       "New Bot": "Neuer Bot",
@@ -78020,7 +78026,7 @@ function NewChat({ mode, sectionId = null, paneLeft, roster, actions }) {
       inputRef.current?.focus();
     } });
     if (!roster.readOnly) {
-      options.push({ key: "task-group", icon: (0, import_react91.createElement)(PeopleIcon), label: t("Create task group"), run: () => actions.openSettings("groups", "new:task-group") });
+      options.push({ key: "task-group", icon: (0, import_react91.createElement)(PeopleIcon), label: t("Collaboration mode"), run: () => actions.openSettings("groups", "new:task-group") });
     }
     if ((roster.agents ?? []).length === 0 && actions.addAgent) {
       options.push({ key: "agent", icon: (0, import_react91.createElement)(import_dsh_client_ui_primitives.FishLogo, { size: 16 }), label: t("Add DSH Agent"), run: () => run2(async () => {

@@ -105,7 +105,7 @@ export function NewChat({ mode, sectionId = null, paneLeft, roster, actions }) {
     options.push({ key: 'new', icon: h(PlusIcon), label: t('Create new Bot'), run: createBot })
     options.push({ key: 'group', icon: h(PeopleIcon), label: t('Create group chat'), run: () => { setGroup(true); setCursor(0); inputRef.current?.focus() } })
     if (!roster.readOnly) {
-      options.push({ key: 'task-group', icon: h(PeopleIcon), label: t('Create task group'), run: () => actions.openSettings('groups', 'new:task-group') })
+      options.push({ key: 'task-group', icon: h(PeopleIcon), label: t('Collaboration mode'), run: () => actions.openSettings('groups', 'new:task-group') })
     }
     // A team holds at most one DSH Agent; the entry exists only while there is none.
     if ((roster.agents ?? []).length === 0 && actions.addAgent) {

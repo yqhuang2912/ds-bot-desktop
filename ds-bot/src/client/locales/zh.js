@@ -184,6 +184,7 @@ export const ZH = {
   'Remove Main Bot role': '取消主 Bot',
   'Create group chat': '新建群聊',
   'Create task group': '新建任务群',
+  'Collaboration mode': '协作模式',
   'Delete group': '删除群聊',
   "Open {name}'s chat": '打开 {name} 的对话',
   'New Bot': '新 Bot',

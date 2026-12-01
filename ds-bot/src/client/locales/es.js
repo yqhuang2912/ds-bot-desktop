@@ -324,6 +324,7 @@ export const ES = {
   'Remove Main Bot role': 'Quitar rol de Bot principal',
   'Create group chat': 'Crear chat grupal',
   'Create task group': 'Crear grupo de tareas',
+  'Collaboration mode': 'Modo de colaboración',
   'Delete group': 'Eliminar grupo',
   "Open {name}'s chat": 'Abrir el chat de {name}',
   'New Bot': 'Nuevo Bot',

@@ -159,6 +159,42 @@ test('Shift+Enter and IME confirmation keep their default behavior', async () =>
   }
 })
 
+test('New chat offers collaboration only when writable and creates ordinary groups without a task marker', async () => {
+  const bots = [{ id: 'chief', name: 'Chief' }, { id: 'worker', name: 'Worker' }]
+  const roster = { ready: true, prefs: {}, bots, byId: Object.fromEntries(bots.map(bot => [bot.id, bot])), roomsById: {} }
+  const routes = []
+  const rooms = []
+  const sessions = []
+  const actions = {
+    openSettings: (...route) => routes.push(route),
+    createRoom: async (members, options) => { rooms.push({ members: [...members], ...options }); return { id: 'ordinary' } },
+    openSession: id => sessions.push(id),
+    closeOverlay() {},
+  }
+  const props = { mode: 'new', roster, actions }
+  const view = mount(props)
+  const option = (tree, label) => options(tree).find(row => text(row).startsWith(label))
+  const readOnly = view.render({ ...props, roster: { ...roster, readOnly: true } })
+  assert.equal(option(readOnly, 'Collaboration mode'), undefined)
+  assert.ok(option(readOnly, 'Create group chat'))
+
+  const writable = view.render(props)
+  assert.equal(option(writable, 'Create task group'), undefined)
+  option(writable, 'Collaboration mode').props.onClick()
+  assert.deepEqual(routes, [['groups', 'new:task-group']])
+  assert.deepEqual(rooms, [])
+
+  option(writable, 'Create group chat').props.onClick()
+  for (const name of ['Chief', 'Worker']) {
+    option(view.render(), name).props.onClick()
+    await tick()
+  }
+  all(view.render(), node => node.type === 'button' && text(node) === 'Create group chat')[0].props.onClick()
+  await tick()
+  assert.deepEqual(rooms, [{ members: ['chief', 'worker'], admin: 'chief', greet: true }])
+  assert.deepEqual(sessions, ['ordinary'])
+})
+
 test('recipient hover tracks real pointer movement and ignores stationary coordinates', () => {
   const bots = [
     { id: 'chief', name: 'Chief', role: 'main' },
