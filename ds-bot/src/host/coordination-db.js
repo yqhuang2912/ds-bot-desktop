@@ -1829,6 +1829,15 @@ export function openCoordinationDb({
     })
   }
 
+  function clearMissingDirectDeliveryAttempt(workId, idempotencyKey) {
+    return db.prepare(`
+      UPDATE works
+      SET active_delivery_key = NULL, updated_at = ?
+      WHERE work_id = ? AND status = 'running' AND active_delivery_key = ?
+        AND active_turn IS NULL AND last_delivered_seq = 0
+    `).run(now(), workId, idempotencyKey).changes === 1
+  }
+
   // Parks a direct-dispatched running work (e.g. a group `room_work` that delegated
   // nested child work during its turn) into `waiting` without requiring a scheduler `claimToken`.
   // Only transitions `running -> waiting` so `paused`, `needs_verification`, and terminal states stay untouched.
@@ -3412,6 +3421,7 @@ export function openCoordinationDb({
     ackInboxSeq,
     recordActiveTurn,
     recordDirectDeliveryAttempt,
+    clearMissingDirectDeliveryAttempt,
     parkWaiting,
     reconcileDeliveryStatus,
     yieldWork,

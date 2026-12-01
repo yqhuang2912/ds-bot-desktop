@@ -1942,7 +1942,8 @@ export function install(rt) {
   }
 
   const recoveringDelegationRelays = new Set()
-  async function recoverDelegationRelay(room, workId, agent, { afterIdle = false, wakeTried = false } = {}) {
+  const delegationLoadRetryMs = [100, 500]
+  async function recoverDelegationRelay(room, workId, { agent, afterIdle = false, wakeTried = false, loadRetries = 0 } = {}) {
     if (disposed || room !== rt.roomOf(room.id) || recoveringDelegationRelays.has(workId)) return
     const work = getRoomWork(workId)
     if (!awaitingDelegationDelivery(work)) return
@@ -1953,9 +1954,43 @@ export function install(rt) {
       && post.route.to?.length === 1 && post.route.to[0] === work.botId && !isStoppedRelay(post)
     const ownsPost = posts => posts?.some(isOriginalPost)
     const round = runningRound(room.id)
-    if (canDeliver && (round?.slots.some(slot => slot.workId === workId)
-      || ownsPost(round?.startingPosts) || ownsPost(laterPosts.get(room.id)))) return
 
+    const recheckAfter = (pending, options) => {
+      recoveringDelegationRelays.add(workId)
+      const recheck = () => {
+        recoveringDelegationRelays.delete(workId)
+        return recoverDelegationRelay(room, workId, options)
+      }
+      void pending.then(recheck, recheck)
+        .catch(error => rt.warn('ds-bot: reconciling delegation %s failed: %s', workId, error))
+    }
+    if (canDeliver && round?.slots.some(slot => slot.workId === workId)) return
+    if (canDeliver && ownsPost(round?.startingPosts)) {
+      recheckAfter(round.ready, { agent, afterIdle, wakeTried, loadRetries })
+      return
+    }
+    const runs = roundRuns.get(room.id)
+    if (canDeliver && runs?.size > 0 && ownsPost(laterPosts.get(room.id))) {
+      recheckAfter(Promise.allSettled(runs), { agent, afterIdle, wakeTried, loadRetries })
+      return
+    }
+    if (canDeliver && agent === undefined) {
+      recoveringDelegationRelays.add(workId)
+      try {
+        agent = await rt.resolveAgent(rt.sessionOfRoom(room)) ?? null
+      } catch (error) {
+        rt.warn('ds-bot: loading the group Session for delegation %s failed: %s', workId, error)
+        agent = null
+      } finally {
+        recoveringDelegationRelays.delete(workId)
+      }
+      if (agent === null && loadRetries < delegationLoadRetryMs.length) {
+        const retry = new Promise(resolve => setTimeout(resolve, delegationLoadRetryMs[loadRetries]).unref())
+        recheckAfter(retry, { afterIdle, wakeTried, loadRetries: loadRetries + 1 })
+        return
+      }
+      return recoverDelegationRelay(room, workId, { agent, afterIdle, wakeTried, loadRetries })
+    }
     if (canDeliver && agent) {
       const queued = [...(agent.inbox?.nextStep ?? []), ...(agent.inbox?.nextTurn ?? [])].find(({ source }) =>
         source?.kind === SOURCE_KIND && source.role === 'post' && source.roomId === room.id && isOriginalPost(source))
@@ -1976,13 +2011,7 @@ export function install(rt) {
       }
       if (woken || (!afterIdle && (queued || ownsPost(rt.roomInbox.get(room.id)) || agent.status === 'running'))) {
         if (typeof agent.whenIdle === 'function') {
-          recoveringDelegationRelays.add(workId)
-          const recheck = () => {
-            recoveringDelegationRelays.delete(workId)
-            return recoverDelegationRelay(room, workId, agent, { afterIdle: true, wakeTried: wakeTried || woken })
-          }
-          void agent.whenIdle().then(recheck, recheck)
-            .catch(error => rt.warn('ds-bot: reconciling delegation %s after the group turn failed: %s', workId, error))
+          recheckAfter(agent.whenIdle(), { agent, afterIdle: true, wakeTried: wakeTried || woken, loadRetries })
         }
         return
       }
@@ -2020,8 +2049,7 @@ export function install(rt) {
         continue
       }
       if (isCallWork(work) && awaitingDelegationDelivery(work)) {
-        const agent = await rt.resolveAgent(rt.sessionOfRoom(room)).catch(() => undefined)
-        await recoverDelegationRelay(room, work.workId, agent)
+        await recoverDelegationRelay(room, work.workId)
         continue
       }
       if (member === undefined) {
@@ -2069,11 +2097,11 @@ export function install(rt) {
             await adoptGroupRoomDelivery(room, member, work, sessionId, query, deliveryStatus)
             continue
           }
-          if (work.meta?.delegation && work.lastDeliveredSeq === 0 && query.idempotencyKey && deliveryStatus?.status === 'not_found'
+          if (work.meta?.delegation && work.lastDeliveredSeq === 0 && work.activeTurn == null
+            && query.idempotencyKey && deliveryStatus?.status === 'not_found' && deliveryStatus.consumed !== true
             && openChildWaitsOf(work.workId).length === 0 && unreadChildResultsOf(work.workId).length === 0) {
-            const current = getRoomWork(work.workId)
-            if (current?.activeDeliveryKey === query.idempotencyKey && !isHeldRoomStatus(current.status)) {
-              await settleUndeliveredDelegation(room, current)
+            if (handle.clearMissingDirectDeliveryAttempt(work.workId, query.idempotencyKey)) {
+              await recoverDelegationRelay(room, work.workId)
             }
             continue
           }
@@ -2271,23 +2299,37 @@ export function install(rt) {
     started.push(turn)
     const seenAt = room.seq
     const busy = rt.live.get(sessionId)?.turn !== undefined || rt.hasSubagents?.(sessionId) === true
+    const forgetTurn = () => {
+      const idx = started.indexOf(turn)
+      if (idx !== -1) started.splice(idx, 1)
+    }
     let deliveryKey
+    let canEnqueue
+    let cancelled = false
     if (slot.workId !== undefined) {
       deliveryKey = `room-call:${slot.workId}:${exchangeId}`
       const handle = writableDb()
       if (handle !== null) {
         try {
-          handle.recordDirectDeliveryAttempt({
+          const work = handle.recordDirectDeliveryAttempt({
             workId: slot.workId,
             idempotencyKey: deliveryKey,
             sessionId,
             ...(Number.isInteger(slot.throughSeq) ? { throughSeq: slot.throughSeq } : {}),
           })
+          if (TERMINAL_STATUSES.has(work.status)) {
+            forgetTurn()
+            return { cancelled: true }
+          }
+          canEnqueue = () => {
+            const current = handle.getWork(slot.workId)
+            cancelled = signal.aborted || current?.status !== 'running' || current.activeDeliveryKey !== deliveryKey
+            return !cancelled
+          }
         } catch (error) {
           if (error?.code === 'coordination/work_paused') {
             // Preserve the original `paused` / `needs_verification` status and reason untouched.
-            const idx = started.indexOf(turn)
-            if (idx !== -1) started.splice(idx, 1)
+            forgetTurn()
             return null
           }
           // Fail closed: never deliver into DSH without a durable delivery key in SQLite.
@@ -2299,8 +2341,7 @@ export function install(rt) {
               detail: { sessionId, error: String(error?.message ?? error).slice(0, 300) },
             })
           } catch { /* best-effort */ }
-          const idx = started.indexOf(turn)
-          if (idx !== -1) started.splice(idx, 1)
+          forgetTurn()
           return { failure: { code: 'COORDINATION', message: String(error?.message ?? error).slice(0, 300) } }
         }
       }
@@ -2362,6 +2403,7 @@ export function install(rt) {
         roomId: room.id,
         exchangeId,
         ...(deliveryKey ? { idempotencyKey: deliveryKey } : {}),
+        ...(canEnqueue === undefined ? {} : { canEnqueue }),
         note,
         text,
         images,
@@ -2372,6 +2414,11 @@ export function install(rt) {
         ...(slot.workId ? { work: slot.workId, batchKey: slot.workId } : {}),
         ...(slot.resumedUpstream ? { resumedUpstream: true } : {}),
       })
+      if (cancelled) {
+        forgetTurn()
+        rt.roomWaiters.get(exchangeId)?.resolve({ cancelled: true })
+        return { cancelled: true }
+      }
       room.seen[member.id] = seenAt
       if (meta !== undefined) rt.contextRuntime?.setGroupMeta?.(sessionId, meta, { persist: false })
       onDelivered()
@@ -2390,8 +2437,7 @@ export function install(rt) {
     const reply = await done
     const liveSid = room.sessions?.[member.id] ?? sessionId
     if ((typeof reply === 'string' || reply?.failure !== undefined || reply?.left === true) && !rt.hasSubagents?.(liveSid) && !rt.hasRoomTasks?.(room.id, member.id)) {
-      const idx = started.indexOf(turn)
-      if (idx !== -1) started.splice(idx, 1)
+      forgetTurn()
     }
     if (reply === null || typeof reply === 'object') return reply
     return stripOwnName(member.name, String(reply ?? '').trim())
@@ -2778,6 +2824,11 @@ export function install(rt) {
       (turnNumber) => { finishedTurn = turnNumber },
       () => consumeParentResults(slot.workId, consumedResultSeq, consumedFinished),
     )
+    if (reply?.cancelled === true) {
+      if (slot.exchangeId !== undefined) explicitCallsByExchange.delete(slot.exchangeId)
+      slot.status = 'cancelled'
+      return
+    }
     if (reply?.left === true) {
       clearPresented(room.id, member.id)
       if (slot.exchangeId !== undefined) explicitCallsByExchange.delete(slot.exchangeId)
@@ -3221,7 +3272,7 @@ export function install(rt) {
       })
       post._afterSeq = room.seq + 1
     }
-    await rt.save()
+    await rt.save({ required: posts.some(post => post.delegationWorkId !== undefined) })
 
     const userPosts = posts.filter(userPost)
     const hasUserPost = userPosts.length > 0

@@ -348,7 +348,11 @@ test('task-group assignments require a saved record before in-round or queued de
 })
 
 test('startup recovers queued task-group assignments or shows why they were not delivered', async (t) => {
-  for (const relay of ['queued', 'parked', 'taken', 'claimed', 'missing', 'vanished during recovery', 'missing recipient delivery']) {
+  for (const relay of [
+    'queued', 'parked', 'taken', 'claimed', 'missing', 'vanished during recovery', 'missing recipient delivery',
+    'group round save fails', 'group Session load fails once', 'relay survives the recipient key',
+    'stopped during member Session preparation', 'stopped before member inbox enqueue',
+  ]) {
     await t.test(relay, async (caseTest) => {
       const host = await start(caseTest, { taskGroup: true })
       const managerRound = host.round('manager', host.say('Assign Writer the release check.'))
@@ -373,21 +377,50 @@ test('startup recovers queued task-group assignments or shows why they were not 
       const roomAgent = reopened.agentOf('r1')
       const { promise: idle, resolve: reachIdle } = Promise.withResolvers()
       if (relay === 'queued' || relay === 'vanished during recovery') roomAgent.inbox.nextTurn.push(post)
-      if (relay === 'parked') {
+      const parked = ['parked', 'group Session load fails once', 'relay survives the recipient key'].includes(relay)
+      if (parked) {
         roomAgent.status = 'idle'
         roomAgent.inbox.nextTurn.push({ ...post, id: 'original-relay' })
       }
-      if (relay === 'taken') reopened.emit('r1', 'user/message', post)
+      const stoppedByUser = relay.startsWith('stopped')
+      if (relay === 'taken' || stoppedByUser) reopened.emit('r1', 'user/message', post)
       if (relay === 'claimed') roomAgent.status = 'running'
       roomAgent.whenIdle = () => idle
-      if (relay === 'missing recipient delivery') {
+      if (relay === 'missing recipient delivery' || relay === 'relay survives the recipient key') {
         rt.coordDb.recordDirectDeliveryAttempt({ workId, idempotencyKey: 'recipient-key', sessionId: 'gb' })
         rt.queryDeliveryStatus = async (_sessionId, query) => {
           assert.deepEqual(query, { idempotencyKey: 'recipient-key' })
           return { status: 'not_found', consumed: false }
         }
       }
-      await rt.settleRoomBatches()
+      if (relay === 'group Session load fails once') {
+        const resolveAgent = rt.resolveAgent
+        let rejectOnce = true
+        rt.resolveAgent = async sessionId => {
+          if (sessionId === 'r1' && rejectOnce) {
+            rejectOnce = false
+            throw Object.assign(new Error('Reading the group Session failed'), { code: 'EIO' })
+          }
+          return resolveAgent(sessionId)
+        }
+      }
+      if (relay === 'group round save fails') {
+        const { promise: saving, resolve: startSave } = Promise.withResolvers()
+        const { promise: failedSave, reject: failSave } = Promise.withResolvers()
+        const save = rt.save
+        rt.save = () => {
+          rt.save = save
+          startSave()
+          return failedSave
+        }
+        reopened.round('save-fails', post)
+        await saving
+        await rt.settleRoomBatches()
+        failSave(Object.assign(new Error('Saving the group round failed'), { code: 'EIO' }))
+        await settle(() => !rt.roomActive('r1') && rt.coordDb.getWork(workId).status === 'stopped', 1500)
+      } else {
+        await rt.settleRoomBatches()
+      }
 
       if (relay === 'vanished during recovery') {
         assert.equal(rt.coordDb.getWork(workId).status, 'running')
@@ -395,7 +428,29 @@ test('startup recovers queued task-group assignments or shows why they were not 
         reachIdle()
         await settle(() => rt.coordDb.getWork(workId).status === 'stopped')
       }
-      if (relay.startsWith('missing') || relay === 'vanished during recovery') {
+      if (stoppedByUser) {
+        const { promise: preparing, resolve: startPreparation } = Promise.withResolvers()
+        const { promise: prepared, resolve: finishPreparation } = Promise.withResolvers()
+        const ensureCapabilities = rt.ensureCapabilities
+        let recipientChecks = 0
+        rt.ensureCapabilities = async sessionId => {
+          if (sessionId === 'gb' && ++recipientChecks === (relay === 'stopped before member inbox enqueue' ? 2 : 1)) {
+            startPreparation()
+            await prepared
+          }
+          return ensureCapabilities(sessionId)
+        }
+        const recovered = reopened.round('stopping')
+        try {
+          await preparing
+          assert.equal((await reopened.call('stop-member-work', { roomId: 'r1', botId: 'b' })).value, true)
+          assert.equal(rt.coordDb.getWork(workId).status, 'stopped')
+        } finally {
+          finishPreparation()
+        }
+        await settle(() => reopened.agentOf('gb').calls.length > 0 || recovered() !== undefined, 1500)
+        assert.deepEqual(reopened.agentOf('gb').calls, [])
+      } else if (relay.startsWith('missing') || relay === 'vanished during recovery' || relay === 'group round save fails') {
         const [work] = (await reopened.call('room-delegations', { roomId: 'r1' })).value
         assert.equal(work.workId, workId)
         assert.equal(work.notDelivered, true)
@@ -405,7 +460,8 @@ test('startup recovers queued task-group assignments or shows why they were not 
         assert.match(await reopened.tool('read_group_chat', { group: 'Ops' }, 'ga'), /not delivered/i)
       } else {
         assert.equal(rt.coordDb.getWork(workId).status, 'running', 'startup must leave the original relay eligible for delivery')
-        if (relay === 'parked') {
+        if (parked) {
+          await settle(() => roomAgent.calls.length === 1, 2000)
           assert.deepEqual(roomAgent.calls, [{ ...post, id: 'original-relay' }])
           assert.deepEqual(roomAgent.inbox.nextTurn, roomAgent.calls)
         }
@@ -431,6 +487,9 @@ test('startup recovers queued task-group assignments or shows why they were not 
         assert.deepEqual([work.workId, work.status, work.waitingForResult], [workId, 'done', false])
       }
       assert.deepEqual(rt.coordDb.listCalls({ childWorkId: workId }).map(row => [row.callId, row.callerBotId, row.calleeBotId]), [[call.callId, 'a', 'b']])
+      const [resolvedWait] = rt.coordDb.listWaits({ workId: call.parentWorkId, kind: 'call', targetId: call.callId })
+      assert.equal(resolvedWait?.status, 'resolved')
+      assert.ok(Number.isFinite(resolvedWait.resolvedAt) && resolvedWait.resolvedAt >= resolvedWait.createdAt)
       assert.deepEqual(rt.coordDb.listWaits({ workId: call.parentWorkId, status: 'open' }), [])
       assert.deepEqual(activeRoomWorks('r1'), [])
       await rt.save()

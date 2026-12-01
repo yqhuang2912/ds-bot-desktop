@@ -272,6 +272,7 @@ export function install(rt) {
     coordWorkId,
     coordThroughSeq,
     coordExactSeq,
+    canEnqueue,
   }) {
     const from = rt.botOf(fromId)
     const to = rt.botOf(toId)
@@ -382,6 +383,7 @@ export function install(rt) {
       } else {
         await rt.ensureCapabilities?.(targetSessionId)
         const agent = await resolveAgent(targetSessionId)
+        if (canEnqueue?.() === false) return
         if (steer) agent.steer(message, { idempotencyKey: idemKey })
         else agent.followup(message, { idempotencyKey: idemKey })
         enqueued = true
