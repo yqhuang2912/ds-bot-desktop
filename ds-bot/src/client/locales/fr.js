@@ -1108,6 +1108,8 @@ export const FR = {
   "Asked back {count} times without resolving": "A posé {count} questions sans résolution",
   "Repeated {count} consecutive hand-offs since your last message": "{count} délégations consécutives depuis votre dernier message",
   "Paused for your decision": "En pause en attente de votre décision",
+  "Delivery is still unverified. Use Continue on this assignment to check again later.": "La remise reste à vérifier. Vous pourrez cliquer de nouveau sur « Continuer » dans cette tâche pour la vérifier plus tard.",
+  "That paused work is no longer open": "Cette tâche en pause n’est plus ouverte.",
   "{name} cancelled work{ref}: {reason}": "{name} a annulé la tâche{ref} : {reason}",
   "{name} stopped the turn: {reason}": "{name} a arrêté le tour : {reason}",
   "Cancelled by": "Annulé par",

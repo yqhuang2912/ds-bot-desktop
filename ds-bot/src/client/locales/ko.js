@@ -1115,6 +1115,8 @@ export const KO = {
   'Asked back {count} times without resolving': '해결 없이 {count}회 되물었습니다',
   'Repeated {count} consecutive hand-offs since your last message': '마지막 메시지 이후 {count}회 연속 전달되었습니다',
   'Paused for your decision': '결정을 기다리며 일시 중지됨',
+  'Delivery is still unverified. Use Continue on this assignment to check again later.': '전달 상태가 아직 확인되지 않았습니다. 나중에 이 작업에서 ‘계속’을 눌러 다시 확인할 수 있습니다.',
+  'That paused work is no longer open': '일시 중지된 작업이 이미 종료되었거나 상태가 변경되었습니다.',
   '{name} cancelled work{ref}: {reason}': '{name}이(가) 작업{ref}을 취소함: {reason}',
   '{name} stopped the turn: {reason}': '{name}이(가) 턴을 중지함: {reason}',
   'Cancelled by': '취소함:',

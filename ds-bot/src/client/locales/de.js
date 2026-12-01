@@ -1115,6 +1115,8 @@ export const DE = {
   'Asked back {count} times without resolving': '{count}-mal ohne Lösung zurückgefragt',
   'Repeated {count} consecutive hand-offs since your last message': '{count} Übergaben in Folge seit deiner letzten Nachricht',
   'Paused for your decision': 'Für deine Entscheidung pausiert',
+  'Delivery is still unverified. Use Continue on this assignment to check again later.': 'Die Zustellung ist noch nicht bestätigt. Du kannst bei diesem Auftrag später erneut auf „Weiter“ klicken, um sie zu prüfen.',
+  'That paused work is no longer open': 'Dieser pausierte Auftrag ist nicht mehr offen.',
   '{name} cancelled work{ref}: {reason}': '{name} hat Aufgabe{ref} abgebrochen: {reason}',
   '{name} stopped the turn: {reason}': '{name} hat den Zug gestoppt: {reason}',
   'Cancelled by': 'Abgebrochen von',

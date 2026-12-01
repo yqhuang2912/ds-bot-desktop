@@ -527,13 +527,21 @@ test('ordinary group traffic cannot release a delegation held after the old key 
         if (outcome instanceof Error) throw outcome
         return outcome
       }
-      assert.equal((await reopened.call('resume-work', { id: workId })).ok, false)
+      const remainsUnverified = {
+        ok: false,
+        error: {
+          code: 'bot/refused',
+          message: 'Delivery is still unverified. Use Continue on this assignment to check again later.',
+          details: {},
+        },
+      }
+      assert.deepEqual(await reopened.call('resume-work', { id: workId }), remainsUnverified)
       await assertHeld(reopened, 2)
       rt.queryDeliveryStatus = async (sessionId, query) => {
         checkOriginal(sessionId, query)
         return { status: 'not_found', consumed: false }
       }
-      assert.equal((await reopened.call('resume-work', { id: workId })).ok, false)
+      assert.deepEqual(await reopened.call('resume-work', { id: workId }), remainsUnverified)
       await assertHeld(reopened, 3)
 
       rt.queryDeliveryStatus = async (sessionId, query) => {
@@ -569,7 +577,10 @@ test('ordinary group traffic cannot release a delegation held after the old key 
       assert.equal(rt.coordDb.listCalls({ childWorkId: workId })[0].status, 'done')
       assert.equal(rt.coordDb.listInbox(call.parentWorkId).filter(item => item.callId === call.callId && item.payload?.outcome === 'done').length, 1)
       assert.equal(reopened.agentOf('gb').calls.length, 0)
-      assert.equal((await reopened.call('resume-work', { id: workId })).ok, false)
+      assert.deepEqual(await reopened.call('resume-work', { id: workId }), {
+        ok: false,
+        error: { code: 'bot/stale', message: 'That paused work is no longer open', details: {} },
+      })
       assert.deepEqual(waits(), [resolved])
     })
   }

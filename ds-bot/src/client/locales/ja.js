@@ -1108,6 +1108,8 @@ export const JA = {
   "Asked back {count} times without resolving": "解決せずに {count} 回聞き返しました",
   "Repeated {count} consecutive hand-offs since your last message": "前回の発言以降、{count} 回連続で引き継ぎが行われました",
   "Paused for your decision": "判断待ちのため一時停止中",
+  "Delivery is still unverified. Use Continue on this assignment to check again later.": "配信状況はまだ確認できていません。後でこの依頼の「続行」を押すと、再確認できます。",
+  "That paused work is no longer open": "一時停止していたその作業はすでに終了しているか、状態が変わりました。",
   "{name} cancelled work{ref}: {reason}": "{name} がタスク{ref}をキャンセルしました：{reason}",
   "{name} stopped the turn: {reason}": "{name} がターンを停止しました：{reason}",
   "Cancelled by": "キャンセル元：",

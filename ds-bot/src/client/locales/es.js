@@ -1115,6 +1115,8 @@ export const ES = {
   'Asked back {count} times without resolving': 'Preguntó {count} veces sin resolver',
   'Repeated {count} consecutive hand-offs since your last message': '{count} delegaciones seguidas desde tu último mensaje',
   'Paused for your decision': 'En pausa esperando tu decisión',
+  'Delivery is still unverified. Use Continue on this assignment to check again later.': 'La entrega aún está pendiente de verificación. Puedes pulsar «Continuar» en esta tarea para comprobarla de nuevo más adelante.',
+  'That paused work is no longer open': 'Esa tarea en pausa ya no está abierta.',
   '{name} cancelled work{ref}: {reason}': '{name} canceló la tarea{ref}: {reason}',
   '{name} stopped the turn: {reason}': '{name} detuvo el turno: {reason}',
   'Cancelled by': 'Cancelado por',

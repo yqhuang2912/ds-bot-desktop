@@ -2189,16 +2189,15 @@ export function install(rt) {
       result = await rt.queryDeliveryStatus(sessionId, { idempotencyKey })
     } catch (error) {
       rt.warn?.('ds-bot: verifying delivery for room work %s failed: %s', work.workId, error?.message ?? error)
-      return false
     }
-    if (!confirmedDeliveryEnd(result) || (result.idempotencyKey !== undefined && result.idempotencyKey !== idempotencyKey)) return false
     const handle = writableDb()
     const latest = handle?.getWork(work.workId)
     if (!delegationDeliveryHeld(latest) || latest.activeDeliveryKey !== idempotencyKey
       || latest.pauseDetail?.sessionId !== sessionId || disposed || rt.roomOf(room.id) !== room
       || !room.members.includes(member.id) || rt.botOf(member.id) === undefined) return false
+    if (!confirmedDeliveryEnd(result) || (result.idempotencyKey !== undefined && result.idempotencyKey !== idempotencyKey)) return 'needs_verification'
     if (result.status === 'completed' && (openChildWaitsOf(work.workId).length > 0
-      || handle.listWaits({ workId: work.workId, status: 'open' }).length > 0 || unreadChildResultsOf(work.workId).length > 0)) return false
+      || handle.listWaits({ workId: work.workId, status: 'open' }).length > 0 || unreadChildResultsOf(work.workId).length > 0)) return 'needs_verification'
     await applyRoomDeliveryStatus(room, member, latest, sessionId, result, undefined, { verified: true })
     return TERMINAL_STATUSES.has(handle.getWork(work.workId)?.status)
   }
@@ -2828,7 +2827,13 @@ export function install(rt) {
     if (handle === null) return false
     if (workId !== undefined) {
       const work = handle.getWork(workId)
-      if (delegationDeliveryHeld(work)) return await verifyHeldDelegationDelivery(room, work)
+      if (delegationDeliveryHeld(work)) {
+        const outcome = await verifyHeldDelegationDelivery(room, work)
+        if (outcome === 'needs_verification') {
+          throw Object.assign(new Error('Delivery is still unverified. Use Continue on this assignment to check again later.'), { code: 'bot/refused' })
+        }
+        return outcome
+      }
     }
     const paused = handle.listWorks({ kind: 'room_work', roomId: room.id, statuses: ['paused', 'needs_verification'], limit: 200 })
       .filter(work => !delegationReadHeld(work) && !delegationDeliveryHeld(work)

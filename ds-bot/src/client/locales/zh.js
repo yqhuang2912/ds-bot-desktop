@@ -1179,6 +1179,8 @@ export const ZH = {
   'Asked back {count} times without resolving': '已连续追问 {count} 次仍未解决',
   'Repeated {count} consecutive hand-offs since your last message': '自你上次发言后已连续交接 {count} 轮',
   'Paused for your decision': '已暂停，等待你拍板',
+  'Delivery is still unverified. Use Continue on this assignment to check again later.': '投递状态仍待核实。稍后可在这张工单上点「继续」再查。',
+  'That paused work is no longer open': '这项暂停工作已关闭或状态已变更。',
   '{name} cancelled work{ref}: {reason}': '{name} 取消了任务{ref}：{reason}',
   '{name} stopped the turn: {reason}': '{name} 叫停了当前回合：{reason}',
   'Cancelled by': '已由以下成员取消：',
