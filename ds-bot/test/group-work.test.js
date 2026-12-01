@@ -3337,7 +3337,7 @@ test('after a restart a member whose pick-up is still queued keeps its batch wai
 
 test('startup respects a member stop committed during queued assignment recovery', async (t) => {
   for (const nativeSend of [true, false]) {
-    for (const stopAt of ['query', 'adoption', undefined]) {
+    for (const stopAt of ['query', 'adoption', 'subagent cleanup', undefined]) {
       await t.test(`${nativeSend ? 'idempotent send' : 'followup'} ${stopAt ? `with stop during ${stopAt}` : 'without stop'}`, async (caseTest) => {
         const host = await start(caseTest, { taskGroup: true })
         const round = host.round('manager', host.say('Assign Writer the release check.'))
@@ -3404,6 +3404,8 @@ test('startup respects a member stop committed during queued assignment recovery
           }
           return ensureCapabilities(sessionId)
         }
+        const wakesDuringStop = stopAt === 'subagent cleanup'
+        const stop = () => reopened.call('stop-member-work', { roomId: 'r1', botId: 'b' })
         const recovery = rt.adoptLiveWork()
         try {
           if (stopAt === 'query') {
@@ -3416,9 +3418,37 @@ test('startup respects a member stop committed during queued assignment recovery
           assert.equal(rt.coordDb.listWaits({ workId: call.parentWorkId, targetId: call.callId, status: 'open' }).length, 1)
           assert.equal(recipient.calls.length, 0)
           if (stopAt) {
-            assert.equal((await reopened.call('stop-member-work', { roomId: 'r1', botId: 'b' })).value, true)
+            if (wakesDuringStop) {
+              const { promise: cleaning, resolve: startCleanup } = Promise.withResolvers()
+              const { promise: cleaned, resolve: finishCleanup } = Promise.withResolvers()
+              const stopSubagents = rt.stopSubagents
+              rt.stopSubagents = async sessionId => {
+                const result = await stopSubagents(sessionId)
+                if (sessionId === 'gb') {
+                  startCleanup()
+                  await cleaned
+                }
+                return result
+              }
+              const stopping = stop()
+              try {
+                await cleaning
+                assert.equal(rt.live.get('gb')?.turn, undefined)
+                finishPreparation()
+                await recovery
+                assert.equal(recipient.calls[0].source.idempotencyKey, key)
+                assert.equal(rt.live.get('gb')?.turn, 1)
+              } finally {
+                finishCleanup()
+                assert.equal((await stopping).value, true)
+              }
+            } else {
+              assert.equal((await stop()).value, true)
+            }
             assert.equal(rt.coordDb.getWork(workId).status, 'stopped')
-            const [wait] = rt.coordDb.listWaits({ workId: call.parentWorkId, targetId: call.callId })
+            const waits = rt.coordDb.listWaits({ workId: call.parentWorkId, targetId: call.callId })
+            assert.equal(waits.length, 1)
+            const [wait] = waits
             assert.equal(wait.status, 'resolved')
             assert.ok(Number.isFinite(wait.resolvedAt) && wait.resolvedAt >= wait.createdAt)
           }
@@ -3427,9 +3457,11 @@ test('startup respects a member stop committed during queued assignment recovery
           finishPreparation()
           await recovery
         }
-        assert.equal(recipient.calls.length, stopAt ? 0 : 1)
-        assert.equal(turns, stopAt ? 0 : 1)
+        const expectedReceipts = !stopAt || wakesDuringStop ? 1 : 0
+        assert.equal(recipient.calls.length, expectedReceipts)
+        assert.equal(turns, expectedReceipts)
         assert.deepEqual(recipient.inbox.nextTurn, [])
+        if (wakesDuringStop) assert.deepEqual(recipient.cancelled, [{ kind: 'user' }])
         if (!stopAt) {
           assert.equal(recipient.calls[0].source.work, workId)
           reopened.finish('gb', 'Version 1.2.3.')
