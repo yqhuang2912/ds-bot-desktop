@@ -3304,7 +3304,7 @@ export function openCoordinationDb({
     ensureOpen()
     return stmt.listInterruptedWorks.all().map(mapWork)
   }
-  function listWorks({ botId, kind, status, statuses, roomId, rootWorkId, activeOnly = false, limit = 200 } = {}) {
+  function listWorks({ botId, kind, status, statuses, roomId, rootWorkId, activeOnly = false, delegationsOnly = false, limit = 200 } = {}) {
     ensureOpen()
     const where = []
     const args = []
@@ -3318,6 +3318,7 @@ export function openCoordinationDb({
     if (activeOnly) where.push("status NOT IN ('done', 'failed', 'stopped')")
     if (roomId !== undefined) { where.push('room_id = ?'); args.push(roomId) }
     if (rootWorkId !== undefined) { where.push('root_work_id = ?'); args.push(rootWorkId) }
+    if (delegationsOnly) where.push("visibility = 'room' AND privacy_scoped = 0 AND json_type(meta_json, '$.delegation') = 'object'")
     const sql = `SELECT * FROM works${where.length > 0 ? ` WHERE ${where.join(' AND ')}` : ''} ORDER BY updated_at DESC, work_id ASC LIMIT ?`
     args.push(limit)
     return db.prepare(sql).all(...args).map(mapWork)

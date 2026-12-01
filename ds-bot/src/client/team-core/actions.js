@@ -384,6 +384,7 @@ export function teamActions({ call, after, partFor, roster, ui, live, cards, hel
     // group as a user message that calls its owner; cancelling is the panel's own.
     taskNote: (roomId, id, text) => after(call('task-note', { roomId, id, text })),
     taskCancel: (roomId, id) => after(call('task-cancel', { roomId, id })),
+    roomDelegations: (roomId, signal) => call('room-delegations', { roomId }, signal),
     // The goal / approval island: `goalCompose` holds the room whose draft form is
     // open, `goalOpen` the room whose goal panel is open, `approvalOpen` the room
     // whose approval panel is open. Goal and approval panels stay mutually exclusive.

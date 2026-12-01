@@ -74,6 +74,32 @@ function TaskRow({ task, bot, room, actions }) {
       h('button', { type: 'button', className: 'bt-send bt-soft-sm', disabled: text.trim() === '' || busy, onClick: send }, t('Send'))) : null)
 }
 
+function Delegations({ roomId, roomSeq, roster, actions }) {
+  const [works, setWorks] = useState([])
+  useEffect(() => {
+    const controller = new AbortController()
+    actions.roomDelegations(roomId, controller.signal).then(records => {
+      if (!controller.signal.aborted) setWorks(records)
+    }).catch(error => {
+      if (!controller.signal.aborted) actions.reportError?.(error, 'task')
+    })
+    return () => controller.abort()
+  }, [roomId, roomSeq, actions])
+  if (works.length === 0) return null
+  return h('div', { className: 'bt-tasks' },
+    h('div', { className: 'bt-tasks-head' }, h('div', { className: 'bt-section-title' }, t('Delegations'))),
+    h('div', { className: 'bt-task-list' }, works.map(work => {
+      const bot = roster.byId?.[work.botId]
+      return h('div', { key: work.workId, className: 'bt-task bt-delegation' },
+        h('div', { className: 'bt-task-head' },
+          bot ? h(BotMark, { bot, size: 22 }) : null,
+          h('span', { className: 'bt-task-name' }, t('{caller} assigned {assignee}', { caller: work.callerName, assignee: work.calleeName }))),
+        h('div', { className: 'bt-task-progress' }, t('Work ID: {id}', { id: work.workId })),
+        h('div', { className: 'bt-task-goal' }, t('Goal: {goal}', { goal: work.goal })),
+        h('div', { className: 'bt-task-goal' }, t('Acceptance criteria: {criteria}', { criteria: work.acceptanceCriteria })))
+    })))
+}
+
 export function TaskBoard({ room, roster, actions }) {
   const [historyOpen, setHistoryOpen] = useState(false)
   const all = Object.values(room.tasks ?? {}).sort((a, b) => a.startedAt - b.startedAt)
@@ -88,7 +114,8 @@ export function TaskBoard({ room, roster, actions }) {
       open.length === 0 ? h('div', { className: 'bt-muted bt-tasks-empty' }, t('No task is running in this group.')) : open.map(row)),
     past.length > 0 ? h('button', { type: 'button', className: 'bt-more', 'aria-expanded': historyOpen, onClick: () => setHistoryOpen(value => !value) },
       historyOpen ? t('Hide history') : t('History ({count})', { count: past.length })) : null,
-    historyOpen ? h('div', { className: 'bt-task-list bt-task-history' }, past.map(row)) : null)
+    historyOpen ? h('div', { className: 'bt-task-list bt-task-history' }, past.map(row)) : null,
+    room.taskGroup === true ? h(Delegations, { key: room.id, roomId: room.id, roomSeq: room.seq, roster, actions }) : null)
 }
 
 export const TASK_CSS = `
@@ -110,6 +137,9 @@ export const TASK_CSS = `
 .bt-task[data-status=blocked] .bt-task-status{color:var(--bt-danger)}
 .bt-task-time{flex:none;margin-left:auto;font-size:12px;line-height:16px;color:var(--bt-ink-3);font-variant-numeric:tabular-nums}
 .bt-task-goal{margin-top:2px;font-size:13px;line-height:18px;color:var(--bt-ink)}
+.bt-delegation{overflow-wrap:anywhere}
+.bt-delegation .bt-task-name{white-space:normal}
+.bt-delegation .bt-task-goal{white-space:pre-wrap}
 .bt-task-progress{margin-top:2px;font-size:12px;line-height:17px;color:var(--bt-ink-2)}
 .bt-task-result{margin-top:2px;font-size:12px;line-height:17px;color:var(--bt-ink-2);white-space:pre-wrap}
 .bt-task-reason{margin-top:2px;font-size:12px;line-height:17px;color:var(--bt-ink-3)}

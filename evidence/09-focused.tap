@@ -1,0 +1,60 @@
+TAP version 13
+# [ds-bot] ds-bot: ga needs the team tools but its Agent cannot register them yet
+# [ds-bot] ds-bot: gb needs the team tools but its Agent cannot register them yet
+# Subtest: delegate_work from a group to one of its members calls it there, as "@Name" would
+ok 1 - delegate_work from a group to one of its members calls it there, as "@Name" would
+  ---
+  duration_ms: 294.102916
+  type: 'test'
+  ...
+# [ds-bot] ds-bot: ga needs the team tools but its Agent cannot register them yet
+# [ds-bot] ds-bot: gb needs the team tools but its Agent cannot register them yet
+# Subtest: a task-group manager delegates a goal and acceptance criteria, and the panel reads the actual work
+ok 2 - a task-group manager delegates a goal and acceptance criteria, and the panel reads the actual work
+  ---
+  duration_ms: 178.355
+  type: 'test'
+  ...
+# [ds-bot] ds-bot: gb needs the team tools but its Agent cannot register them yet
+# [ds-bot] ds-bot: a needs the team tools but its Agent cannot register them yet
+# [ds-bot] ds-bot: b needs the team tools but its Agent cannot register them yet
+# [ds-bot] ds-bot: c needs the team tools but its Agent cannot register them yet
+# [ds-bot] ds-bot: r1 needs the team tools but its Agent cannot register them yet
+# [ds-bot] ds-bot: gc needs the team tools but its Agent cannot register them yet
+# Subtest: delegate_work from a member the round moved on from calls the other member in a round of its own
+ok 3 - delegate_work from a member the round moved on from calls the other member in a round of its own
+  ---
+  duration_ms: 115.22875
+  type: 'test'
+  ...
+# Subtest: delegate_work from a group does not reach a Bot outside it
+ok 4 - delegate_work from a group does not reach a Bot outside it
+  ---
+  duration_ms: 30.751583
+  type: 'test'
+  ...
+# [ds-bot] ds-bot: gb needs the team tools but its Agent cannot register them yet
+# Subtest: ordinary group admins keep the guidance to edit their own group
+ok 5 - ordinary group admins keep the guidance to edit their own group
+  ---
+  duration_ms: 61.878417
+  type: 'test'
+  ...
+# [ds-bot] ds-bot: gb needs the team tools but its Agent cannot register them yet
+# [ds-bot] ds-bot: r1 needs the team tools but its Agent cannot register them yet
+# [ds-bot] ds-bot: gc needs the team tools but its Agent cannot register them yet
+# Subtest: a late post body @Name wakes nobody (zero-echo), while explicit delegate_work reaches the member every time
+ok 6 - a late post body @Name wakes nobody (zero-echo), while explicit delegate_work reaches the member every time
+  ---
+  duration_ms: 147.340291
+  type: 'test'
+  ...
+1..6
+# tests 6
+# suites 0
+# pass 6
+# fail 0
+# cancelled 0
+# skipped 0
+# todo 0
+# duration_ms 1431.335208

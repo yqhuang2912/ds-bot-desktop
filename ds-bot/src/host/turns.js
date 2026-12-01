@@ -1380,6 +1380,7 @@ export function install(rt) {
             ...(source.resumeBy ? { resumeBy: source.resumeBy } : {}),
             ...(source.parentWorkId ? { parentWorkId: source.parentWorkId } : {}),
             ...(source.returnAddress ? { returnAddress: source.returnAddress } : {}),
+            ...(source.delegation ? { delegation: source.delegation } : {}),
             ...(source.wakeSnapshot !== undefined ? { wakeSnapshot: source.wakeSnapshot } : {}),
             ...(Number.isInteger(source.throughSeq) ? { throughSeq: source.throughSeq } : {}),
             ...(source.via !== undefined ? { via: source.via } : {}),

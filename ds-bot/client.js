@@ -1707,6 +1707,11 @@ var init_zh = __esm({
       "History ({count})": "历史（{count}）",
       "Hide history": "收起历史",
       "No task is running in this group.": "这个群还没有进行中的任务。",
+      "Delegations": "委派记录",
+      "{caller} assigned {assignee}": "{caller} 派给 {assignee}",
+      "Work ID: {id}": "工作 ID：{id}",
+      "Goal: {goal}": "目标：{goal}",
+      "Acceptance criteria: {criteria}": "验收条件：{criteria}",
       "What should change?": "要补什么？",
       "Note: {text}": "备注：{text}",
       "Answered from progress so far; nothing was run": "基于目前已有进展的回答，没有执行任何操作",
@@ -31958,6 +31963,7 @@ function teamActions({ call: call2, after, partFor, roster, ui, live, cards, hel
     // group as a user message that calls its owner; cancelling is the panel's own.
     taskNote: (roomId, id, text) => after(call2("task-note", { roomId, id, text })),
     taskCancel: (roomId, id) => after(call2("task-cancel", { roomId, id })),
+    roomDelegations: (roomId, signal) => call2("room-delegations", { roomId }, signal),
     // The goal / approval island: `goalCompose` holds the room whose draft form is
     // open, `goalOpen` the room whose goal panel is open, `approvalOpen` the room
     // whose approval panel is open. Goal and approval panels stay mutually exclusive.
@@ -79528,6 +79534,40 @@ function TaskRow3({ task, bot, room: room2, actions }) {
     ) : null
   );
 }
+function Delegations({ roomId, roomSeq, roster, actions }) {
+  const [works, setWorks] = (0, import_react95.useState)([]);
+  (0, import_react95.useEffect)(() => {
+    const controller = new AbortController();
+    actions.roomDelegations(roomId, controller.signal).then((records) => {
+      if (!controller.signal.aborted) setWorks(records);
+    }).catch((error) => {
+      if (!controller.signal.aborted) actions.reportError?.(error, "task");
+    });
+    return () => controller.abort();
+  }, [roomId, roomSeq, actions]);
+  if (works.length === 0) return null;
+  return (0, import_react95.createElement)(
+    "div",
+    { className: "bt-tasks" },
+    (0, import_react95.createElement)("div", { className: "bt-tasks-head" }, (0, import_react95.createElement)("div", { className: "bt-section-title" }, t("Delegations"))),
+    (0, import_react95.createElement)("div", { className: "bt-task-list" }, works.map((work) => {
+      const bot = roster.byId?.[work.botId];
+      return (0, import_react95.createElement)(
+        "div",
+        { key: work.workId, className: "bt-task bt-delegation" },
+        (0, import_react95.createElement)(
+          "div",
+          { className: "bt-task-head" },
+          bot ? (0, import_react95.createElement)(BotMark, { bot, size: 22 }) : null,
+          (0, import_react95.createElement)("span", { className: "bt-task-name" }, t("{caller} assigned {assignee}", { caller: work.callerName, assignee: work.calleeName }))
+        ),
+        (0, import_react95.createElement)("div", { className: "bt-task-progress" }, t("Work ID: {id}", { id: work.workId })),
+        (0, import_react95.createElement)("div", { className: "bt-task-goal" }, t("Goal: {goal}", { goal: work.goal })),
+        (0, import_react95.createElement)("div", { className: "bt-task-goal" }, t("Acceptance criteria: {criteria}", { criteria: work.acceptanceCriteria }))
+      );
+    }))
+  );
+}
 function TaskBoard({ room: room2, roster, actions }) {
   const [historyOpen, setHistoryOpen] = (0, import_react95.useState)(false);
   const all = Object.values(room2.tasks ?? {}).sort((a, b2) => a.startedAt - b2.startedAt);
@@ -79553,7 +79593,8 @@ function TaskBoard({ room: room2, roster, actions }) {
       { type: "button", className: "bt-more", "aria-expanded": historyOpen, onClick: () => setHistoryOpen((value) => !value) },
       historyOpen ? t("Hide history") : t("History ({count})", { count: past.length })
     ) : null,
-    historyOpen ? (0, import_react95.createElement)("div", { className: "bt-task-list bt-task-history" }, past.map(row)) : null
+    historyOpen ? (0, import_react95.createElement)("div", { className: "bt-task-list bt-task-history" }, past.map(row)) : null,
+    room2.taskGroup === true ? (0, import_react95.createElement)(Delegations, { key: room2.id, roomId: room2.id, roomSeq: room2.seq, roster, actions }) : null
   );
 }
 var TASK_CSS = `
@@ -79575,6 +79616,9 @@ var TASK_CSS = `
 .bt-task[data-status=blocked] .bt-task-status{color:var(--bt-danger)}
 .bt-task-time{flex:none;margin-left:auto;font-size:12px;line-height:16px;color:var(--bt-ink-3);font-variant-numeric:tabular-nums}
 .bt-task-goal{margin-top:2px;font-size:13px;line-height:18px;color:var(--bt-ink)}
+.bt-delegation{overflow-wrap:anywhere}
+.bt-delegation .bt-task-name{white-space:normal}
+.bt-delegation .bt-task-goal{white-space:pre-wrap}
 .bt-task-progress{margin-top:2px;font-size:12px;line-height:17px;color:var(--bt-ink-2)}
 .bt-task-result{margin-top:2px;font-size:12px;line-height:17px;color:var(--bt-ink-2);white-space:pre-wrap}
 .bt-task-reason{margin-top:2px;font-size:12px;line-height:17px;color:var(--bt-ink-3)}

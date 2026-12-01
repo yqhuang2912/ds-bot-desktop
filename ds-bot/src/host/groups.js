@@ -188,6 +188,7 @@ const slotLabel = (slot, self) => {
 const adminNote = room => [
   'You are this group\'s admin.',
   room.mode === 'admin' ? 'Plain messages come to you first: answer them, or assign tasks to members with delegate_work.' : '',
+  room.taskGroup === true ? 'When the user asks you to assign a member work, call delegate_work with the goal and acceptance_criteria. Include the user’s exact requirements.' : '',
   'When the user asks, change the group with update_group.',
   'When the user wants this group to reach a goal, set it with group_goal: align with the user first (goal-grill skill), then start it.',
 ].filter(Boolean).join(' ')
@@ -933,7 +934,7 @@ export function install(rt) {
     return false
   }
 
-  const openRoomCall = (room, callerBotId, callees, { parentWorkId, callerExchangeId, follows, returnAddress } = {}) => {
+  const openRoomCall = (room, callerBotId, callees, { parentWorkId, callerExchangeId, follows, returnAddress, delegation } = {}) => {
     const handle = writableDb()
     if (handle === null || !callerBotId || callees.length === 0) return undefined
     const callerBot = rt.botOf(callerBotId)
@@ -1004,6 +1005,7 @@ export function install(rt) {
             callerBotId,
             calleeBotId: peer.id,
             parentWorkId: parentWork.workId,
+            ...(delegation ? { delegation: { ...delegation, callerName: callerBot?.name, calleeName: peer.name } } : {}),
             ...(follows ? { follows } : {}),
           },
         }).work
@@ -2358,12 +2360,13 @@ export function install(rt) {
     resumeWorkId,
     resumeBy,
     existingChildren,
+    delegation,
   } = {}) {
     if (callees.length === 0) return { ok: true }
     const room = rt.roomOf(round.roomId)
     let childWorkByBot = existingChildren
     if (by !== undefined && !resultOnly && resumeWorkId === undefined && childWorkByBot === undefined && room !== undefined) {
-      const opened = openRoomCall(room, by, callees, { parentWorkId, callerExchangeId, follows, returnAddress })
+      const opened = openRoomCall(room, by, callees, { parentWorkId, callerExchangeId, follows, returnAddress, delegation })
       if (opened?.cycle === true) {
         return { cycle: true, target: opened.target }
       }
@@ -2894,6 +2897,7 @@ export function install(rt) {
         callerExchangeId: extra.callerExchangeId,
         follows: extra.route?.follows,
         returnAddress: extra.returnAddress,
+        delegation: extra.delegation,
       })
       if (result.cycle) return 'cycle'
       expandScopedReports(room.id, sender.id, speakers)
@@ -3224,6 +3228,7 @@ export function install(rt) {
             callerExchangeId: post.callerExchangeId,
             follows: post.route?.follows,
             returnAddress: post.returnAddress,
+            delegation: post.delegation,
           })
           clearPendingChildRelay(callParentId, post.exchangeId)
           if (rt.isAdminOf(room, poster.id)) for (const member of speakers) rt.goalTaskWorking?.(room.id, member.id)

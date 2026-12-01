@@ -225,6 +225,47 @@ test('delegate_work from a group to one of its members calls it there, as "@Name
   assert.deepEqual([host.agentOf('b').calls, host.agentOf('gc').calls], [[], []])
 })
 
+test('a task-group manager delegates a goal and acceptance criteria, and the panel reads the actual work', async (t) => {
+  const host = await start(t, { taskGroup: true, members: ['a', 'b'], sessions: { a: 'ga', b: 'gb' } })
+  const round = host.round('c1', host.say('请安排 Writer 把「木棉-17」原样交回。'))
+  await settle(() => host.agentOf('ga').calls.length === 1)
+  assert.match(text(host.begin('ga')), /call delegate_work with the goal and acceptance_criteria/)
+  assert.deepEqual(host.agentOf('gb').calls, [])
+  const goal = '原样交回木棉-17'
+  const criteria = '结果逐字等于「木棉-17」'
+  await assert.rejects(host.tool('delegate_work', { to: 'Writer', goal }, 'ga'), /Specify acceptance_criteria/)
+  assert.deepEqual(host.agentOf('gb').calls, [])
+  await host.tool('delegate_work', { to: 'Writer', goal, acceptance_criteria: criteria }, 'ga')
+  host.finish('ga', '[PASS]')
+  await settle(() => host.agentOf('gb').calls.length === 1)
+  const assigned = host.begin('gb')
+  assert.equal(assigned.source.askedBy, 'a')
+  assert.match(text(assigned), /@Writer 原样交回木棉-17\n\nAcceptance criteria: 结果逐字等于「木棉-17」/)
+  const [work] = activeCallWorks('r1')
+  const records = await host.call('room-delegations', { roomId: 'r1' })
+  assert.deepEqual(records.value, [{
+    workId: work.workId, roomId: 'r1', botId: 'b', callerBotId: 'a', callerName: 'Chief', calleeName: 'Writer',
+    goal, acceptanceCriteria: criteria,
+  }])
+  assert.deepEqual((await host.call('room-delegations', { roomId: 'elsewhere' })).value, [])
+  host.finish('gb', '木棉-17')
+  await settle(() => host.agentOf('ga').calls.length === 2)
+  host.begin('ga')
+  host.finish('ga', '[PASS]')
+  await settle(() => round() !== undefined)
+  assert.equal(rt.coordDb.getWork(work.workId).resultSummary, '木棉-17')
+  const [originalCall] = rt.coordDb.listCalls({ childWorkId: work.workId })
+  assert.equal(originalCall.deliveryStatus, 'delivered')
+
+  const mention = host.round('c2', host.say('@Writer 请签到'))
+  await settle(() => host.agentOf('gb').calls.length === 2)
+  assert.equal(host.begin('gb').source.askedBy, undefined)
+  host.finish('gb', '已签到')
+  await settle(() => mention() !== undefined)
+  assert.deepEqual((await host.call('room-delegations', { roomId: 'r1' })).value, records.value)
+  assert.equal(rt.coordDb.listCalls().length, 1)
+})
+
 test('replaying a queued group result after the batch closed cannot wake its caller again', async (t) => {
   t.mock.timers.enable({ apis: ['setTimeout'] })
   const host = await start(t)

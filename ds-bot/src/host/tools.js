@@ -209,7 +209,7 @@ export function install(rt) {
     return `Not sent: ${target.name} is not in "${room.name}", and work for this group stays in it. Ask the user to add ${target.name} to the group${add}.`
   }
 
-  const callInGroup = async (room, sender, target, message, follows, { worked = false, callerExchangeId, callerId, parentBatchKey, parentWorkId, returnAddress } = {}) => {
+  const callInGroup = async (room, sender, target, message, follows, { worked = false, callerExchangeId, callerId, parentBatchKey, parentWorkId, returnAddress, delegation } = {}) => {
     if (waitsOnMember(rt.coordDb ?? state.roomBatches, room.id, sender.id, target.id, { callerWorkId: parentWorkId })) {
       refuse(`Not sent: ${target.name} is already waiting for your result. Write the result or blocking question in your reply, or use ask_back.`)
     }
@@ -225,6 +225,7 @@ export function install(rt) {
       ...(parentBatchKey ? { parentBatchKey } : {}),
       ...(parentWorkId ? { parentWorkId } : {}),
       ...(returnAddress ? { returnAddress } : {}),
+      ...(delegation ? { delegation } : {}),
       route: { ...roomRequest([target.id]), expectsResult: true, ...(follows ? { follows } : {}) },
     })
     if (posted?.paused === true) {
@@ -624,6 +625,7 @@ export function install(rt) {
     parameters: {
       to: { type: 'string', required: true, description: 'Exact Bot name from list_bots' },
       goal: { type: 'string', required: true, description: 'Self-contained task to execute or specific question to answer; the other Bot cannot see this conversation' },
+      acceptance_criteria: { type: 'string', description: 'For a task-group assignment, the conditions the result must meet. Preserve any exact text or constraints given by the user.' },
       follow_up_to: { type: 'string', description: 'For a distinct task prompted by a completed result, cite the reference in this turn (e.g. W7 in chat, G12 in a group). Acknowledgements are not follow-ups.' },
       deliver_to: {
         type: 'string',
@@ -658,6 +660,9 @@ export function install(rt) {
         refuse('Background tasks in a group chat cannot call delegate_work directly. Finish your work and mention @Name in your final reply so it goes to the group.')
       }
       const room = rt.roomOf(rt.groupOwners.get(exec.agent?.id)?.roomId)
+      const formalAssignment = room?.taskGroup === true && room.admin === sender.id
+      const criteria = formalAssignment && typeof args.acceptance_criteria === 'string' ? args.acceptance_criteria.trim() : ''
+      if (formalAssignment && criteria === '') refuse('Specify acceptance_criteria for this task-group assignment: what must the result meet?')
       const deliverTo = args.deliver_to === 'user' || args.reply_to === 'user' ? 'user' : 'me'
       const when = args.when === 'queue' ? 'queue' : 'now'
       const trigger = rt.live.get(exec.agent?.id)?.info
@@ -670,6 +675,7 @@ export function install(rt) {
         payload: {
           to: target.id,
           goal: rawGoal.replace(/\r\n?/g, '\n').trim(),
+          ...(criteria ? { acceptance_criteria: criteria.replace(/\r\n?/g, '\n') } : {}),
           deliver_to: deliverTo,
           when,
           ...(followUp ? { followUp } : {}),
@@ -708,14 +714,17 @@ export function install(rt) {
         const parentBatchKey = rt.activeRoomBatchKey?.(exec.agent?.id, trigger)
         const parentWorkId = activeWorks[0]
         const retAddr = rt.returnAddress?.({ sessionId: exec.agent?.id, botId: sender.id, roomId: room.id, workId: parentWorkId })
+        const goal = text.trim()
+        const delegation = formalAssignment ? { goal, acceptanceCriteria: criteria } : undefined
         const send = async () => {
-          const receipt = await callInGroup(room, sender, target, text.trim(), followUp, {
+          const receipt = await callInGroup(room, sender, target, criteria ? `${goal}\n\nAcceptance criteria: ${criteria}` : goal, followUp, {
             worked: callerWorked,
             callerExchangeId: trigger?.exchangeId,
             callerId: trigger?.askedBy,
             ...(parentBatchKey ? { parentBatchKey } : {}),
             ...(parentWorkId ? { parentWorkId } : {}),
             ...(retAddr ? { returnAddress: retAddr } : {}),
+            delegation,
           })
           rt.markExplicitRoomCall?.(trigger?.exchangeId, target.id)
           return receipt
