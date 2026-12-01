@@ -3335,10 +3335,10 @@ test('after a restart a member whose pick-up is still queued keeps its batch wai
   assert.equal(host.agentOf('r1').calls.length, 0, 'the caller is not woken before the member answers')
 })
 
-test('startup respects a member stop committed during queued assignment adoption', async (t) => {
+test('startup respects a member stop committed during queued assignment recovery', async (t) => {
   for (const nativeSend of [true, false]) {
-    for (const stop of [true, false]) {
-      await t.test(`${nativeSend ? 'idempotent send' : 'followup'} ${stop ? 'after stop' : 'without stop'}`, async (caseTest) => {
+    for (const stopAt of ['query', 'adoption', undefined]) {
+      await t.test(`${nativeSend ? 'idempotent send' : 'followup'} ${stopAt ? `with stop during ${stopAt}` : 'without stop'}`, async (caseTest) => {
         const host = await start(caseTest, { taskGroup: true })
         const round = host.round('manager', host.say('Assign Writer the release check.'))
         await settle(() => host.agentOf('ga').calls.length === 1)
@@ -3362,12 +3362,14 @@ test('startup respects a member stop committed during queued assignment adoption
         await rt.save()
         await host.ctx.dispose()
 
+        const { promise: querying, resolve: startQuery } = Promise.withResolvers()
         const { promise: queryReady, resolve: allowQuery } = Promise.withResolvers()
         let reopened
         reopened = await start(caseTest, undefined, {
           agents: {
             get: id => id === 'gb' ? {
               getDeliveryStatus: async () => {
+                startQuery()
                 await queryReady
                 return { status: 'queued', consumed: false }
               },
@@ -3403,13 +3405,17 @@ test('startup respects a member stop committed during queued assignment adoption
           return ensureCapabilities(sessionId)
         }
         const recovery = rt.adoptLiveWork()
-        allowQuery()
         try {
-          await adopting
+          if (stopAt === 'query') {
+            await querying
+          } else {
+            allowQuery()
+            await adopting
+          }
           assert.equal(rt.coordDb.getWork(workId).activeDeliveryKey, key)
           assert.equal(rt.coordDb.listWaits({ workId: call.parentWorkId, targetId: call.callId, status: 'open' }).length, 1)
           assert.equal(recipient.calls.length, 0)
-          if (stop) {
+          if (stopAt) {
             assert.equal((await reopened.call('stop-member-work', { roomId: 'r1', botId: 'b' })).value, true)
             assert.equal(rt.coordDb.getWork(workId).status, 'stopped')
             const [wait] = rt.coordDb.listWaits({ workId: call.parentWorkId, targetId: call.callId })
@@ -3417,13 +3423,14 @@ test('startup respects a member stop committed during queued assignment adoption
             assert.ok(Number.isFinite(wait.resolvedAt) && wait.resolvedAt >= wait.createdAt)
           }
         } finally {
+          allowQuery()
           finishPreparation()
           await recovery
         }
-        assert.equal(recipient.calls.length, stop ? 0 : 1)
-        assert.equal(turns, stop ? 0 : 1)
+        assert.equal(recipient.calls.length, stopAt ? 0 : 1)
+        assert.equal(turns, stopAt ? 0 : 1)
         assert.deepEqual(recipient.inbox.nextTurn, [])
-        if (!stop) {
+        if (!stopAt) {
           assert.equal(recipient.calls[0].source.work, workId)
           reopened.finish('gb', 'Version 1.2.3.')
           await settle(() => rt.coordDb.getWork(workId).status === 'done')

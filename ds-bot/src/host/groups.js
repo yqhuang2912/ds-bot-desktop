@@ -2098,7 +2098,9 @@ export function install(rt) {
             })
             continue
           }
-          if (await applyRoomDeliveryStatus(room, member, work, sessionId, deliveryStatus, wokenThisPass)) continue
+          const stoppedWithQueuedDelivery = deliveryStatus?.status === 'queued'
+            && handle.getWork(work.workId)?.status === 'stopped'
+          if (!stoppedWithQueuedDelivery && await applyRoomDeliveryStatus(room, member, work, sessionId, deliveryStatus, wokenThisPass)) continue
           if (deliveryStatus?.status === 'queued' || deliveryStatus?.status === 'running') {
             await adoptGroupRoomDelivery(room, member, work, sessionId, query, deliveryStatus)
             continue
