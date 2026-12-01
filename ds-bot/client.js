@@ -1387,6 +1387,8 @@ var init_zh = __esm({
       "{first}, {second} and {count} more are waiting for your approval": "{first}、{second} 等 {total} 个等你批准",
       "Waiting for your approval": "等你批准",
       "in its own chat": "在自己的对话里",
+      "Stop {name}'s work in this group": "停止{name}在本群的工作",
+      "Stop in this group": "在本群停止",
       "Stop all work in this group": "停止本群的所有工作",
       "Stop all": "全部停止",
       // Group goals
@@ -4728,6 +4730,8 @@ var init_ja = __esm({
       "{first}, {second} and {count} more are waiting for your approval": "{first}、{second}、他 {count} 件が承認を待っています",
       "Waiting for your approval": "承認待ち",
       "in its own chat": "個別チャット内",
+      "Stop {name}'s work in this group": "このグループでの{name}の作業を停止",
+      "Stop in this group": "このグループで停止",
       "Stop all work in this group": "このグループのすべての作業を停止",
       "Stop all": "すべて停止",
       "Goal": "目標",
@@ -8661,6 +8665,8 @@ var init_ko = __esm({
       "{first}, {second} and {count} more are waiting for your approval": "{first}, {second} 외 {count}개가 승인을 기다리는 중",
       "Waiting for your approval": "승인 대기 중",
       "in its own chat": "개인 대화에서",
+      "Stop {name}'s work in this group": "이 그룹에서 {name}의 작업 중지",
+      "Stop in this group": "이 그룹에서 중지",
       "Stop all work in this group": "이 그룹의 모든 작업 중지",
       "Stop all": "모두 중지",
       // Group goals
@@ -12610,6 +12616,8 @@ var init_es = __esm({
       "{first}, {second} and {count} more are waiting for your approval": "{first}, {second} y {count} más esperan tu aprobación",
       "Waiting for your approval": "Esperando tu aprobación",
       "in its own chat": "en su propio chat",
+      "Stop {name}'s work in this group": "Detener el trabajo de {name} en este grupo",
+      "Stop in this group": "Detener en este grupo",
       "Stop all work in this group": "Detener todo el trabajo en este grupo",
       "Stop all": "Detener todo",
       // Group goals
@@ -16530,6 +16538,8 @@ var init_fr = __esm({
       "{first}, {second} and {count} more are waiting for your approval": "{first}, {second} et {count} autres attendent votre approbation",
       "Waiting for your approval": "En attente de votre approbation",
       "in its own chat": "dans sa propre discussion",
+      "Stop {name}'s work in this group": "Arrêter le travail de {name} dans ce groupe",
+      "Stop in this group": "Arrêter dans ce groupe",
       "Stop all work in this group": "Arrêter tout le travail dans ce groupe",
       "Stop all": "Tout arrêter",
       "Goal": "Objectif",
@@ -20463,6 +20473,8 @@ var init_de = __esm({
       "{first}, {second} and {count} more are waiting for your approval": "{first}, {second} und {count} weitere warten auf deine Freigabe",
       "Waiting for your approval": "Wartet auf deine Freigabe",
       "in its own chat": "im eigenen Chat",
+      "Stop {name}'s work in this group": "Arbeit von {name} in dieser Gruppe stoppen",
+      "Stop in this group": "In dieser Gruppe stoppen",
       "Stop all work in this group": "Alle Arbeiten in dieser Gruppe stoppen",
       "Stop all": "Alles stoppen",
       // Group goals
@@ -54774,14 +54786,17 @@ function MemberState({ entry, bot }) {
   if (entry?.state !== "work") return bot.role ? stateLine("bt-member-state", void 0, bot.role) : null;
   return stateLine("bt-member-state", entry.doing.since, (0, import_react42.createElement)(Shimmer, null, `${workPhrase(entry.doing)}…`));
 }
-function StopMemberWork({ entry, bot, room: room2, actions }) {
+function StopMemberWork({ entry, bot, room: room2, actions, delegations = [], readOnly = false }) {
   const [stopping, setStopping] = (0, import_react42.useState)(false);
-  if (!entry?.here || entry.state !== "work" && entry.state !== "ask") return null;
+  const activeHere = entry?.here && (entry.state === "work" || entry.state === "ask");
+  const awaitingResult = delegations.some((work) => work.roomId === room2.id && work.botId === bot.id && work.waitingForResult && (work.status === "queued" || work.status === "running"));
+  if (!activeHere && !awaitingResult) return null;
   const stop = () => {
     setStopping(true);
     void Promise.resolve(actions.stopMemberWork(room2.id, bot.id)).catch((error) => actions.reportError(error, "stop")).finally(() => setStopping(false));
   };
-  return (0, import_react42.createElement)("button", { type: "button", className: "bt-member-stop", disabled: stopping, "aria-label": `${t("Stop")} · ${bot.name}`, onClick: stop }, t("Stop"));
+  const label = t("Stop {name}'s work in this group", { name: bot.name });
+  return (0, import_react42.createElement)("button", { type: "button", className: "bt-member-stop", disabled: stopping || readOnly, "aria-label": label, title: label, onClick: stop }, t("Stop in this group"));
 }
 function StopRoomWork({ room: room2, entries: entries2, actions }) {
   const [stopping, setStopping] = (0, import_react42.useState)(false);
@@ -79495,6 +79510,7 @@ function createFlight(env) {
 var import_react95 = require("react");
 var OPEN = ["active", "review", "blocked"];
 var STATUS_KEY = { active: "In progress", review: "Awaiting review", blocked: "Blocked", done: "Done", cancelled: "Cancelled" };
+var NO_DELEGATIONS = [];
 var DELEGATION_STATUS_KEY = {
   running: "In progress",
   queued: "Waiting to deliver",
@@ -79600,17 +79616,21 @@ function TaskRow3({ task, bot, room: room2, actions }) {
     ) : null
   );
 }
-function Delegations({ roomId, roomSeq, roster, actions }) {
-  const [works, setWorks] = (0, import_react95.useState)([]);
+function useRoomDelegations({ id: roomId, seq: roomSeq, taskGroup }, actions) {
+  const [snapshot, setSnapshot] = (0, import_react95.useState)(null);
   (0, import_react95.useEffect)(() => {
+    if (taskGroup !== true) return void 0;
     const controller = new AbortController();
     actions.roomDelegations(roomId, controller.signal).then((records) => {
-      if (!controller.signal.aborted) setWorks(records);
+      if (!controller.signal.aborted) setSnapshot({ roomId, records });
     }).catch((error) => {
       if (!controller.signal.aborted) actions.reportError?.(error, "task");
     });
     return () => controller.abort();
-  }, [roomId, roomSeq, actions]);
+  }, [roomId, roomSeq, taskGroup, actions]);
+  return taskGroup === true && snapshot?.roomId === roomId ? snapshot.records : NO_DELEGATIONS;
+}
+function Delegations({ works, roster }) {
   if (works.length === 0) return null;
   return (0, import_react95.createElement)(
     "div",
@@ -79637,7 +79657,7 @@ function Delegations({ roomId, roomSeq, roster, actions }) {
     }))
   );
 }
-function TaskBoard({ room: room2, roster, actions }) {
+function TaskBoard({ room: room2, roster, actions, delegations }) {
   const [historyOpen, setHistoryOpen] = (0, import_react95.useState)(false);
   const all = Object.values(room2.tasks ?? {}).sort((a, b2) => a.startedAt - b2.startedAt);
   const open = all.filter((task) => OPEN.includes(task.status));
@@ -79663,7 +79683,7 @@ function TaskBoard({ room: room2, roster, actions }) {
       historyOpen ? t("Hide history") : t("History ({count})", { count: past.length })
     ) : null,
     historyOpen ? (0, import_react95.createElement)("div", { className: "bt-task-list bt-task-history" }, past.map(row)) : null,
-    room2.taskGroup === true ? (0, import_react95.createElement)(Delegations, { key: room2.id, roomId: room2.id, roomSeq: room2.seq, roster, actions }) : null
+    (0, import_react95.createElement)(Delegations, { works: delegations, roster })
   );
 }
 var TASK_CSS = `
@@ -79878,7 +79898,7 @@ function MemberPile({ room: room2, roster }) {
   );
 }
 var markOf = (entry) => entry?.state === "ask" ? "alert" : entry?.state === "work" ? workState(entry.doing) : "idle";
-function MemberRow({ member, entry, room: room2, roster, actions }) {
+function MemberRow({ member, entry, room: room2, roster, actions, delegations }) {
   const managerLabel = memberManagerLabel(room2, roster, member.id);
   return (0, import_react96.createElement)(
     "div",
@@ -79903,7 +79923,7 @@ function MemberRow({ member, entry, room: room2, roster, actions }) {
           (0, import_react96.createElement)(MemberState, { entry, bot: member, room: room2, roster })
         )
       ),
-      (0, import_react96.createElement)(StopMemberWork, { entry, bot: member, room: room2, actions })
+      (0, import_react96.createElement)(StopMemberWork, { entry, bot: member, room: room2, actions, delegations, readOnly: Boolean(roster.readOnly) })
     ),
     (0, import_react96.createElement)(MemberApprovals, { entry, bot: member, actions, readOnly: Boolean(roster?.readOnly) })
   );
@@ -79911,6 +79931,7 @@ function MemberRow({ member, entry, room: room2, roster, actions }) {
 function GroupOverview({ room: room2, roster, actions, usage, useWork, useComputer, openSettings }) {
   const members = room2.members.map((id) => roster.byId[id]).filter(Boolean);
   const { entries: entries2 } = useMemberWork(room2, useWork, useComputer);
+  const delegations = useRoomDelegations(room2, actions);
   return [
     room2.notice ? (0, import_react96.createElement)(About, { key: "notice", title: "Notice", text: room2.notice }) : (0, import_react96.createElement)("button", { key: "notice", type: "button", className: "bt-more", onClick: openSettings }, t("Add a notice in group settings")),
     (0, import_react96.createElement)(GroupTodos, { key: "todos", room: room2, actions }),
@@ -79929,10 +79950,11 @@ function GroupOverview({ room: room2, roster, actions, usage, useWork, useComput
         entry: entries2.find((item) => item.id === member.id),
         room: room2,
         roster,
-        actions
+        actions,
+        delegations
       })))
     ),
-    (0, import_react96.createElement)("div", { key: "tasks" }, (0, import_react96.createElement)(TaskBoard, { room: room2, roster, actions })),
+    (0, import_react96.createElement)("div", { key: "tasks" }, (0, import_react96.createElement)(TaskBoard, { room: room2, roster, actions, delegations })),
     (0, import_react96.createElement)(
       "div",
       { key: "goal" },

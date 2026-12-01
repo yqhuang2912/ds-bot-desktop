@@ -1249,6 +1249,8 @@ export const FR = {
   "{first}, {second} and {count} more are waiting for your approval": "{first}, {second} et {count} autres attendent votre approbation",
   "Waiting for your approval": "En attente de votre approbation",
   "in its own chat": "dans sa propre discussion",
+  "Stop {name}'s work in this group": "Arrêter le travail de {name} dans ce groupe",
+  "Stop in this group": "Arrêter dans ce groupe",
   "Stop all work in this group": "Arrêter tout le travail dans ce groupe",
   "Stop all": "Tout arrêter",
   "Goal": "Objectif",

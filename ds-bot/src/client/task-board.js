@@ -10,6 +10,7 @@ import { t } from './i18n.js'
 
 const OPEN = ['active', 'review', 'blocked']
 const STATUS_KEY = { active: 'In progress', review: 'Awaiting review', blocked: 'Blocked', done: 'Done', cancelled: 'Cancelled' }
+const NO_DELEGATIONS = []
 const DELEGATION_STATUS_KEY = {
   running: 'In progress', queued: 'Waiting to deliver', waiting: 'Waiting', done: 'Done', failed: 'Failed',
   stopped: 'Stopped', stopping: 'Stopping', paused: 'Paused', needs_verification: 'Needs verification',
@@ -78,17 +79,22 @@ function TaskRow({ task, bot, room, actions }) {
       h('button', { type: 'button', className: 'bt-send bt-soft-sm', disabled: text.trim() === '' || busy, onClick: send }, t('Send'))) : null)
 }
 
-function Delegations({ roomId, roomSeq, roster, actions }) {
-  const [works, setWorks] = useState([])
+export function useRoomDelegations({ id: roomId, seq: roomSeq, taskGroup }, actions) {
+  const [snapshot, setSnapshot] = useState(null)
   useEffect(() => {
+    if (taskGroup !== true) return undefined
     const controller = new AbortController()
     actions.roomDelegations(roomId, controller.signal).then(records => {
-      if (!controller.signal.aborted) setWorks(records)
+      if (!controller.signal.aborted) setSnapshot({ roomId, records })
     }).catch(error => {
       if (!controller.signal.aborted) actions.reportError?.(error, 'task')
     })
     return () => controller.abort()
-  }, [roomId, roomSeq, actions])
+  }, [roomId, roomSeq, taskGroup, actions])
+  return taskGroup === true && snapshot?.roomId === roomId ? snapshot.records : NO_DELEGATIONS
+}
+
+function Delegations({ works, roster }) {
   if (works.length === 0) return null
   return h('div', { className: 'bt-tasks' },
     h('div', { className: 'bt-tasks-head' }, h('div', { className: 'bt-section-title' }, t('Delegations'))),
@@ -107,7 +113,7 @@ function Delegations({ roomId, roomSeq, roster, actions }) {
     })))
 }
 
-export function TaskBoard({ room, roster, actions }) {
+export function TaskBoard({ room, roster, actions, delegations }) {
   const [historyOpen, setHistoryOpen] = useState(false)
   const all = Object.values(room.tasks ?? {}).sort((a, b) => a.startedAt - b.startedAt)
   const open = all.filter(task => OPEN.includes(task.status))
@@ -122,7 +128,7 @@ export function TaskBoard({ room, roster, actions }) {
     past.length > 0 ? h('button', { type: 'button', className: 'bt-more', 'aria-expanded': historyOpen, onClick: () => setHistoryOpen(value => !value) },
       historyOpen ? t('Hide history') : t('History ({count})', { count: past.length })) : null,
     historyOpen ? h('div', { className: 'bt-task-list bt-task-history' }, past.map(row)) : null,
-    room.taskGroup === true ? h(Delegations, { key: room.id, roomId: room.id, roomSeq: room.seq, roster, actions }) : null)
+    h(Delegations, { works: delegations, roster }))
 }
 
 export const TASK_CSS = `

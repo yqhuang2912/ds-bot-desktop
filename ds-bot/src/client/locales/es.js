@@ -1260,6 +1260,8 @@ export const ES = {
   '{first}, {second} and {count} more are waiting for your approval': '{first}, {second} y {count} más esperan tu aprobación',
   'Waiting for your approval': 'Esperando tu aprobación',
   'in its own chat': 'en su propio chat',
+  "Stop {name}'s work in this group": 'Detener el trabajo de {name} en este grupo',
+  'Stop in this group': 'Detener en este grupo',
   'Stop all work in this group': 'Detener todo el trabajo en este grupo',
   'Stop all': 'Detener todo',
   // Group goals

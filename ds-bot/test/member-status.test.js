@@ -81,6 +81,26 @@ test('an approval for work elsewhere never offers to stop work in this group', (
   assert.ok(StopMemberWork({ entry: working, bot: team.byId.a, room, actions: {} }))
 })
 
+test('group details can stop a member with an unreceived delegation in this group', () => {
+  const stopped = []
+  const room = team.roomsById.r1
+  const bot = team.byId.a
+  const entry = memberWork(room)[0]
+  const pending = { roomId: room.id, botId: bot.id, status: 'running', waitingForResult: true }
+  const actions = { stopMemberWork: (...args) => stopped.push(args) }
+  const buttonFor = (work, readOnly = false) => StopMemberWork({ entry, bot, room, actions, delegations: [work], readOnly })
+  assert.equal(entry.state, 'idle')
+  assert.equal(buttonFor(pending).props['aria-label'], "Stop Anvil's work in this group")
+  buttonFor(pending).props.onClick()
+  assert.deepEqual(stopped, [['r1', 'a']])
+  assert.ok(buttonFor({ ...pending, status: 'queued' }))
+  assert.equal(buttonFor(pending, true).props.disabled, true)
+  assert.equal(buttonFor({ ...pending, roomId: 'r2' }), null)
+  assert.equal(buttonFor({ ...pending, botId: 'b' }), null)
+  assert.equal(buttonFor({ ...pending, status: 'stopped' }), null)
+  assert.equal(buttonFor({ ...pending, waitingForResult: false }), null)
+})
+
 test('a failed stop is reported and never answers the approval', async () => {
   const reported = []
   const room = team.roomsById.r1

@@ -229,16 +229,20 @@ export function MemberState({ entry, bot }) {
 
 // Work in this group can be stopped from its details, since the user cannot reach the
 // member's group Session otherwise; a turn waiting for an approval still holds its work.
-export function StopMemberWork({ entry, bot, room, actions }) {
+export function StopMemberWork({ entry, bot, room, actions, delegations = [], readOnly = false }) {
   const [stopping, setStopping] = useState(false)
-  if (!entry?.here || (entry.state !== 'work' && entry.state !== 'ask')) return null
+  const activeHere = entry?.here && (entry.state === 'work' || entry.state === 'ask')
+  const awaitingResult = delegations.some(work => work.roomId === room.id && work.botId === bot.id
+    && work.waitingForResult && (work.status === 'queued' || work.status === 'running'))
+  if (!activeHere && !awaitingResult) return null
   const stop = () => {
     setStopping(true)
     void Promise.resolve(actions.stopMemberWork(room.id, bot.id))
       .catch(error => actions.reportError(error, 'stop'))
       .finally(() => setStopping(false))
   }
-  return h('button', { type: 'button', className: 'bt-member-stop', disabled: stopping, 'aria-label': `${t('Stop')} · ${bot.name}`, onClick: stop }, t('Stop'))
+  const label = t("Stop {name}'s work in this group", { name: bot.name })
+  return h('button', { type: 'button', className: 'bt-member-stop', disabled: stopping || readOnly, 'aria-label': label, title: label, onClick: stop }, t('Stop in this group'))
 }
 
 // The group's work stops all at once from its details: DSH's own stop reaches only the

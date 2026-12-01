@@ -1324,6 +1324,8 @@ export const ZH = {
   '{first}, {second} and {count} more are waiting for your approval': '{first}、{second} 等 {total} 个等你批准',
   'Waiting for your approval': '等你批准',
   'in its own chat': '在自己的对话里',
+  "Stop {name}'s work in this group": '停止{name}在本群的工作',
+  'Stop in this group': '在本群停止',
   'Stop all work in this group': '停止本群的所有工作',
   'Stop all': '全部停止',
   // Group goals

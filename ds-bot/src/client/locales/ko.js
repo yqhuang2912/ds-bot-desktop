@@ -1260,6 +1260,8 @@ export const KO = {
   '{first}, {second} and {count} more are waiting for your approval': '{first}, {second} 외 {count}개가 승인을 기다리는 중',
   'Waiting for your approval': '승인 대기 중',
   'in its own chat': '개인 대화에서',
+  "Stop {name}'s work in this group": '이 그룹에서 {name}의 작업 중지',
+  'Stop in this group': '이 그룹에서 중지',
   'Stop all work in this group': '이 그룹의 모든 작업 중지',
   'Stop all': '모두 중지',
   // Group goals

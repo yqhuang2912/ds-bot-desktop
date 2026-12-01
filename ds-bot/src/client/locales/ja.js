@@ -1249,6 +1249,8 @@ export const JA = {
   "{first}, {second} and {count} more are waiting for your approval": "{first}、{second}、他 {count} 件が承認を待っています",
   "Waiting for your approval": "承認待ち",
   "in its own chat": "個別チャット内",
+  "Stop {name}'s work in this group": "このグループでの{name}の作業を停止",
+  "Stop in this group": "このグループで停止",
   "Stop all work in this group": "このグループのすべての作業を停止",
   "Stop all": "すべて停止",
   "Goal": "目標",
