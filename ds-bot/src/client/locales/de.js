@@ -1578,6 +1578,7 @@ export const DE = {
   'Waiting to deliver': 'Wartet auf Zustellung',
   'Not delivered before restart': 'Vor dem Neustart nicht zugestellt',
   'Needs verification': 'Muss überprüft werden',
+  'Could not read the group session after several tries': 'Die Gruppensitzung konnte auch nach mehreren Versuchen nicht gelesen werden',
   'Waiting for the result': 'Wartet auf das Ergebnis',
   'Wait ended': 'Wartezeit beendet',
   '{caller} assigned {assignee}': '{caller} hat {assignee} beauftragt',

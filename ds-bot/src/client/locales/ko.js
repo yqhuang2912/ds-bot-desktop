@@ -1578,6 +1578,7 @@ export const KO = {
   'Waiting to deliver': '전달 대기 중',
   'Not delivered before restart': '재시작 전 전달되지 않음',
   'Needs verification': '확인 필요',
+  'Could not read the group session after several tries': '여러 번 시도했지만 그룹 세션을 읽지 못했습니다',
   'Waiting for the result': '결과 대기 중',
   'Wait ended': '대기 종료',
   '{caller} assigned {assignee}': '{caller}님이 {assignee}님에게 작업을 할당함',

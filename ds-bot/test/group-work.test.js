@@ -553,6 +553,126 @@ test('startup recovers queued task-group assignments or shows why they were not 
   }
 })
 
+test('unreadable delegation recovery holds each original assignment until its own group continues it', async (t) => {
+  const otherRoom = { ...seed().rooms.r1, id: 'r2', taskGroup: true, sessions: {} }
+  const host = await start(t, { taskGroup: true }, undefined, { r2: otherRoom })
+  const round = host.round('manager', host.say('Assign the release check.'))
+  await settle(() => host.agentOf('ga').calls.length === 1)
+  const manager = host.begin('ga')
+  rt.roomWaiters.get(manager.source.exchangeId).resolve({ working: true })
+  await settle(() => round() !== undefined)
+  assert.match(await host.tool('delegate_work', { to: 'Writer', goal: 'Check the release', acceptance_criteria: 'Report the version' }, 'ga'), /^Called Writer/)
+  assert.match(await host.tool('delegate_work', { to: 'Tester', goal: 'Check the tests', acceptance_criteria: 'Report the count' }, 'ga'), /^Called Tester/)
+  host.finish('ga', '[PASS]')
+  const posts = [host.takePost(), host.takePost()].map((post, index) => ({ ...post, id: `original-relay-${index}` }))
+  const [workId, siblingId] = posts.map(post => post.source.delegationWorkId)
+  const [call] = rt.coordDb.listCalls({ childWorkId: workId })
+  const originalWait = rt.coordDb.listWaits({ targetId: call.callId })[0]
+  await rt.save()
+  await host.ctx.dispose()
+
+  const clockStart = Date.now()
+  let now = clockStart
+  t.mock.method(Date, 'now', () => now)
+  t.mock.timers.enable({ apis: ['setTimeout'] })
+  const tick = async elapsed => {
+    now += elapsed
+    t.mock.timers.tick(elapsed)
+    await loopTurn()
+  }
+  let readable = false
+  let readGate
+  let enterRead
+  let failures = 0
+  const reopened = await start(t, undefined, undefined, undefined, undefined, undefined, undefined, {}, host.home, agentOf => {
+    const agent = agentOf('r1')
+    agent.status = 'idle'
+    agent.inbox.nextTurn.push(...posts)
+    agent.whenIdle = () => new Promise(() => {})
+    const resolve = rt.resolveAgent
+    rt.resolveAgent = async sessionId => {
+      if (sessionId === 'r1') {
+        if (!readable) {
+          failures += 1
+          throw Object.assign(new Error('Reading the group Session failed'), { code: 'EIO' })
+        }
+        enterRead?.()
+        await readGate
+      }
+      return resolve(sessionId)
+    }
+  })
+  await rt.adoptLiveWork()
+  const wait = () => rt.coordDb.listWaits({ targetId: call.callId })[0]
+  const state = id => rt.coordDb.getWork(id).status
+  assert.equal(failures, 2)
+  for (const elapsed of [100, 500, 1000, 2000, 4000, 8000, 14399]) await tick(elapsed)
+  assert.equal(state(workId), 'running')
+  await tick(1)
+  assert.equal(state(workId), 'needs_verification')
+  assert.equal(state(siblingId), 'needs_verification')
+  assert.deepEqual(rt.coordDb.getWork(workId).pauseDetail, { sessionId: 'r1', readFailedAt: clockStart, pausedAt: clockStart + 30_000 })
+  assert.deepEqual(wait(), originalWait)
+
+  const details = async () => (await reopened.call('room-delegations', { roomId: 'r1' })).value.find(work => work.workId === workId)
+  const retry = (roomId = 'r1') => reopened.call('resume-room-pause', { roomId, workId })
+  const waiting = await details()
+  assert.deepEqual([waiting.status, waiting.waitingForResult, waiting.groupSessionReadFailed, waiting.canContinue], ['needs_verification', true, true, true])
+  assert.equal((await retry('r2')).ok, false)
+  rt.roomOf('r1').admin = 'c'
+  assert.equal((await details()).canContinue, false)
+  assert.equal((await retry()).ok, false)
+  rt.roomOf('r1').admin = 'a'
+  const readOnly = rt.readOnly
+  rt.readOnly = () => 'Host is read-only'
+  assert.equal((await retry()).error?.code, 'bot/read-only')
+  rt.readOnly = readOnly
+  assert.equal((await reopened.call('resume-room-pause', { roomId: 'r1' })).ok, false)
+  assert.equal((await reopened.call('resume-work', { id: workId })).ok, false)
+  assert.equal((await retry()).value, true)
+  assert.deepEqual(await details(), waiting)
+  assert.deepEqual(wait(), originalWait)
+
+  readable = true
+  const failuresAtHold = failures
+  await tick(15_000)
+  await rt.settleRoomBatches()
+  assert.equal(failures, failuresAtHold)
+  const roomAgent = reopened.agentOf('r1')
+  assert.deepEqual(roomAgent.calls, [])
+  assert.deepEqual(reopened.agentOf('gb').calls, [])
+  const { promise: entered, resolve: started } = Promise.withResolvers()
+  const { promise: released, resolve: release } = Promise.withResolvers()
+  enterRead = started
+  readGate = released
+  const first = retry()
+  await entered
+  try {
+    assert.equal((await retry()).ok, false)
+    assert.equal(state(workId), 'needs_verification')
+  } finally {
+    release()
+  }
+  assert.equal((await first).value, true)
+  assert.deepEqual(roomAgent.calls, [posts[0]])
+  assert.equal(state(siblingId), 'needs_verification')
+  assert.ok(roomAgent.inbox.nextTurn.includes(posts[1]))
+  assert.equal((await retry()).ok, false)
+  assert.deepEqual(wait(), originalWait)
+  t.mock.timers.reset()
+  reopened.round('continued-original', posts[0])
+  await settle(() => reopened.agentOf('gb').calls.length === 1)
+  assert.equal(reopened.begin('gb').source.work, workId)
+  reopened.finish('gb', 'Version 1.2.3')
+  await settle(() => state(workId) === 'done')
+  assert.equal(wait().status, 'resolved')
+  assert.equal(wait().waitId, originalWait.waitId)
+  assert.equal(wait().resolvedAt, now)
+  assert.equal(state(siblingId), 'needs_verification')
+  await rt.save()
+  await reopened.ctx.dispose()
+})
+
 test('replaying a queued group result after the batch closed cannot wake its caller again', async (t) => {
   t.mock.timers.enable({ apis: ['setTimeout'] })
   const host = await start(t)

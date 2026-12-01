@@ -1657,6 +1657,7 @@ export const ZH = {
   'Waiting to deliver': '待投递',
   'Not delivered before restart': '重启前未投递',
   'Needs verification': '待核实',
+  'Could not read the group session after several tries': '群会话持续读取失败',
   'Waiting for the result': '等待交回',
   'Wait ended': '等待已结束',
   '{caller} assigned {assignee}': '{caller} 派给 {assignee}',

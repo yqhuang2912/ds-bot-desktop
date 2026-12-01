@@ -1552,6 +1552,7 @@ export const FR = {
   "Waiting to deliver": "En attente de livraison",
   "Not delivered before restart": "Non transmise avant le redémarrage",
   "Needs verification": "À vérifier",
+  "Could not read the group session after several tries": "Impossible de lire la session du groupe après plusieurs tentatives",
   "Waiting for the result": "En attente du résultat",
   "Wait ended": "Attente terminée",
   "{caller} assigned {assignee}": "{caller} a confié la tâche à {assignee}",

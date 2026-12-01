@@ -307,6 +307,7 @@ export function teamActions({ call, after, partFor, roster, ui, live, cards, hel
     resumeWork: id => after(call('resume-work', { id })),
     cancelWork: (id, reason) => after(call('cancel-work', { id, ...(reason ? { reason } : {}) })),
     resumeRoomPause: roomId => after(call('resume-room-pause', { roomId })),
+    continueRoomDelegation: (roomId, workId) => after(call('resume-room-pause', { roomId, workId })),
     refreshModels: () => after(call('models')).catch(() => {}),
     // The Agent presets of the profile: the directory the Agent preset picker shows.
     presets: () => call('presets'),

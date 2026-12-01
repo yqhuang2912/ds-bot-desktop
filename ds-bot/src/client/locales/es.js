@@ -1578,6 +1578,7 @@ export const ES = {
   'Waiting to deliver': 'Pendiente de entrega',
   'Not delivered before restart': 'No se entregó antes del reinicio',
   'Needs verification': 'Requiere verificación',
+  'Could not read the group session after several tries': 'No se pudo leer la sesión del grupo tras varios intentos',
   'Waiting for the result': 'Esperando el resultado',
   'Wait ended': 'Espera finalizada',
   '{caller} assigned {assignee}': '{caller} asignó la tarea a {assignee}',

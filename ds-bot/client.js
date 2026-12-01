@@ -1713,6 +1713,7 @@ var init_zh = __esm({
       "Waiting to deliver": "待投递",
       "Not delivered before restart": "重启前未投递",
       "Needs verification": "待核实",
+      "Could not read the group session after several tries": "群会话持续读取失败",
       "Waiting for the result": "等待交回",
       "Wait ended": "等待已结束",
       "{caller} assigned {assignee}": "{caller} 派给 {assignee}",
@@ -5033,6 +5034,7 @@ var init_ja = __esm({
       "Waiting to deliver": "送信待ち",
       "Not delivered before restart": "再起動前に未送信",
       "Needs verification": "要確認",
+      "Could not read the group session after several tries": "再試行してもグループセッションを読み込めませんでした",
       "Waiting for the result": "結果待ち",
       "Wait ended": "待機終了",
       "{caller} assigned {assignee}": "{caller} が {assignee} に割り当て",
@@ -8976,6 +8978,7 @@ var init_ko = __esm({
       "Waiting to deliver": "전달 대기 중",
       "Not delivered before restart": "재시작 전 전달되지 않음",
       "Needs verification": "확인 필요",
+      "Could not read the group session after several tries": "여러 번 시도했지만 그룹 세션을 읽지 못했습니다",
       "Waiting for the result": "결과 대기 중",
       "Wait ended": "대기 종료",
       "{caller} assigned {assignee}": "{caller}님이 {assignee}님에게 작업을 할당함",
@@ -12927,6 +12930,7 @@ var init_es = __esm({
       "Waiting to deliver": "Pendiente de entrega",
       "Not delivered before restart": "No se entregó antes del reinicio",
       "Needs verification": "Requiere verificación",
+      "Could not read the group session after several tries": "No se pudo leer la sesión del grupo tras varios intentos",
       "Waiting for the result": "Esperando el resultado",
       "Wait ended": "Espera finalizada",
       "{caller} assigned {assignee}": "{caller} asignó la tarea a {assignee}",
@@ -16841,6 +16845,7 @@ var init_fr = __esm({
       "Waiting to deliver": "En attente de livraison",
       "Not delivered before restart": "Non transmise avant le redémarrage",
       "Needs verification": "À vérifier",
+      "Could not read the group session after several tries": "Impossible de lire la session du groupe après plusieurs tentatives",
       "Waiting for the result": "En attente du résultat",
       "Wait ended": "Attente terminée",
       "{caller} assigned {assignee}": "{caller} a confié la tâche à {assignee}",
@@ -20784,6 +20789,7 @@ var init_de = __esm({
       "Waiting to deliver": "Wartet auf Zustellung",
       "Not delivered before restart": "Vor dem Neustart nicht zugestellt",
       "Needs verification": "Muss überprüft werden",
+      "Could not read the group session after several tries": "Die Gruppensitzung konnte auch nach mehreren Versuchen nicht gelesen werden",
       "Waiting for the result": "Wartet auf das Ergebnis",
       "Wait ended": "Wartezeit beendet",
       "{caller} assigned {assignee}": "{caller} hat {assignee} beauftragt",
@@ -31951,6 +31957,7 @@ function teamActions({ call: call2, after, partFor, roster, ui, live, cards, hel
     resumeWork: (id) => after(call2("resume-work", { id })),
     cancelWork: (id, reason) => after(call2("cancel-work", { id, ...reason ? { reason } : {} })),
     resumeRoomPause: (roomId) => after(call2("resume-room-pause", { roomId })),
+    continueRoomDelegation: (roomId, workId) => after(call2("resume-room-pause", { roomId, workId })),
     refreshModels: () => after(call2("models")).catch(() => {
     }),
     // The Agent presets of the profile: the directory the Agent preset picker shows.
@@ -79616,7 +79623,7 @@ function TaskRow3({ task, bot, room: room2, actions }) {
     ) : null
   );
 }
-function useRoomDelegations({ id: roomId, seq: roomSeq, taskGroup }, actions) {
+function useRoomDelegations({ id: roomId, seq: roomSeq, taskGroup }, actions, revision) {
   const [snapshot, setSnapshot] = (0, import_react95.useState)(null);
   (0, import_react95.useEffect)(() => {
     if (taskGroup !== true) return void 0;
@@ -79627,34 +79634,56 @@ function useRoomDelegations({ id: roomId, seq: roomSeq, taskGroup }, actions) {
       if (!controller.signal.aborted) actions.reportError?.(error, "task");
     });
     return () => controller.abort();
-  }, [roomId, roomSeq, taskGroup, actions]);
+  }, [roomId, roomSeq, taskGroup, actions, revision]);
   return taskGroup === true && snapshot?.roomId === roomId ? snapshot.records : NO_DELEGATIONS;
 }
-function Delegations({ works, roster }) {
+function DelegationRow({ work, bot, actions }) {
+  const [busy, setBusy] = (0, import_react95.useState)(false);
+  const status = work.notDelivered ? "Not delivered before restart" : DELEGATION_STATUS_KEY[work.status];
+  const continueWork = async () => {
+    setBusy(true);
+    try {
+      await actions.continueRoomDelegation(work.roomId, work.workId);
+    } catch (error) {
+      actions.reportError?.(error, "task");
+    } finally {
+      setBusy(false);
+    }
+  };
+  return (0, import_react95.createElement)(
+    "div",
+    { className: "bt-task bt-delegation" },
+    (0, import_react95.createElement)(
+      "div",
+      { className: "bt-task-head" },
+      bot ? (0, import_react95.createElement)(BotMark, { bot, size: 22 }) : null,
+      (0, import_react95.createElement)("span", { className: "bt-task-name" }, t("{caller} assigned {assignee}", { caller: work.callerName, assignee: work.calleeName }))
+    ),
+    (0, import_react95.createElement)("div", { className: "bt-task-progress" }, t("Work ID: {id}", { id: work.workId })),
+    status ? (0, import_react95.createElement)("div", { className: "bt-task-progress" }, t(status)) : null,
+    work.groupSessionReadFailed ? (0, import_react95.createElement)("div", { className: "bt-task-reason" }, t("Could not read the group session after several tries")) : null,
+    (0, import_react95.createElement)("div", { className: "bt-task-progress" }, work.waitingForResult ? t("Waiting for the result") : t("Wait ended")),
+    (0, import_react95.createElement)("div", { className: "bt-task-goal" }, t("Goal: {goal}", { goal: work.goal })),
+    (0, import_react95.createElement)("div", { className: "bt-task-goal" }, t("Acceptance criteria: {criteria}", { criteria: work.acceptanceCriteria })),
+    work.canContinue ? (0, import_react95.createElement)(
+      "div",
+      { className: "bt-task-actions" },
+      (0, import_react95.createElement)("button", { type: "button", className: "bt-soft bt-soft-sm", disabled: busy, onClick: continueWork }, t("Continue"))
+    ) : null
+  );
+}
+function Delegations({ works, roster, actions }) {
   if (works.length === 0) return null;
   return (0, import_react95.createElement)(
     "div",
     { className: "bt-tasks" },
     (0, import_react95.createElement)("div", { className: "bt-tasks-head" }, (0, import_react95.createElement)("div", { className: "bt-section-title" }, t("Delegations"))),
-    (0, import_react95.createElement)("div", { className: "bt-task-list" }, works.map((work) => {
-      const bot = roster.byId?.[work.botId];
-      const status = work.notDelivered ? "Not delivered before restart" : DELEGATION_STATUS_KEY[work.status];
-      return (0, import_react95.createElement)(
-        "div",
-        { key: work.workId, className: "bt-task bt-delegation" },
-        (0, import_react95.createElement)(
-          "div",
-          { className: "bt-task-head" },
-          bot ? (0, import_react95.createElement)(BotMark, { bot, size: 22 }) : null,
-          (0, import_react95.createElement)("span", { className: "bt-task-name" }, t("{caller} assigned {assignee}", { caller: work.callerName, assignee: work.calleeName }))
-        ),
-        (0, import_react95.createElement)("div", { className: "bt-task-progress" }, t("Work ID: {id}", { id: work.workId })),
-        status ? (0, import_react95.createElement)("div", { className: "bt-task-progress" }, t(status)) : null,
-        (0, import_react95.createElement)("div", { className: "bt-task-progress" }, work.waitingForResult ? t("Waiting for the result") : t("Wait ended")),
-        (0, import_react95.createElement)("div", { className: "bt-task-goal" }, t("Goal: {goal}", { goal: work.goal })),
-        (0, import_react95.createElement)("div", { className: "bt-task-goal" }, t("Acceptance criteria: {criteria}", { criteria: work.acceptanceCriteria }))
-      );
-    }))
+    (0, import_react95.createElement)("div", { className: "bt-task-list" }, works.map((work) => (0, import_react95.createElement)(DelegationRow, {
+      key: work.workId,
+      work,
+      bot: roster.byId?.[work.botId],
+      actions
+    })))
   );
 }
 function TaskBoard({ room: room2, roster, actions, delegations }) {
@@ -79683,7 +79712,7 @@ function TaskBoard({ room: room2, roster, actions, delegations }) {
       historyOpen ? t("Hide history") : t("History ({count})", { count: past.length })
     ) : null,
     historyOpen ? (0, import_react95.createElement)("div", { className: "bt-task-list bt-task-history" }, past.map(row)) : null,
-    (0, import_react95.createElement)(Delegations, { works: delegations, roster })
+    (0, import_react95.createElement)(Delegations, { works: delegations, roster, actions })
   );
 }
 var TASK_CSS = `
@@ -79931,7 +79960,7 @@ function MemberRow({ member, entry, room: room2, roster, actions, delegations })
 function GroupOverview({ room: room2, roster, actions, usage, useWork, useComputer, openSettings }) {
   const members = room2.members.map((id) => roster.byId[id]).filter(Boolean);
   const { entries: entries2 } = useMemberWork(room2, useWork, useComputer);
-  const delegations = useRoomDelegations(room2, actions);
+  const delegations = useRoomDelegations(room2, actions, roster.revision);
   return [
     room2.notice ? (0, import_react96.createElement)(About, { key: "notice", title: "Notice", text: room2.notice }) : (0, import_react96.createElement)("button", { key: "notice", type: "button", className: "bt-more", onClick: openSettings }, t("Add a notice in group settings")),
     (0, import_react96.createElement)(GroupTodos, { key: "todos", room: room2, actions }),

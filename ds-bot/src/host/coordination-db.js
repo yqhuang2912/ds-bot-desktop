@@ -9,6 +9,7 @@ import { createHash, randomUUID } from 'node:crypto'
 import { constants as fsConstants, copyFileSync, existsSync, mkdirSync, realpathSync, statSync, unlinkSync } from 'node:fs'
 import { dirname, join, resolve } from 'node:path'
 import { DatabaseSync } from 'node:sqlite'
+import { ROOM_DELEGATION_SESSION_UNREADABLE } from './constants.js'
 
 export const SCHEMA_VERSION = 3
 
@@ -2555,26 +2556,29 @@ export function openCoordinationDb({
         WHERE work_id = ?
       `)
       for (const target of targets) {
+        if (target.pause_reason === ROOM_DELEGATION_SESSION_UNREADABLE && reason !== target.pause_reason) continue
         updateStmt.run(status, toSql(reason), toJson(detail), ts, target.work_id)
         stmt.deleteReady.run(target.work_id)
         pausedWorkIds.push(target.work_id)
       }
       return {
-        paused: true,
+        paused: pausedWorkIds.length > 0,
         pausedWorkIds,
         work: mapWork(stmt.getWork.get(workId)),
       }
     })
   }
 
-  function resumeWork(workId, { resumeChain = true, resetProgress = true, reason = 'resume' } = {}) {
+  function resumeWork(workId, { resumeChain = true, resetProgress = true, reason = 'resume', verifiedDelegation = false } = {}) {
     nonEmptyString(workId, 'workId')
     return transaction(() => {
       const work = stmt.getWork.get(workId)
       if (!work) throw new CoordinationError('coordination/not_found', `Work ${workId} not found`)
-      const targets = resumeChain
+      const paused = resumeChain
         ? stmt.listChainPausedWorks.all(work.root_work_id)
         : (work.status === 'paused' || work.status === 'needs_verification' ? [work] : [])
+      const targets = paused.filter(target => target.pause_reason !== ROOM_DELEGATION_SESSION_UNREADABLE
+        || (verifiedDelegation && !resumeChain))
       if (targets.length === 0) {
         return { resumed: false, resumedWorkIds: [], queuedWorkIds: [], work: mapWork(work) }
       }

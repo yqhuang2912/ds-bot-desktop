@@ -189,7 +189,7 @@ function MemberRow({ member, entry, room, roster, actions, delegations }) {
 function GroupOverview({ room, roster, actions, usage, useWork, useComputer, openSettings }) {
   const members = room.members.map(id => roster.byId[id]).filter(Boolean)
   const { entries } = useMemberWork(room, useWork, useComputer)
-  const delegations = useRoomDelegations(room, actions)
+  const delegations = useRoomDelegations(room, actions, roster.revision)
   return [
     room.notice
       ? h(About, { key: 'notice', title: 'Notice', text: room.notice })

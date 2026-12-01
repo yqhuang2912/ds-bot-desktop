@@ -25,6 +25,7 @@ import {
   HISTORY_TIMEOUT_MS,
   INSTANT_WORK_TOOLS,
   ROOM_DELEGATION_NOT_DELIVERED,
+  ROOM_DELEGATION_SESSION_UNREADABLE,
   ROOM_REPLY_TIMEOUT_MS,
   ROOM_STEP_GAP_MS,
   ROOM_WORK_GRACE_MS,
@@ -1927,9 +1928,25 @@ export function install(rt) {
     }
   }
 
-  const awaitingDelegationDelivery = work => work?.meta?.delegation !== undefined
-    && work.status === 'running' && work.activeDeliveryKey == null && work.activeTurn == null
+  const hasUndeliveredDelegation = work => work?.meta?.delegation !== undefined
+    && work.activeDeliveryKey == null && work.activeTurn == null
     && openChildWaitsOf(work.workId).length === 0 && unreadChildResultsOf(work.workId).length === 0
+  const awaitingDelegationDelivery = work => work?.status === 'running' && hasUndeliveredDelegation(work)
+
+  const delegationReadHeld = work => work?.status === 'needs_verification' && work.pauseReason === ROOM_DELEGATION_SESSION_UNREADABLE
+  const heldDelegationPost = post => delegationReadHeld(getRoomWork(post.delegationWorkId))
+  const originalDelegationPost = (work, post) => post?.delegationWorkId === work.workId
+    && (post.botId ?? post.senderSessionId) === work.meta.callerBotId && isCallRoute(post.route)
+    && post.route.to?.length === 1 && post.route.to[0] === work.botId && !isStoppedRelay(post)
+  const originalDelegationMessage = (room, work, source) => source?.kind === SOURCE_KIND
+    && source.role === 'post' && source.roomId === room.id && originalDelegationPost(work, source)
+  const canContinueRoomDelegation = (room, work) => room?.taskGroup === true
+    && work?.roomId === room.id && isCallWork(work) && delegationReadHeld(work)
+    && hasUndeliveredDelegation(work)
+    && rt.isAdminOf(room, work.meta.callerBotId)
+    && [work.meta.callerBotId, work.botId].every(id => room.members.includes(id) && rt.botOf(id) !== undefined)
+    && work.pauseDetail?.sessionId === rt.sessionOfRoom(room)
+  rt.canContinueRoomDelegation = canContinueRoomDelegation
 
   async function settleUndeliveredDelegation(room, work) {
     const { callerName, calleeName } = work.meta.delegation
@@ -1948,16 +1965,14 @@ export function install(rt) {
   }
 
   const recoveringDelegationRelays = new Set()
-  async function recoverDelegationRelay(room, workId, { agent, afterIdle = false, wakeTried = false, loadRetryMs = 100 } = {}) {
+  const delegationReadDeadlineMs = 30_000
+  async function recoverDelegationRelay(room, workId, { agent, afterIdle = false, wakeTried = false, loadRetryMs = 100, readFailedAt } = {}) {
     if (disposed || !writes() || room !== rt.roomOf(room.id) || recoveringDelegationRelays.has(workId)) return
     const work = getRoomWork(workId)
     if (!awaitingDelegationDelivery(work)) return
     const callerId = work.meta.callerBotId
     const canDeliver = [callerId, work.botId].every(id => room.members.includes(id) && rt.botOf(id) !== undefined)
-    const isOriginalPost = post => post.delegationWorkId === workId
-      && (post.botId ?? post.senderSessionId) === callerId && isCallRoute(post.route)
-      && post.route.to?.length === 1 && post.route.to[0] === work.botId && !isStoppedRelay(post)
-    const ownsPost = posts => posts?.some(isOriginalPost)
+    const ownsPost = posts => posts?.some(post => originalDelegationPost(work, post))
     const round = runningRound(room.id)
 
     const recheckAfter = (pending, options) => {
@@ -1971,33 +1986,47 @@ export function install(rt) {
     }
     if (canDeliver && round?.slots.some(slot => slot.workId === workId)) return
     if (canDeliver && ownsPost(round?.startingPosts)) {
-      recheckAfter(round.ready, { agent, afterIdle, wakeTried, loadRetryMs })
+      recheckAfter(round.ready, { agent, afterIdle, wakeTried, loadRetryMs, readFailedAt })
       return
     }
     const runs = roundRuns.get(room.id)
     if (canDeliver && runs?.size > 0 && ownsPost(laterPosts.get(room.id))) {
-      recheckAfter(Promise.allSettled(runs), { agent, afterIdle, wakeTried, loadRetryMs })
+      recheckAfter(Promise.allSettled(runs), { agent, afterIdle, wakeTried, loadRetryMs, readFailedAt })
       return
     }
     if (canDeliver && agent === undefined) {
+      const sessionId = rt.sessionOfRoom(room)
       recoveringDelegationRelays.add(workId)
       try {
-        agent = await rt.resolveAgent(rt.sessionOfRoom(room))
+        agent = await rt.resolveAgent(sessionId)
       } catch (error) {
         rt.warn('ds-bot: loading the group Session for delegation %s failed: %s', workId, error)
       } finally {
         recoveringDelegationRelays.delete(workId)
       }
       if (agent == null) {
-        const retry = new Promise(resolve => setTimeout(resolve, loadRetryMs).unref())
-        recheckAfter(retry, { afterIdle, wakeTried, loadRetryMs: Math.min(Math.max(loadRetryMs * 2, 500), 15_000) })
+        if (disposed || !writes() || room !== rt.roomOf(room.id) || !awaitingDelegationDelivery(getRoomWork(workId))) return
+        const now = Date.now()
+        readFailedAt ??= now
+        const remaining = readFailedAt + delegationReadDeadlineMs - now
+        if (remaining <= 0) {
+          const held = writableDb()?.pauseWork(workId, {
+            status: 'needs_verification',
+            reason: ROOM_DELEGATION_SESSION_UNREADABLE,
+            detail: { sessionId, readFailedAt, pausedAt: now },
+          })
+          if (held?.paused) await rt.save()
+          return
+        }
+        const retry = new Promise(resolve => setTimeout(resolve, Math.min(loadRetryMs, remaining)).unref())
+        recheckAfter(retry, { afterIdle, wakeTried, readFailedAt, loadRetryMs: Math.min(Math.max(loadRetryMs * 2, 500), 15_000) })
         return
       }
       return recoverDelegationRelay(room, workId, { agent, afterIdle, wakeTried })
     }
     if (canDeliver && agent) {
-      const queued = [...(agent.inbox?.nextStep ?? []), ...(agent.inbox?.nextTurn ?? [])].find(({ source }) =>
-        source?.kind === SOURCE_KIND && source.role === 'post' && source.roomId === room.id && isOriginalPost(source))
+      const queued = [...(agent.inbox?.nextStep ?? []), ...(agent.inbox?.nextTurn ?? [])]
+        .find(({ source }) => originalDelegationMessage(room, work, source))
       let woken = false
       if (queued && agent.status === 'idle' && !wakeTried) {
         const exchangeId = queued.source.exchangeId
@@ -2022,6 +2051,57 @@ export function install(rt) {
     }
     await settleUndeliveredDelegation(room, work)
   }
+
+  async function continueRoomDelegation(roomId, workId) {
+    const room = rt.roomOf(roomId)
+    const work = getRoomWork(workId)
+    if (room?.id !== roomId || !canContinueRoomDelegation(room, work) || recoveringDelegationRelays.has(workId) || !writes()) return false
+    const sessionId = work.pauseDetail.sessionId
+    let agent
+    recoveringDelegationRelays.add(workId)
+    try {
+      agent = await rt.resolveAgent(sessionId)
+      if (agent == null) return true
+      if (disposed || !writes() || !canContinueRoomDelegation(rt.roomOf(roomId), getRoomWork(workId))) return false
+      const queued = () => [...(agent.inbox?.nextStep ?? []), ...(agent.inbox?.nextTurn ?? [])]
+        .some(({ source }) => originalDelegationMessage(room, work, source))
+      if (!queued()) {
+        if (agent.status === 'running') {
+          if (typeof agent.whenIdle !== 'function') return true
+          await agent.whenIdle()
+        }
+        const evidence = await rt.readSessionEvidence(sessionId)
+        if (evidence.status !== 'ok') return true
+        const received = evidence.events.find(event => event.type === 'user/message' && event.time >= work.pauseDetail.pausedAt
+          && originalDelegationMessage(room, work, event.data?.source))
+        if (received === undefined && !queued() && agent.status === 'running') return true
+        if (received !== undefined && !queued()) {
+          if (disposed || !writes() || !canContinueRoomDelegation(rt.roomOf(roomId), getRoomWork(workId))) return false
+          const { content, source, messageId = received.data.id } = received.data
+          if (typeof messageId !== 'string' || messageId === '') return true
+          agent.send({ ...createUserMessage({ content, source }), id: messageId }, 'next-turn', false)
+          if (await ctx.sessions.flush(agent.session) === false || !queued()) return true
+        }
+      }
+    } catch (error) {
+      rt.warn('ds-bot: rechecking the group Session for delegation %s failed: %s', workId, error)
+      return true
+    } finally {
+      recoveringDelegationRelays.delete(workId)
+    }
+    const handle = writableDb()
+    if (disposed || handle === null || room !== rt.roomOf(roomId) || !canContinueRoomDelegation(room, handle.getWork(workId))) return false
+    const resumed = handle.transaction(() => {
+      if (!handle.resumeWork(workId, { resumeChain: false, resetProgress: false, verifiedDelegation: true }).resumed) return false
+      if (!handle.claimReady({ workId, owner: 'groups:round' })) throw new Error('Could not claim the original group assignment')
+      return true
+    })
+    if (!resumed) return false
+    await recoverDelegationRelay(room, workId, { agent })
+    await rt.save()
+    return true
+  }
+  rt.continueRoomDelegation = continueRoomDelegation
 
   // Startup reconciliation of persisted `room_work` call rows in `coordination.sqlite`.
   // Uses cold DSH D2 `queryDeliveryStatus` whenever a durable delivery key was recorded so
@@ -2582,7 +2662,7 @@ export function install(rt) {
     const handle = writableDb()
     if (handle === null || room === undefined) return 0
     const paused = handle.listWorks({ kind: 'room_work', roomId: room.id, statuses: ['paused', 'needs_verification'], limit: 200 })
-      .filter(work => (isDelegationWork(work) || isChainWork(work)) && (workId === undefined || work.workId === workId))
+      .filter(work => !delegationReadHeld(work) && (isDelegationWork(work) || isChainWork(work)) && (workId === undefined || work.workId === workId))
     if (paused.length === 0) {
       if (reason === 'user_message' || reason === 'goal_resume') resetRoomChainProgress(room)
       return 0
@@ -2635,7 +2715,7 @@ export function install(rt) {
     const handle = writableDb()
     if (handle === null) return false
     const paused = handle.listWorks({ kind: 'room_work', roomId: room.id, statuses: ['paused', 'needs_verification'], limit: 200 })
-      .filter(work => (isDelegationWork(work) || isChainWork(work)) && (workId === undefined || work.workId === workId))
+      .filter(work => !delegationReadHeld(work) && (isDelegationWork(work) || isChainWork(work)) && (workId === undefined || work.workId === workId))
     const hadIdlePause = room.idlePaused !== undefined
     if (paused.length === 0 && !hadIdlePause) return false
     if (hadIdlePause) {
@@ -3091,7 +3171,7 @@ export function install(rt) {
     }
     const members = room.members.map(rt.botOf).filter(Boolean)
     for (const post of posts) {
-      if (post.logged !== undefined || isStoppedRelay(post)) continue
+      if (post.logged !== undefined || isStoppedRelay(post) || heldDelegationPost(post)) continue
       const resumedIds = post.resumedWorkIds ?? takePendingResumedWorks(post.exchangeId)
       if (post.resumedPause === true || resumedIds !== undefined) {
         for (const wId of resumedIds ?? []) {
@@ -3249,7 +3329,7 @@ export function install(rt) {
   }
 
   async function runRoundFrom(room, queued, agent, key, signal, holder) {
-    const filtered = queued.filter(post => !isStoppedRelay(post))
+    const filtered = queued.filter(post => !isStoppedRelay(post) && !heldDelegationPost(post))
     if (queued.length > 0 && filtered.length === 0) return
     const posts = filtered.length > 0 ? filtered : [{ text: '' }]
     for (const post of [...posts]) {

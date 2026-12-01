@@ -79,7 +79,7 @@ function TaskRow({ task, bot, room, actions }) {
       h('button', { type: 'button', className: 'bt-send bt-soft-sm', disabled: text.trim() === '' || busy, onClick: send }, t('Send'))) : null)
 }
 
-export function useRoomDelegations({ id: roomId, seq: roomSeq, taskGroup }, actions) {
+export function useRoomDelegations({ id: roomId, seq: roomSeq, taskGroup }, actions, revision) {
   const [snapshot, setSnapshot] = useState(null)
   useEffect(() => {
     if (taskGroup !== true) return undefined
@@ -90,27 +90,44 @@ export function useRoomDelegations({ id: roomId, seq: roomSeq, taskGroup }, acti
       if (!controller.signal.aborted) actions.reportError?.(error, 'task')
     })
     return () => controller.abort()
-  }, [roomId, roomSeq, taskGroup, actions])
+  }, [roomId, roomSeq, taskGroup, actions, revision])
   return taskGroup === true && snapshot?.roomId === roomId ? snapshot.records : NO_DELEGATIONS
 }
 
-function Delegations({ works, roster }) {
+function DelegationRow({ work, bot, actions }) {
+  const [busy, setBusy] = useState(false)
+  const status = work.notDelivered ? 'Not delivered before restart' : DELEGATION_STATUS_KEY[work.status]
+  const continueWork = async () => {
+    setBusy(true)
+    try {
+      await actions.continueRoomDelegation(work.roomId, work.workId)
+    } catch (error) {
+      actions.reportError?.(error, 'task')
+    } finally {
+      setBusy(false)
+    }
+  }
+  return h('div', { className: 'bt-task bt-delegation' },
+    h('div', { className: 'bt-task-head' },
+      bot ? h(BotMark, { bot, size: 22 }) : null,
+      h('span', { className: 'bt-task-name' }, t('{caller} assigned {assignee}', { caller: work.callerName, assignee: work.calleeName }))),
+    h('div', { className: 'bt-task-progress' }, t('Work ID: {id}', { id: work.workId })),
+    status ? h('div', { className: 'bt-task-progress' }, t(status)) : null,
+    work.groupSessionReadFailed ? h('div', { className: 'bt-task-reason' }, t('Could not read the group session after several tries')) : null,
+    h('div', { className: 'bt-task-progress' }, work.waitingForResult ? t('Waiting for the result') : t('Wait ended')),
+    h('div', { className: 'bt-task-goal' }, t('Goal: {goal}', { goal: work.goal })),
+    h('div', { className: 'bt-task-goal' }, t('Acceptance criteria: {criteria}', { criteria: work.acceptanceCriteria })),
+    work.canContinue ? h('div', { className: 'bt-task-actions' },
+      h('button', { type: 'button', className: 'bt-soft bt-soft-sm', disabled: busy, onClick: continueWork }, t('Continue'))) : null)
+}
+
+function Delegations({ works, roster, actions }) {
   if (works.length === 0) return null
   return h('div', { className: 'bt-tasks' },
     h('div', { className: 'bt-tasks-head' }, h('div', { className: 'bt-section-title' }, t('Delegations'))),
-    h('div', { className: 'bt-task-list' }, works.map(work => {
-      const bot = roster.byId?.[work.botId]
-      const status = work.notDelivered ? 'Not delivered before restart' : DELEGATION_STATUS_KEY[work.status]
-      return h('div', { key: work.workId, className: 'bt-task bt-delegation' },
-        h('div', { className: 'bt-task-head' },
-          bot ? h(BotMark, { bot, size: 22 }) : null,
-          h('span', { className: 'bt-task-name' }, t('{caller} assigned {assignee}', { caller: work.callerName, assignee: work.calleeName }))),
-        h('div', { className: 'bt-task-progress' }, t('Work ID: {id}', { id: work.workId })),
-        status ? h('div', { className: 'bt-task-progress' }, t(status)) : null,
-        h('div', { className: 'bt-task-progress' }, work.waitingForResult ? t('Waiting for the result') : t('Wait ended')),
-        h('div', { className: 'bt-task-goal' }, t('Goal: {goal}', { goal: work.goal })),
-        h('div', { className: 'bt-task-goal' }, t('Acceptance criteria: {criteria}', { criteria: work.acceptanceCriteria })))
-    })))
+    h('div', { className: 'bt-task-list' }, works.map(work => h(DelegationRow, {
+      key: work.workId, work, bot: roster.byId?.[work.botId], actions,
+    }))))
 }
 
 export function TaskBoard({ room, roster, actions, delegations }) {
@@ -128,7 +145,7 @@ export function TaskBoard({ room, roster, actions, delegations }) {
     past.length > 0 ? h('button', { type: 'button', className: 'bt-more', 'aria-expanded': historyOpen, onClick: () => setHistoryOpen(value => !value) },
       historyOpen ? t('Hide history') : t('History ({count})', { count: past.length })) : null,
     historyOpen ? h('div', { className: 'bt-task-list bt-task-history' }, past.map(row)) : null,
-    h(Delegations, { works: delegations, roster }))
+    h(Delegations, { works: delegations, roster, actions }))
 }
 
 export const TASK_CSS = `
