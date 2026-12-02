@@ -1671,6 +1671,7 @@ export const ZH = {
   'Work ID: {id}': '工作 ID：{id}',
   'Goal: {goal}': '目标：{goal}',
   'Acceptance criteria: {criteria}': '验收条件：{criteria}',
+  'Awaiting acceptance · Reviewer: {name}': '待验收 · 验收人：{name}',
   'What should change?': '要补什么？',
   'Note: {text}': '备注：{text}',
   'Answered from progress so far; nothing was run': '基于目前已有进展的回答，没有执行任何操作',

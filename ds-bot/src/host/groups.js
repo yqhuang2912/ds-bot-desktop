@@ -1444,14 +1444,21 @@ export function install(rt) {
         blocked: blockedReport,
       })
     }
-    const res = handle.settleWork({
+    const settlement = {
       workId,
       outcome,
       force: true,
       summary: text || undefined,
       resultRef: Number.isInteger(seq) ? `G${seq}` : undefined,
       ...(error !== undefined ? { error } : {}),
-    })
+    }
+    const awaitsAcceptance = work.meta?.delegation && outcome === 'done' && error === undefined
+      && settlement.resultRef !== undefined && !isPass(text.trim())
+    const res = awaitsAcceptance ? handle.transaction(() => {
+      const settled = handle.settleWork(settlement)
+      if (settled.settled) handle.updateApiMeta(workId, { deliveryAcceptance: 'pending' })
+      return settled
+    }) : handle.settleWork(settlement)
     if (res.alreadyTerminal) return { wokenCount: 0, usedFirstPost: false }
     if (!disposed && rt.roomOf(room.id) === room) {
       void rt.goalSettled?.(room).catch(err => rt.warn('ds-bot: goal settle in %s failed: %s', room.name, err))

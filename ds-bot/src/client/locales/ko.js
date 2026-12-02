@@ -1592,6 +1592,7 @@ export const KO = {
   'Work ID: {id}': '작업 ID: {id}',
   'Goal: {goal}': '목표: {goal}',
   'Acceptance criteria: {criteria}': '수락 기준: {criteria}',
+  'Awaiting acceptance · Reviewer: {name}': '검수 대기 · 검수 담당자: {name}',
   'In progress': '진행 중',
   'Awaiting review': '검토 대기',
   Blocked: '막힘',

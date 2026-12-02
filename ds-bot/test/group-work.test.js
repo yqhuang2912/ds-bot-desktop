@@ -263,8 +263,69 @@ test('a task-group manager delegates a goal and acceptance criteria, and the pan
   assert.equal(host.begin('gb').source.askedBy, undefined)
   host.finish('gb', '已签到')
   await settle(() => mention() !== undefined)
-  assert.deepEqual((await host.call('room-delegations', { roomId: 'r1' })).value, [{ ...records.value[0], status: 'done', waitingForResult: false, result: '木棉-17' }])
+  assert.deepEqual((await host.call('room-delegations', { roomId: 'r1' })).value, [{
+    ...records.value[0], status: 'done', waitingForResult: false, result: '木棉-17',
+    acceptance: { status: 'pending', reviewerBotId: 'a', reviewerName: 'Chief', resultRef: originalCall.resultRef, revision: 1 },
+  }])
   assert.equal(rt.coordDb.listCalls().length, 1)
+})
+
+test('a formal delivery awaits acceptance by the original supervisor after the room relationship changes', async (t) => {
+  const host = await start(t, { taskGroup: true, memberSupervisors: { c: 'b' } })
+  await host.tool('delegate_work', { to: 'Tester', goal: 'Verify the component', acceptance_criteria: 'Return its exact version' }, 'gb')
+  const relay = host.takePost()
+  const workId = relay.source.delegationWorkId
+  const [call] = rt.coordDb.listCalls({ childWorkId: workId })
+  const [wait] = rt.coordDb.listWaits({ targetId: call.callId })
+  assert.equal(wait.status, 'open')
+  assert.equal(call.returnAddress, 'room:r1:b')
+  const round = host.round('assignment', relay)
+  await settle(() => host.agentOf('gc').calls.length === 1)
+  host.begin('gc')
+  assert.equal((await host.call('update-room', { id: 'r1', memberSupervisor: { memberId: 'c', supervisorId: 'a' } })).ok, true)
+  assert.equal(rt.roomOf('r1').memberSupervisors.c, 'a')
+  host.finish('gc', 'Version 1.2.3.')
+  await settle(() => host.agentOf('gb').calls.length === 1)
+  assert.match(text(host.begin('gb')), /Version 1\.2\.3\./)
+  host.finish('gb', '[PASS]')
+  await settle(() => round() !== undefined)
+  const [resolved] = rt.coordDb.listWaits({ targetId: call.callId })
+  assert.equal(resolved.waitId, wait.waitId)
+  assert.equal(resolved.status, 'resolved')
+  assert.ok(Number.isFinite(resolved.resolvedAt))
+  const [result] = rt.coordDb.listInbox(call.parentWorkId).filter(message => message.callId === call.callId)
+  assert.equal(result.bodyPreview, 'Version 1.2.3.')
+  assert.match(result.bodyRef, /^G\d+$/)
+  const [record] = (await host.call('room-delegations', { roomId: 'r1' })).value
+  assert.equal(record.workId, workId)
+  assert.equal(record.status, 'done')
+  assert.equal(record.result, 'Version 1.2.3.')
+  assert.equal(record.waitingForResult, false)
+  assert.deepEqual(record.acceptance, {
+    status: 'pending', reviewerBotId: 'b', reviewerName: 'Writer', resultRef: result.bodyRef, revision: result.targetRevision,
+  })
+  await rt.save()
+  await host.ctx.dispose()
+  const reopened = await start(t, undefined, undefined, undefined, undefined, undefined, undefined, {}, host.home)
+  assert.deepEqual((await reopened.call('room-delegations', { roomId: 'r1' })).value, [record])
+  assert.deepEqual(rt.coordDb.listWaits({ targetId: call.callId }), [resolved])
+  assert.deepEqual(rt.coordDb.listInbox(call.parentWorkId).filter(message => message.callId === call.callId), [result])
+  assert.deepEqual([reopened.agentOf('gb').calls, reopened.agentOf('gc').calls], [[], []])
+})
+
+test('a formal assignment finished without a delivery does not await acceptance', async (t) => {
+  const host = await start(t, { taskGroup: true, memberSupervisors: { c: 'b' } })
+  await host.tool('delegate_work', { to: 'Tester', goal: 'Verify the component', acceptance_criteria: 'Return its exact version' }, 'gb')
+  const round = host.round('no-delivery', host.takePost())
+  await settle(() => host.agentOf('gc').calls.length === 1)
+  host.begin('gc')
+  host.finish('gc', '[PASS]')
+  await settle(() => round() !== undefined)
+  const [record] = (await host.call('room-delegations', { roomId: 'r1' })).value
+  assert.equal(record.status, 'stopped')
+  assert.equal(record.waitingForResult, false)
+  assert.equal(record.result, undefined)
+  assert.equal(record.acceptance, undefined)
 })
 
 test('a task-group manager can delegate only to its direct reports when giving acceptance criteria', async (t) => {

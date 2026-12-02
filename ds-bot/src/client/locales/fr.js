@@ -1566,6 +1566,7 @@ export const FR = {
   "Work ID: {id}": "ID de la tâche : {id}",
   "Goal: {goal}": "Objectif : {goal}",
   "Acceptance criteria: {criteria}": "Critères d’acceptation : {criteria}",
+  "Awaiting acceptance · Reviewer: {name}": "En attente de validation · Responsable : {name}",
   "In progress": "En cours",
   "Awaiting review": "En attente de relecture",
   "Blocked": "Bloquée",

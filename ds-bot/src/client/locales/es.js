@@ -1592,6 +1592,7 @@ export const ES = {
   'Work ID: {id}': 'ID de la tarea: {id}',
   'Goal: {goal}': 'Objetivo: {goal}',
   'Acceptance criteria: {criteria}': 'Criterios de aceptación: {criteria}',
+  'Awaiting acceptance · Reviewer: {name}': 'Pendiente de aceptación · Responsable: {name}',
   'In progress': 'En curso',
   'Awaiting review': 'Pendiente de revisión',
   Blocked: 'Bloqueada',

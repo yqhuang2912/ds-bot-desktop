@@ -1060,13 +1060,17 @@ export function install(rt) {
           const coord = existingCoord()
           const works = coord?.listWorks({ roomId: room.id, kind: 'room_work', delegationsOnly: true, limit: -1 }) ?? []
           return ok(works.map(work => {
-            const { workId, roomId, botId, status, activeDeliveryKey, activeTurn, error, meta, pauseReason, resultSummary } = work
+            const { workId, roomId, botId, status, activeDeliveryKey, activeTurn, error, meta, pauseReason, resultSummary, resultRef, revision } = work
             const { goal, acceptanceCriteria, callerName, calleeName } = meta.delegation
+            const reviewerBotId = meta.callerBotId
             return {
-              workId, roomId, botId, callerBotId: meta.callerBotId, callerName, calleeName, goal, acceptanceCriteria,
+              workId, roomId, botId, callerBotId: reviewerBotId, callerName, calleeName, goal, acceptanceCriteria,
               status: status === 'running' && activeDeliveryKey == null && activeTurn == null ? 'queued' : status,
               waitingForResult: coord.listWaits({ targetWorkId: workId, kind: 'call', status: 'open', limit: 1 }).length > 0,
               ...(status === 'done' && resultSummary ? { result: resultSummary } : {}),
+              ...(status === 'done' && work.apiMeta?.deliveryAcceptance === 'pending' ? {
+                acceptance: { status: 'pending', reviewerBotId, reviewerName: rt.botOf(reviewerBotId)?.name ?? callerName ?? reviewerBotId, resultRef, revision },
+              } : {}),
               ...(error?.code === ROOM_DELEGATION_NOT_DELIVERED ? { notDelivered: true } : {}),
               ...(error?.code === ROOM_DELEGATION_RELAY_DISCARDED ? { relayDiscarded: true } : {}),
               ...(status === 'needs_verification' && pauseReason === ROOM_DELEGATION_SESSION_UNREADABLE

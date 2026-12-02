@@ -1592,6 +1592,7 @@ export const DE = {
   'Work ID: {id}': 'Aufgaben-ID: {id}',
   'Goal: {goal}': 'Ziel: {goal}',
   'Acceptance criteria: {criteria}': 'Abnahmekriterien: {criteria}',
+  'Awaiting acceptance · Reviewer: {name}': 'Abnahme ausstehend · Zuständig: {name}',
   'In progress': 'In Arbeit',
   'Awaiting review': 'Wartet auf Prüfung',
   Blocked: 'Blockiert',
