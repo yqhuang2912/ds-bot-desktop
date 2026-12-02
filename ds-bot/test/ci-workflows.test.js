@@ -1,9 +1,9 @@
 import assert from 'node:assert/strict'
 import { spawnSync } from 'node:child_process'
-import { existsSync, mkdirSync, mkdtempSync, readdirSync, readFileSync, rmSync, writeFileSync } from 'node:fs'
+import { existsSync, mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from 'node:fs'
 import { createRequire } from 'node:module'
 import { tmpdir } from 'node:os'
-import { dirname, join, relative, resolve } from 'node:path'
+import { dirname, join } from 'node:path'
 import { describe, it } from 'node:test'
 import { fileURLToPath } from 'node:url'
 
@@ -34,70 +34,6 @@ const BASH_EXE = resolveBashExecutable()
 
 function loadWorkflow(filename) {
   return parseYaml(readFileSync(join(WORKFLOWS_DIR, filename), 'utf8'))
-}
-
-function walkFiles(dir, predicate) {
-  const out = []
-  for (const entry of readdirSync(dir, { withFileTypes: true })) {
-    if (entry.name === 'node_modules' || entry.name === '.git') continue
-    const full = join(dir, entry.name)
-    if (entry.isDirectory()) {
-      out.push(...walkFiles(full, predicate))
-    } else if (predicate(full)) {
-      out.push(full)
-    }
-  }
-  return out
-}
-
-/**
- * Recursively discover all `ds-bot/...` repository-relative paths imported statically
- * from `mobile/src/` (separating runtime sources from `*.test.ts` test files).
- */
-function discoverMobileDsBotImports() {
-  const mobileSrcDir = join(REPO_ROOT, 'mobile', 'src')
-  const runtimeDsBot = new Set()
-  const testOnlyDsBot = new Set()
-  const importRe = /(?:import|export)\s+(?:[^'"]*?\s+from\s+)?['"]([^'"]+)['"]|require\(\s*['"]([^'"]+)['"]\s*\)/gu
-
-  function resolveRelative(fromFile, spec) {
-    if (!spec.startsWith('.')) return null
-    const base = resolve(dirname(fromFile), spec)
-    for (const candidate of [base, `${base}.js`, `${base}.ts`, `${base}.tsx`, join(base, 'index.js'), join(base, 'index.ts')]) {
-      if (existsSync(candidate)) return candidate
-    }
-    return null
-  }
-
-  function traceFrom(startFiles, targetSet) {
-    const visited = new Set()
-    const queue = [...startFiles]
-    while (queue.length > 0) {
-      const current = queue.shift()
-      if (visited.has(current)) continue
-      visited.add(current)
-      const text = readFileSync(current, 'utf8')
-      for (const match of text.matchAll(importRe)) {
-        const spec = match[1] || match[2]
-        const resolved = resolveRelative(current, spec)
-        if (!resolved) continue
-        const rel = relative(REPO_ROOT, resolved).split('\\').join('/')
-        if (rel.startsWith('ds-bot/')) {
-          targetSet.add(rel)
-          queue.push(resolved)
-        } else if (rel.startsWith('mobile/src/')) {
-          queue.push(resolved)
-        }
-      }
-    }
-  }
-
-  const allMobileFiles = walkFiles(mobileSrcDir, (f) => /\.(?:ts|tsx|js|mjs)$/u.test(f))
-  const runtimeStarts = allMobileFiles.filter((f) => !/\.test\.(?:ts|tsx|js|mjs)$/u.test(f))
-  const testStarts = allMobileFiles.filter((f) => /\.test\.(?:ts|tsx|js|mjs)$/u.test(f))
-  traceFrom(runtimeStarts, runtimeDsBot)
-  traceFrom(testStarts, testOnlyDsBot)
-  return { runtimeDsBot: [...runtimeDsBot].sort(), testOnlyDsBot: [...testOnlyDsBot].sort() }
 }
 
 function runClassifier(workflowFile, filesChanged, envOverrides = {}, { baseFiles = {}, headContents = {} } = {}) {
@@ -271,8 +207,6 @@ describe('CI workflow separation and path classification', () => {
     assert.equal(testWf.jobs['app-package'], undefined)
     assert.equal(testWf.jobs['app-package-macos'], undefined)
     assert.equal(testWf.jobs['app-package-linux'], undefined)
-    assert.equal(testWf.jobs['mobile-ios'], undefined)
-    assert.equal(testWf.jobs['mobile-android'], undefined)
 
     // package.yml dynamically gates macos-26-intel behind app_package_macos_x64.
     const macMatrixInclude = String(pkgWf.jobs['app-package-macos'].strategy.matrix.include || '')
@@ -365,7 +299,6 @@ describe('CI workflow separation and path classification', () => {
     assert.match(nightlyAllRuns, /--latest=false/u)
     assert.match(nightlyAllRuns, /Release Readiness/u)
     assert.match(nightlyAllRuns, /needs-product-ok/u)
-    assert.match(nightlyAllRuns, /delete-asset nightly DS-Bot-nightly-android\.apk/u)
 
     // Cut release workflow contract: no shell interpolation of ${{ ... }} in run:, fail-fast without RELEASE_BOT_TOKEN on auto_publish,
     // supports fix/hot-*, fetches tags --force, avoids self-lock via --ignore-pr, idempotently writes <!-- auto-fixes --> Fixes #N, polls checks before --watch.
@@ -395,50 +328,33 @@ describe('CI workflow separation and path classification', () => {
     assert.match(cutAllRuns, /chore\/merge-main-/u)
   })
 
-  it('covers every ds-bot file statically imported by mobile/src across test.yml, release.yml, and nightly-release.yml while excluding generated release-notes metadata from Android APK rebuilds', () => {
-    const { runtimeDsBot, testOnlyDsBot } = discoverMobileDsBotImports()
-    assert.ok(runtimeDsBot.includes('ds-bot/src/client/inbox-text.js'), 'expected mobile/src to import inbox-text.js')
-    assert.ok(runtimeDsBot.some((f) => f.startsWith('ds-bot/src/client/locales/')), 'expected transitive locale imports from i18n.js')
-
-    const releaseText = readFileSync(join(WORKFLOWS_DIR, 'release.yml'), 'utf8')
-    const nightlyText = readFileSync(join(WORKFLOWS_DIR, 'nightly-release.yml'), 'utf8')
-    const testText = readFileSync(join(WORKFLOWS_DIR, 'test.yml'), 'utf8')
-
-    const extractPattern = (text, label) => {
-      const m = /grep -qE '([^']*mobile\/[^']*)'/u.exec(text) || /has '([^']*mobile\/[^']*)'/u.exec(text)
-      assert.ok(m, `${label}: failed to extract mobile path regex`)
-      return new RegExp(m[1], 'u')
-    }
-
-    const releaseExcludeRe = /^ds-bot\/src\/shared\/release-notes(-generated\.js|\.json)$/u
-    const releaseMobileRe = extractPattern(releaseText, 'release.yml')
-    const nightlyMobileRe = extractPattern(nightlyText, 'nightly-release.yml')
-    const testMobileRe = extractPattern(testText, 'test.yml')
-
-    assert.match(releaseText, /grep -Ev '\^ds-bot\/src\/shared\/release-notes\(-generated\\\.js\|\\\.json\)\$'/u)
-    assert.match(nightlyText, /grep -Ev '\^ds-bot\/src\/shared\/release-notes\(-generated\\\.js\|\\\.json\)\$'/u)
-
-    for (const file of runtimeDsBot) {
-      assert.ok(testMobileRe.test(file), `test.yml mobile filter missed imported file: ${file}`)
-      if (releaseExcludeRe.test(file)) continue
-      assert.ok(releaseMobileRe.test(file), `release.yml android-scope filter missed imported file: ${file}`)
-      assert.ok(nightlyMobileRe.test(file), `nightly-release.yml android filter missed imported file: ${file}`)
-    }
-    for (const file of testOnlyDsBot) {
-      assert.ok(testMobileRe.test(file), `test.yml mobile filter missed test-imported file: ${file}`)
-    }
-
-    // Pure release metadata edits must NOT trigger Android APK rebuilds in release.yml or nightly-release.yml.
-    const metadataOnly = [
-      'ds-bot/package.json',
-      'app/package.json',
-      'CHANGELOG.md',
-      'ds-bot/src/shared/release-notes.json',
-      'ds-bot/src/shared/release-notes-generated.js',
-    ].filter((f) => !releaseExcludeRe.test(f))
-    for (const file of metadataOnly) {
-      assert.equal(releaseMobileRe.test(file), false, `release.yml must not rebuild Android APK for ${file}`)
-      assert.equal(nightlyMobileRe.test(file), false, `nightly-release.yml must not rebuild Android APK for ${file}`)
+  it('keeps desktop packaging and release artifact dependencies closed', () => {
+    for (const file of ['test.yml', 'package.yml', 'full-package.yml', 'release.yml', 'nightly-release.yml']) {
+      const { jobs } = loadWorkflow(file)
+      const uploads = Object.entries(jobs).flatMap(([job, config]) => (config.steps ?? [])
+        .filter(step => step.uses?.startsWith('actions/upload-artifact@'))
+        .map(step => ({ job, name: step.with.name })))
+      for (const [job, config] of Object.entries(jobs)) {
+        const upstream = new Set()
+        const visit = (id, path) => {
+          assert.ok(jobs[id], `${file}: ${job} depends on missing job ${id}`)
+          assert.ok(!path.includes(id), `${file}: cyclic dependency through ${id}`)
+          if (upstream.has(id)) return
+          upstream.add(id)
+          for (const need of [jobs[id].needs ?? []].flat()) visit(need, [...path, id])
+        }
+        for (const need of [config.needs ?? []].flat()) visit(need, [job])
+        for (const step of config.steps ?? []) {
+          if (!step.uses?.startsWith('actions/download-artifact@')) continue
+          const { name, pattern } = step.with
+          if (pattern) assert.equal(pattern, 'nightly-*')
+          const producers = uploads.filter(asset => pattern ? asset.name.startsWith('nightly-') : asset.name === name)
+          assert.ok(producers.length > 0, `${file}: no producer for ${name ?? pattern}`)
+          for (const producer of producers) {
+            assert.ok(upstream.has(producer.job), `${file}: ${job} must wait for ${producer.job} before downloading ${producer.name}`)
+          }
+        }
+      }
     }
   })
 
@@ -476,8 +392,6 @@ describe('CI workflow separation and path classification', () => {
     assert.equal(heavy.app_package_full, 'false')
     assert.equal(heavy.app_package_macos_x64, 'false')
     assert.equal(heavy.app_package_linux, 'false')
-    assert.equal(heavy.mobile_ios, 'false')
-    assert.equal(heavy.mobile_android, 'false')
   })
 
   it('runs parallel Playwright browser tests on client, browser-host, harness-resolve, and html-preview PRs to dev', () => {
@@ -493,10 +407,8 @@ describe('CI workflow separation and path classification', () => {
     }
   })
 
-  it('keeps everyday app, mobile, and updater PRs to dev off heavy packaging and Windows runners', () => {
+  it('keeps everyday app and updater PRs to dev off heavy packaging and Windows runners', () => {
     for (const file of [
-      'mobile/src/components/LiveMark.tsx',
-      'mobile/app.json',
       'app/ui/src/App.jsx',
       'app/src/updates.mjs',
       'app/electron-builder.yml',
@@ -511,8 +423,6 @@ describe('CI workflow separation and path classification', () => {
       assert.equal(heavy.app_package_macos_x64, 'false', `${file} must not queue macos-26-intel`)
       assert.equal(heavy.app_package_linux, 'false', `${file} must defer Linux packaging to Nightly`)
       assert.equal(heavy.app_update, 'false', `${file} must defer updater double-build to Nightly`)
-      assert.equal(heavy.mobile_ios, 'false', `${file} must defer iOS native build to Nightly`)
-      assert.equal(heavy.mobile_android, 'false', `${file} must defer Android native build to Nightly`)
     }
   })
 
@@ -555,7 +465,6 @@ describe('CI workflow separation and path classification', () => {
       assert.equal(fast.node22, 'true')
       assert.equal(fast.app_unit, 'true')
       assert.equal(fast.app_unit_win, 'true')
-      assert.equal(fast.mobile, 'true')
       assert.equal(fast.link, 'true')
       assert.equal(fast.docker, 'true')
     }
@@ -576,8 +485,6 @@ describe('CI workflow separation and path classification', () => {
       assert.equal(heavy.app_package_macos_x64, expectMacX64 ? 'true' : 'false')
       assert.equal(heavy.app_package_linux, 'true')
       assert.equal(heavy.app_update, 'true')
-      assert.equal(heavy.mobile_ios, 'true')
-      assert.equal(heavy.mobile_android, 'true')
     }
   })
 
@@ -613,8 +520,6 @@ describe('CI workflow separation and path classification', () => {
       )
       assert.equal(pkgHotfix.hotfix, 'true')
       assert.equal(pkgHotfix.full, 'false')
-      assert.equal(pkgHotfix.mobile_ios, 'false')
-      assert.equal(pkgHotfix.mobile_android, 'false')
       assert.equal(pkgHotfix.app_package_full, 'false')
       assert.equal(pkgHotfix.app_package_macos_x64, 'false')
       assert.equal(pkgHotfix.app_package_linux, 'true')
@@ -655,11 +560,11 @@ describe('CI workflow separation and path classification', () => {
     assert.equal(forkSpoofTest.release_pr, 'true')
     assert.equal(forkSpoofTest.full, 'true')
 
-    // A hotfix that genuinely changes mobile native config or adds a dependency still triggers native/full packaging.
+    // A hotfix that adds a dependency still triggers full desktop packaging.
     const depChangePkg = JSON.stringify({ name: 'ds-bot', version: '0.4.2', dependencies: { ws: '8.18.4' } }, null, 2)
     const depHotfix = runClassifier(
       'package.yml',
-      ['ds-bot/package.json', 'mobile/app.json'],
+      ['ds-bot/package.json'],
       { BASE_REF: 'main', HEAD_REF: 'hotfix/0.4.2-native', IS_SAME_REPO: 'true' },
       {
         baseFiles: { 'ds-bot/package.json': basePkg },
@@ -668,8 +573,6 @@ describe('CI workflow separation and path classification', () => {
     )
     assert.equal(depHotfix.hotfix, 'true')
     assert.equal(depHotfix.app_package_full, 'true')
-    assert.equal(depHotfix.mobile_ios, 'true')
-    assert.equal(depHotfix.mobile_android, 'true')
   })
 
   it('keeps push to dev Linux-only and fast, falls back to full when BEFORE is missing or test.yml changes, and keeps push to main off Windows/macOS runners', () => {
@@ -720,7 +623,5 @@ describe('CI workflow separation and path classification', () => {
     assert.equal(mainPkgPush.app_package_full, 'false')
     assert.equal(mainPkgPush.app_package_macos_x64, 'false')
     assert.equal(mainPkgPush.app_package_linux, 'true')
-    assert.equal(mainPkgPush.mobile_ios, 'false')
-    assert.equal(mainPkgPush.mobile_android, 'false')
   })
 })

@@ -170,14 +170,9 @@ DSH Desktop 和桌面应用各做一遍。
 | 13.5 | 关闭窗口，再从托盘或 Dock 重新打开；最后从托盘选「退出 DS Bot」 | 第一次关窗提示留在托盘继续运行，确认后窗口隐藏、引擎照常；点 Dock 图标或托盘「打开 DS Bot」窗口回来；托盘「退出 DS Bot」才完全退出 | |
 | 13.6 | 装上一个发布版本的 App 并打开，等新版提示后点「下载」 | 打开这次 Release 的发布页；应用不自己安装新版 | |
 
-## 14. 手机 App（Android）
-
-APK 用上传密钥签名，密钥放在仓库的 `ANDROID_KEYSTORE_BASE64`、`ANDROID_KEYSTORE_PASSWORD`、`ANDROID_KEY_ALIAS` 三个 secret 里。以后的每个 APK 都要用同一把密钥，否则 Android 不让覆盖安装。缺 secret 时 Release 的「Phone app (Android)」任务会失败。
+## 14. 桌面手机配对
 
 | # | 步骤 | 期望 | 结果 |
 |---|---|---|---|
-| 14.1 | 发布 Release，等工作流传完文件 | Release 里有 `DS-Bot-<版本>-android.apk`，下载表里有 Android 一行 | |
-| 14.2 | 在电脑的 DS Bot 里打开 设置 → Connect → Phone，打开「手机访问」 | 服务器是 `wss://relay.dsbot.app/v1/link`，状态变成已开 | |
-| 14.3 | 在一台没装过 DS Bot 的 Android 手机上，从 Release 页下载 APK 并安装，打开后用相机扫电脑上的二维码 | 能装上；扫码后配对成功，进入团队 | |
-| 14.4 | 关掉 Wi-Fi，用移动数据给一个 Bot 发消息；打开一张聊天里的照片 | 收到回复；照片先显示预览，点开后显示原图 | |
-| 14.5 | 装着上一个发布版本的 APK 时，装这一版 | 直接覆盖安装，配对还在 | |
+| 14.1 | 在桌面应用打开设置 → 连接 → 手机，开启手机访问并生成配对码 | 默认服务器为 `wss://relay.dsbot.app/v1/link`，配对页显示二维码 | |
+| 14.2 | 用已有的兼容客户端配对，再从桌面已配对设备列表撤销 | 客户端配对后可访问，撤销后失去访问权限 | |

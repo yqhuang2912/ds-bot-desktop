@@ -7,7 +7,7 @@ import { join } from 'node:path'
 import { test } from 'node:test'
 import { fileURLToPath } from 'node:url'
 import YAML from 'yaml'
-import { checksums, copyName, downloadBlock, formatSize, missingPackages, PACKAGES, packageName, parseExternalPackageSpec, withDownloads } from '../scripts/release-notes.mjs'
+import { checksums, copyName, downloadBlock, formatSize, missingPackages, PACKAGES, packageName, withDownloads } from '../scripts/release-notes.mjs'
 
 const script = fileURLToPath(new URL('../scripts/release-notes.mjs', import.meta.url))
 const read = file => readFileSync(new URL(file, import.meta.url), 'utf8')
@@ -22,7 +22,6 @@ test('the packages carry the names electron-builder gives them, and copies drop 
     'DS-Bot-0.2.3-mac-x64.zip',
     'DS-Bot-0.2.3-linux-x86_64.AppImage',
     'DS-Bot-0.2.3-linux-amd64.deb',
-    'DS-Bot-0.2.3-android.apk',
   ])
   assert.deepEqual(PACKAGES.map(copyName), [
     'DS-Bot-win-x64.exe',
@@ -30,7 +29,6 @@ test('the packages carry the names electron-builder gives them, and copies drop 
     'DS-Bot-mac-x64.zip',
     'DS-Bot-linux-x86_64.AppImage',
     'DS-Bot-linux-amd64.deb',
-    'DS-Bot-android.apk',
   ])
 })
 
@@ -39,17 +37,16 @@ test('sizes are whole megabytes, as GitHub shows them', () => {
   assert.equal(formatSize(10), '1 MB')
 })
 
-test('the table lists Windows first, then macOS, Linux and Android, and says which files are not for download', () => {
+test('the table lists Windows first, then macOS and Linux, and says which files are not for download', () => {
   const sizes = Object.fromEntries(names('0.2.3').map((name, index) => [name, (index + 1) * 100 * MB]))
   const block = downloadBlock({ version: '0.2.3', sizes })
   const rows = block.split('\n').filter(line => line.startsWith('| ') && !line.startsWith('| System'))
-  assert.equal(rows.length, 6)
+  assert.equal(rows.length, 5)
   assert.match(rows[0], /^\| \*\*Windows 10\/11 \(64-bit \/ 64 位\)\*\*<br>Double-click to install \/ 双击安装 \| \[DS-Bot-0\.2\.3-win-x64\.exe\]\(https:\/\/github\.com\/Fei-Craft\/DS-Bot\/releases\/download\/v0\.2\.3\/DS-Bot-0\.2\.3-win-x64\.exe\) \| 100 MB \|$/u)
   assert.match(rows[1], /^\| macOS, Apple chip .*mac-arm64\.zip.*\| 200 MB \|$/u)
   assert.match(rows[2], /^\| macOS, Intel .*mac-x64\.zip.*\| 300 MB \|$/u)
   assert.match(rows[3], /^\| Linux, AppImage .*linux-x86_64\.AppImage.*\| 400 MB \|$/u)
   assert.match(rows[4], /^\| Linux, deb .*linux-amd64\.deb.*\| 500 MB \|$/u)
-  assert.match(rows[5], /^\| Android \(phone app \/ 手机 App\) .*android\.apk.*\| 600 MB \|$/u)
   assert.match(block, /^## Download \/ 下载$/mu)
   assert.match(block, /The `\.blockmap`, `latest\*\.yml` and `ds-bot-\*\.tgz` files and the source code archives are for updates and the plugin/u)
   assert.match(block, /\[SHA256SUMS\.txt\]\(https:\/\/github\.com\/Fei-Craft\/DS-Bot\/releases\/download\/v0\.2\.3\/SHA256SUMS\.txt\)/u)
@@ -67,86 +64,27 @@ test('SHA256SUMS.txt lists each present package under both of its names and omit
   const hashes = Object.fromEntries(names('0.2.3').map((name, index) => [name, String(index).repeat(64)]))
   const lines = checksums('0.2.3', hashes).split('\n')
   assert.equal(lines.pop(), '')
-  assert.equal(lines.length, 12)
+  assert.equal(lines.length, 10)
   assert.equal(lines[0], `${'0'.repeat(64)}  DS-Bot-0.2.3-win-x64.exe`)
   assert.equal(lines[1], `${'0'.repeat(64)}  DS-Bot-win-x64.exe`)
   assert.equal(lines[9], `${'4'.repeat(64)}  DS-Bot-linux-amd64.deb`)
-  assert.equal(lines[11], `${'5'.repeat(64)}  DS-Bot-android.apk`)
 
   const partialHashes = { ...hashes }
-  delete partialHashes['DS-Bot-0.2.3-android.apk']
   delete partialHashes['DS-Bot-0.2.3-mac-x64.zip']
   const partialSums = checksums('0.2.3', partialHashes)
-  assert.doesNotMatch(partialSums, /android\.apk|mac-x64\.zip|undefined/u)
+  assert.doesNotMatch(partialSums, /mac-x64\.zip|undefined/u)
   assert.equal(partialSums.trim().split('\n').length, 8)
 })
 
 test('a missing package is named; optionalFiles excludes intentionally skipped or pending packages', () => {
   const present = ['DS-Bot-0.2.3-win-x64.exe', 'DS-Bot-0.2.3-win-x64.exe.blockmap', 'DS-Bot-mac-arm64.zip', 'DS-Bot-0.2.2-mac-x64.zip',
     'DS-Bot-0.2.3-linux-x86_64.AppImage', 'DS-Bot-0.2.3-linux-amd64.deb', 'latest.yml']
-  assert.deepEqual(missingPackages('0.2.3', present), ['DS-Bot-0.2.3-mac-arm64.zip', 'DS-Bot-0.2.3-mac-x64.zip', 'DS-Bot-0.2.3-android.apk'])
+  assert.deepEqual(missingPackages('0.2.3', present), ['DS-Bot-0.2.3-mac-arm64.zip', 'DS-Bot-0.2.3-mac-x64.zip'])
   assert.deepEqual(
-    missingPackages('0.2.3', present, { optionalFiles: ['mac-x64.zip', 'android.apk'] }),
+    missingPackages('0.2.3', present, { optionalFiles: ['mac-x64.zip'] }),
     ['DS-Bot-0.2.3-mac-arm64.zip'],
   )
   assert.deepEqual(missingPackages('0.2.3', names('0.2.3')), [])
-})
-
-test('reused external Android APK points at its historical release and pending macOS x64 displays a building placeholder', () => {
-  assert.deepEqual(parseExternalPackageSpec('android.apk=0.4.0:64000000'), {
-    file: 'android.apk',
-    version: '0.4.0',
-    size: 64_000_000,
-  })
-  assert.throws(() => parseExternalPackageSpec('unknown.bin=0.4.0'), /Unknown package key/u)
-
-  const sizes = {
-    'DS-Bot-0.4.2-win-x64.exe': 120 * MB,
-    'DS-Bot-0.4.2-mac-arm64.zip': 150 * MB,
-    'DS-Bot-0.4.2-linux-x86_64.AppImage': 140 * MB,
-    'DS-Bot-0.4.2-linux-amd64.deb': 130 * MB,
-  }
-  const block = downloadBlock({
-    version: '0.4.2',
-    sizes,
-    externalPackages: { 'android.apk': { version: '0.4.0', size: 62 * MB } },
-    pendingPackages: ['mac-x64.zip'],
-  })
-  assert.match(
-    block,
-    /\| macOS, Intel \| Building… \/ 构建中… \| — \|/u,
-  )
-  assert.match(
-    block,
-    /\| Android \(phone app \/ 手机 App\) \| \[DS-Bot-0\.4\.0-android\.apk\]\(https:\/\/github\.com\/Fei-Craft\/DS-Bot\/releases\/download\/v0\.4\.0\/DS-Bot-0\.4\.0-android\.apk\) \*\(unchanged since v0\.4\.0 \/ 同 v0\.4\.0\)\* \| 62 MB \|/u,
-  )
-
-  // Versioned mirror URLs rewrite /v0.4.2 -> /v0.4.0 for reused packages so they never 404.
-  const withVersionedMirror = downloadBlock({
-    version: '0.4.2',
-    sizes,
-    mirror: 'https://mirror.example/ds-bot/v0.4.2/',
-    externalPackages: { 'android.apk': { version: '0.4.0', size: 62 * MB } },
-    pendingPackages: ['mac-x64.zip'],
-  })
-  assert.match(
-    withVersionedMirror,
-    /DS-Bot-0\.4\.0-android\.apk: \[Mirror \/ 国内镜像\]\(https:\/\/mirror\.example\/ds-bot\/v0\.4\.0\/DS-Bot-0\.4\.0-android\.apk\) · \[GitHub\]\(https:\/\/github\.com\/Fei-Craft\/DS-Bot\/releases\/download\/v0\.4\.0\/DS-Bot-0\.4\.0-android\.apk\)/u,
-  )
-  assert.doesNotMatch(withVersionedMirror, /v0\.4\.2\/DS-Bot-0\.4\.0-android\.apk/u)
-
-  // Flat mirror URLs (without version segment) keep their base intact.
-  const withFlatMirror = downloadBlock({
-    version: '0.4.2',
-    sizes,
-    mirror: 'https://dl.dsbot.app',
-    externalPackages: { 'android.apk': { version: '0.4.0', size: 62 * MB } },
-    pendingPackages: ['mac-x64.zip'],
-  })
-  assert.match(
-    withFlatMirror,
-    /DS-Bot-0\.4\.0-android\.apk: \[Mirror \/ 国内镜像\]\(https:\/\/dl\.dsbot\.app\/DS-Bot-0\.4\.0-android\.apk\)/u,
-  )
 })
 
 test('the table goes on top of the notes, and a second run replaces it', () => {
@@ -187,7 +125,7 @@ test('the script hashes and copies the packages and prints the notes', (t) => {
   }
 })
 
-test('two-stage release manifest workflow: primary release skips Android + marks macOS x64 pending, then macOS x64 merges idempotently', (t) => {
+test('two-stage release manifest workflow: primary release marks macOS x64 pending, then macOS x64 merges idempotently', (t) => {
   const work = mkdtempSync(join(tmpdir(), 'ds-bot-release-merge-'))
   t.after(() => { rmSync(work, { recursive: true, force: true }) })
   const primaryFrom = join(work, 'primary-packages')
@@ -204,7 +142,7 @@ test('two-stage release manifest workflow: primary release skips Android + marks
   writeFileSync(join(work, 'notes.md'), '### Fixed\n\n- Hotfix item\n')
   const env = { ...process.env, GITHUB_REPOSITORY: '', MIRROR_BASE: '' }
 
-  // Stage 1: primary downloads job with skipped Android APK (reused from 0.4.1) and pending mac-x64.zip.
+  // Stage 1: primary downloads job with pending mac-x64.zip.
   const stage1 = spawnSync(process.execPath, [
     script,
     '0.4.2',
@@ -212,14 +150,12 @@ test('two-stage release manifest workflow: primary release skips Android + marks
     primaryTo,
     join(work, 'notes.md'),
     '--pending', 'mac-x64.zip',
-    '--external-package', 'android.apk=0.4.1:65000000',
     '--write-manifest', manifestPath,
   ], { encoding: 'utf8', env })
   assert.equal(stage1.status, 0, stage1.stderr)
   assert.match(stage1.stdout, /Building… \/ 构建中…/u)
-  assert.match(stage1.stdout, /releases\/download\/v0\.4\.1\/DS-Bot-0\.4\.1-android\.apk/u)
   const stage1Sums = readFileSync(join(primaryTo, 'SHA256SUMS.txt'), 'utf8')
-  assert.doesNotMatch(stage1Sums, /mac-x64\.zip|android\.apk/u)
+  assert.doesNotMatch(stage1Sums, /mac-x64\.zip/u)
   assert.match(stage1Sums, /DS-Bot-0\.4\.2-mac-arm64\.zip/u)
 
   // Stage 2: async macOS x64 finishes and merges into manifest + existing release body.
@@ -236,7 +172,6 @@ test('two-stage release manifest workflow: primary release skips Android + marks
   assert.equal(stage2.status, 0, stage2.stderr)
   assert.doesNotMatch(stage2.stdout, /Building…/u)
   assert.match(stage2.stdout, /releases\/download\/v0\.4\.2\/DS-Bot-0\.4\.2-mac-x64\.zip/u)
-  assert.match(stage2.stdout, /releases\/download\/v0\.4\.1\/DS-Bot-0\.4\.1-android\.apk/u)
   assert.equal(stage2.stdout.split('## Download / 下载').length, 2, 'download table must be replaced idempotently')
   assert.ok(stage2.stdout.endsWith('### Fixed\n\n- Hotfix item\n'))
 
@@ -253,13 +188,12 @@ test('two-stage release manifest workflow: primary release skips Android + marks
   assert.equal(stage2Repeat.status, 0, stage2Repeat.stderr)
   assert.equal(stage2Repeat.stdout, stage2.stdout)
 
-  // Stage 2 SHA256SUMS.txt contains all 5 built desktop packages (including mac-x64) and still omits reused Android.
+  // Stage 2 SHA256SUMS.txt contains all 5 built desktop packages (including mac-x64).
   const stage2Sums = readFileSync(join(x64To, 'SHA256SUMS.txt'), 'utf8')
   const x64Hash = createHash('sha256').update('intel mac bundle').digest('hex')
   assert.ok(stage2Sums.includes(`${x64Hash}  DS-Bot-0.4.2-mac-x64.zip\n`))
   assert.ok(stage2Sums.includes(`${x64Hash}  DS-Bot-mac-x64.zip\n`))
   assert.ok(stage2Sums.includes('DS-Bot-0.4.2-win-x64.exe\n'))
-  assert.doesNotMatch(stage2Sums, /android\.apk/u)
 })
 
 test('the script stops when a package is missing, so the release is not marked Latest', (t) => {
@@ -273,7 +207,7 @@ test('the script stops when a package is missing, so the release is not marked L
 
 // A releases/latest link must never reach a release before primary builds + npm publish finish,
 // while macOS x64 runs asynchronously and refreshes checksums/notes after downloads succeeds.
-test('release.yml marks Latest after primary builds + publish, decouples macOS x64 async upload, gates Milestone, and skips unchanged Android', () => {
+test('release.yml marks Latest after primary builds + publish, decouples macOS x64 async upload, gates Milestone', () => {
   const workflow = YAML.parse(read('../../.github/workflows/release.yml'))
   const runs = job => (job.steps ?? []).map(step => step.run ?? '').join('\n')
   const latest = Object.entries(workflow.jobs).filter(([, job]) => /gh release edit "\$TAG" --latest/u.test(runs(job)))
@@ -287,7 +221,7 @@ test('release.yml marks Latest after primary builds + publish, decouples macOS x
   }
 
   // Primary producers must all finish before downloads marks Latest.
-  for (const primary of ['validate', 'publish', 'app-windows', 'app-macos-arm64', 'app-linux', 'app-android']) {
+  for (const primary of ['validate', 'publish', 'app-windows', 'app-macos-arm64', 'app-linux']) {
     assert.ok(before(name).has(primary), `${name} must come after ${primary}`)
   }
 
@@ -308,21 +242,12 @@ test('release.yml marks Latest after primary builds + publish, decouples macOS x
   assert.equal(workflow.jobs.downloads.permissions?.contents, 'write')
   assert.equal(workflow.jobs['downloads-macos-x64'].permissions?.contents, 'write')
 
-  // validate checks Milestone (with hotfix trailer scoped to current release commits only, never HEAD^1),
-  // streams filtered release JSON via stdin (avoiding Linux 128 KiB MAX_ARG_STRLEN), verifies ancestor tags,
-  // excludes generated release-notes metadata, and computes build_android.
+  // Scope release milestone checks and hotfix trailers to the current release.
   const validateRuns = runs(workflow.jobs.validate)
   assert.match(validateRuns, /check-release-milestone\.mjs/u)
   assert.match(validateRuns, /Hotfix-Release:/u)
   assert.match(validateRuns, /HEAD\^1\.\.HEAD/u)
   assert.doesNotMatch(validateRuns, /git log -n 2/u, 'validate must never inspect HEAD^1 history for hotfix trailers')
-  assert.match(validateRuns, /--jq '\[/u)
-  assert.match(validateRuns, /readFileSync\(0/u, 'android-scope must read filtered release JSON via stdin, not argv')
-  assert.match(validateRuns, /merge-base --is-ancestor/u)
-  assert.match(validateRuns, /release-notes\(-generated\\\.js\|\\\.json\)/u)
-  assert.ok(workflow.jobs.validate.outputs?.build_android)
-  assert.match(String(workflow.jobs['app-android'].if || ''), /needs\.validate\.outputs\.build_android == 'true'/u)
-  assert.ok(workflow.on.workflow_dispatch?.inputs?.force_android)
 
   // No app build job may attach assets directly to the GitHub release before publish succeeds.
   for (const [other, cfg] of Object.entries(workflow.jobs)) {

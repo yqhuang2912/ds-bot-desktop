@@ -16,7 +16,6 @@
 |---|---|---|
 | `ds-bot/` | [ds-bot/README.md](../ds-bot/README.md) | 核心 DSH 插件：服务端宿主（`src/host/`）、浏览器界面（`src/client/` → `client.js`）、`auto` 搜索（`web-search.js`） |
 | `app/` | [app/README.md](../app/README.md) | 独立桌面应用（Windows / macOS / Linux Electron 壳、锁定 DSH 引擎、首次启动与导入、自动更新） |
-| `mobile/` | [mobile/README.md](../mobile/README.md) | Expo React Native 手机 App（iOS / Android）与浏览器远程导出 |
 | `link/` | [link/README.md](../link/README.md) | 端到端加密（Noise IK）连接协议与自建中转服务器 |
 | `browser-plugins/` | [browser-plugins/README.md](../browser-plugins/README.md) | 可选交互式浏览器后端（`refs` / `script` / `task`） |
 | `docker/` | [docker/README.md](../docker/README.md) · [README.dev.md](../docker/README.dev.md) | NAS / Linux 服务器 Docker 部署与容器化开发环境 |

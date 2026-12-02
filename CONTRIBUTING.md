@@ -151,7 +151,7 @@ The `@deepseek-ai/*` packages are peer dependencies: in a real install, the DSH 
 | `ds-bot/cordis.patch.yml` | The profile patch that the plugin brings |
 | `ds-bot/test/`, `ds-bot/dev/` | Unit tests, browser tests, mock model, test bench, smoke test, character generator and evaluation tools |
 | `app/` | Standalone desktop app (Electron main process, start window, import and move-data, auto-updates, installers) |
-| `mobile/`, `link/` | Mobile app (Expo React Native + browser remote export) and encrypted relay transport |
+| `link/` | Encrypted pairing protocol and relay transport |
 | `browser-plugins/`, `docker/` | Optional interactive browser plugins (`refs` / `script` / `task`) and Docker deployment |
 | `docs/` | [Docs index](docs/README.md), vision, UI standard, decided design plans and release checklist |
 

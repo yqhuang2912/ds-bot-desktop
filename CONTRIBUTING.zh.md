@@ -151,7 +151,7 @@ git -C deepseek-harness checkout dsh-v0.2.2-rc.5
 | `ds-bot/cordis.patch.yml` | 插件带的 profile patch |
 | `ds-bot/test/`、`ds-bot/dev/` | 单元测试、浏览器测试、模拟模型、测试台、冒烟测试、角色生成器与评测工具 |
 | `app/` | 独立桌面应用（Electron 主进程、启动窗口、导入与搬迁、自动更新、安装包构建） |
-| `mobile/`、`link/` | 手机 App（Expo React Native + 浏览器远程导出）与端到端加密中转协议 |
+| `link/` | 端到端加密配对协议与中转服务 |
 | `browser-plugins/`、`docker/` | 可选交互式浏览器插件（`refs` / `script` / `task`）与 Docker 部署配置 |
 | `docs/` | [文档导航](docs/README.md)、愿景、UI 标准、已定设计与发版真机检查 |
 
