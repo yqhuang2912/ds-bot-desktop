@@ -1142,38 +1142,14 @@ export function install(rt) {
     const { members, admin, name, notice, permission } = planRoomChange(room, patch, actorId)
 
     const changes = []
-    const names = ids => ids.map(member => liveBot(member)?.name).filter(Boolean).join(', ')
-    const added = members.filter(member => !room.members.includes(member))
-    const removed = room.members.filter(member => !members.includes(member))
-    if (added.length > 0) changes.push(`added ${names(added)}`)
-    // A deleted Bot still listed goes without a word.
-    if (names(removed) !== '') changes.push(`removed ${names(removed)}`)
-    // Atomically stop coordination works/calls/waits for removed members and notify upstream
-    // BEFORE dropping their group sessions.
-    const coordStopPromise = removed.length > 0
-      ? stopCoordWorks({
-          botIds: removed,
-          roomId: room.id,
-          reason: 'Member was removed from the group',
-          by: typeof actorId === 'string' ? actorId : 'user',
-        })
-      : undefined
-    // A member who leaves and comes back starts from a fresh look at the log.
-    const noteCleanups = []
-    for (const member of removed) {
-      if (room.seen) delete room.seen[member]
-      rt.forgetSessionChanges?.(room.sessions?.[member])
-      for (const segment of room.segments?.[member] ?? []) rt.forgetSessionChanges?.(segment.sessionId)
-      noteCleanups.push(rt.dropGroupSession(room, member))
-      rt.cancelMemberTasks?.(room, member, 'Member was removed from the group')
-      rt.goalMemberRemoved?.(room, member)
+    const updatesMembership = Array.isArray(patch.members) || (patch.add?.length ?? 0) > 0 || (patch.remove?.length ?? 0) > 0
+      || room.members.some(member => !members.includes(member))
+    if (!updatesMembership && admin !== (room.admin ?? null)) {
+      room.admin = admin
+      pruneMemberSupervisors(room)
+      changes.push(admin ? `made ${rt.botOf(admin).name} the admin` : 'removed the admin')
+      if (admin === null) rt.goalAdminCleared?.(room, 'no admin is assigned')
     }
-    const prevAdmin = room.admin ?? null
-    room.members = members
-    if (admin !== prevAdmin) changes.push(admin ? `made ${rt.botOf(admin).name} the admin` : 'removed the admin')
-    room.admin = admin
-    if (removed.length > 0 || admin !== prevAdmin) pruneMemberSupervisors(room)
-    if (prevAdmin !== null && admin === null) rt.goalAdminCleared?.(room, 'no admin is assigned')
     if (patch.mode !== undefined && patch.mode !== room.mode) {
       room.mode = patch.mode
       changes.push(patch.mode === 'admin' ? 'plain messages now go to the admin first' : 'every member now replies in turn')
@@ -1213,7 +1189,7 @@ export function install(rt) {
         delete room.named
       }
     }
-    if (!room.named) room.name = autoRoomName(room.members)
+    if (!room.named && !updatesMembership) room.name = autoRoomName(room.members)
     // The preset is written before its first await; the members' Sessions follow it.
     if (permission !== undefined && await rt.setRoomPermission(room, permission)) {
       changes.push(permission ? `every member now works with the ${permission} permissions here` : 'every member uses its own permissions again')
@@ -1235,32 +1211,83 @@ export function install(rt) {
         }
       }
     }
-    if (patch.memberSupervisor === undefined) await rt.save()
+    if (!updatesMembership && patch.memberSupervisor === undefined) await rt.save()
     else {
-      const { memberId, supervisorId } = patch.memberSupervisor
+      const noteCleanups = []
+      let coordStopPromise
+      let removed = []
+      let membershipChanged = false
+      let retitle = false
       await rt.save({ required: true, prepare: () => {
         const current = rt.roomOf(id)
         if (current === undefined) throw new Error('Unknown group chat')
-        planRoomChange(current, { memberSupervisor: patch.memberSupervisor }, actorId)
-        const memberSupervisors = { ...current.memberSupervisors, [memberId]: supervisorId }
+        const { members, admin } = planRoomChange(current, patch, actorId)
+        const added = members.filter(member => !current.members.includes(member))
+        removed = current.members.filter(member => !members.includes(member))
+        const prevAdmin = current.admin ?? null
+        const applyMembership = target => {
+          target.members = members.filter(member => liveBot(member))
+          const chosenAdmin = patch.admin === undefined ? (target.admin ?? null) : admin
+          target.admin = target.members.includes(chosenAdmin) ? chosenAdmin : null
+          if (patch.memberSupervisor !== undefined) {
+            const { memberId, supervisorId } = patch.memberSupervisor
+            target.memberSupervisors = { ...target.memberSupervisors, [memberId]: supervisorId }
+          }
+          pruneMemberSupervisors(target)
+          if (!target.named) target.name = autoRoomName(target.members)
+        }
+        const next = { ...current }
+        applyMembership(next)
+        if (removed.length > 0 && next.goal !== undefined) {
+          next.goal = structuredClone(next.goal)
+          for (const member of removed) rt.goalMemberRemoved?.(next, member)
+        }
+        const sessionState = rt.groupSessionDropSnapshot(next, removed)
+        const names = ids => ids.map(member => liveBot(member)?.name).filter(Boolean).join(', ')
+        const removedNames = names(removed)
+        if (added.length > 0) changes.unshift(`added ${names(added)}`)
+        if (removedNames !== '') changes.push(`removed ${removedNames}`)
+        if (admin !== prevAdmin) changes.push(admin ? `made ${rt.botOf(admin).name} the admin` : 'removed the admin')
+        membershipChanged = added.length > 0 || removed.length > 0
         return {
-          snapshot: { rooms: { ...state.rooms, [current.id]: { ...current, memberSupervisors } } },
+          snapshot: { ...sessionState, rooms: { ...state.rooms, [current.id]: next } },
           commit: () => {
-            current.memberSupervisors = memberSupervisors
-            pruneMemberSupervisors(current)
+            if (state.rooms[current.id] !== current) return
+            if (removed.length > 0) {
+              coordStopPromise = stopCoordWorks({
+                botIds: removed, roomId: current.id, reason: 'Member was removed from the group',
+                by: typeof actorId === 'string' ? actorId : 'user',
+              })
+              for (const member of removed) {
+                if (current.seen) delete current.seen[member]
+                rt.forgetSessionChanges?.(current.sessions?.[member])
+                for (const segment of current.segments?.[member] ?? []) rt.forgetSessionChanges?.(segment.sessionId)
+                noteCleanups.push(rt.dropGroupSession(current, member))
+                rt.cancelMemberTasks?.(current, member, 'Member was removed from the group')
+                rt.goalMemberRemoved?.(current, member)
+              }
+            }
+            const previousName = current.name
+            const previousAdmin = current.admin ?? null
+            applyMembership(current)
+            if (previousAdmin !== null && current.admin === null && rt.goalAdminCleared?.(current, 'no admin is assigned')) {
+              void rt.save().catch(() => {})
+            }
+            retitle = current.name !== previousName
           },
         }
       } })
+      if (coordStopPromise !== undefined) await coordStopPromise.catch(() => {})
+      if (noteCleanups.length > 0) await Promise.allSettled(noteCleanups)
+      for (const member of removed) {
+        await rt.stopMemberRoomTasks?.(room.id, member, 'removed from group')
+          .catch(error => rt.warn('ds-bot: stopping group tasks for removed member %s in %s failed: %s', member, room.name, error))
+        await rt.reconcileStoppedRoomTask?.(room.id, member)
+          .catch(error => rt.warn('ds-bot: reconciling group batch for removed member %s in %s failed: %s', member, room.name, error))
+      }
+      if (retitle) await retitleRoom(room)
+      if (membershipChanged) await rt.selectRoomSession?.(rt.sessionOfRoom(room), room)
     }
-    if (coordStopPromise !== undefined) await coordStopPromise.catch(() => {})
-    if (noteCleanups.length > 0) await Promise.allSettled(noteCleanups)
-    for (const member of removed) {
-      await rt.stopMemberRoomTasks?.(room.id, member, 'removed from group')
-        .catch(error => rt.warn('ds-bot: stopping group tasks for removed member %s in %s failed: %s', member, room.name, error))
-      await rt.reconcileStoppedRoomTask?.(room.id, member)
-        .catch(error => rt.warn('ds-bot: reconciling group batch for removed member %s in %s failed: %s', member, room.name, error))
-    }
-    if (added.length > 0 || removed.length > 0) await rt.selectRoomSession?.(rt.sessionOfRoom(room), room)
     return { room, changes }
   }
 

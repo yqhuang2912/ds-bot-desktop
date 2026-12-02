@@ -1179,6 +1179,25 @@ export function install(rt) {
   )
   const roomsOf = botId => (botId === undefined ? [] : Object.values(state.rooms).filter(room => Array.isArray(room?.members) && room.members.includes(botId)))
   const groupSessionsOf = botId => Object.values(state.rooms).map(room => room.sessions?.[botId]).filter(Boolean)
+  const groupSessionStateFields = ['switching', 'questions', 'views', 'closedCards', 'closedCardSeqs']
+  const groupSessionDropSnapshot = (room, botIds) => {
+    if (botIds.length === 0) return {}
+    const sessions = botIds.map(botId => room.sessions?.[botId]).filter(Boolean)
+    const segments = botIds.flatMap(botId => room.segments?.[botId] ?? []).map(segment => segment?.sessionId).filter(Boolean)
+    for (const field of ['seen', 'memberDirs', 'sessions', 'segments']) {
+      if (room[field] === undefined) continue
+      room[field] = { ...room[field] }
+      for (const botId of botIds) delete room[field][botId]
+    }
+    const snapshot = {}
+    for (const field of groupSessionStateFields) {
+      const ids = field === 'switching' ? [...sessions, ...segments] : sessions
+      if (state[field] === undefined || !ids.some(id => Object.hasOwn(state[field], id))) continue
+      snapshot[field] = { ...state[field] }
+      for (const id of ids) delete snapshot[field][id]
+    }
+    return snapshot
+  }
   const dropGroupSession = (room, botId) => {
     rt.clearGroupPresented?.(room.id, botId)
     if (room.memberDirs !== undefined) delete room.memberDirs[botId]
@@ -1201,11 +1220,9 @@ export function install(rt) {
     const notesDeleted = segIds.length > 0 ? deleteSegmentNotes(segIds) : Promise.resolve()
     if (room.segments !== undefined) delete room.segments[botId]
     if (sessionId === undefined) return notesDeleted
-    delete state.switching[sessionId]
-    if (state.questions !== undefined) delete state.questions[sessionId]
-    if (state.views !== undefined) delete state.views[sessionId]
-    if (state.closedCards !== undefined) delete state.closedCards[sessionId]
-    if (state.closedCardSeqs !== undefined) delete state.closedCardSeqs[sessionId]
+    for (const field of groupSessionStateFields) {
+      if (state[field] !== undefined) delete state[field][sessionId]
+    }
     groupOwners.delete(sessionId)
     rt.cancelApprovals?.(sessionId)
     rt.renewMemory?.(sessionId)
@@ -1280,7 +1297,7 @@ export function install(rt) {
     botOf, roomOf, isMain, chatOf, sessionOfRoom, selfOf, isBotSession, isTeamSession,
     chatOwners, taskOwners, groupOwners, roomOwners, pastOwners,
     cacheAffinityOf, setCacheAffinity, forgetCacheAffinity,
-    groupSessionsOf, roomsOf, dropGroupSession, retireGroupSession, findBot, findRooms, isAdminOf,
+    groupSessionsOf, roomsOf, dropGroupSession, groupSessionDropSnapshot, retireGroupSession, findBot, findRooms, isAdminOf,
   })
 }
 

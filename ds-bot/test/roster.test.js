@@ -712,6 +712,99 @@ test('a task group saves a member supervisor by stable ID without changing the o
   }
 })
 
+test('a failed group member removal keeps the member, session and supervisor through later saves', async (t) => {
+  const lead = { id: 'lead', sessionId: 'lead', name: 'Lead', role: '', instructions: '', createdAt: 4 }
+  const task = {
+    id: 'task', name: 'Task', named: true, members: ['m1', 'w1', lead.id], admin: 'm1', mode: 'admin',
+    taskGroup: true, sessions: { [lead.id]: 'lead-in-task' }, seen: { [lead.id]: 3 },
+  }
+  const other = { ...task, id: 'other', name: 'Other', sessions: {}, seen: {} }
+  const home = mkdtempSync(join(tmpdir(), 'ds-bot-member-removal-'))
+  t.after(() => rmSync(home, { recursive: true, force: true, maxRetries: 5 }))
+  const options = { home, keepHome: true }
+  const first = start({
+    ...TEAM_WITH_PART, bots: { ...TEAM_WITH_PART.bots, [lead.id]: lead }, rooms: { task, other },
+  }, options)
+  const path = join(home, 'state.json')
+  const saved = () => JSON.parse(readFileSync(path, 'utf8'))
+  let before
+  try {
+    for (const [room, supervisorId] of [[task, lead.id], [other, 'm1']]) {
+      const reply = await first.call('update-room', { id: room.id, memberSupervisor: { memberId: 'w1', supervisorId } })
+      assert.equal(reply.ok, true)
+    }
+    before = saved().rooms
+    const rename = fsp.rename
+    let injected = 0
+    try {
+      fsp.rename = (from, to) => {
+        if (to === path && injected === 0 && !JSON.parse(readFileSync(from, 'utf8')).rooms.task.members.includes(lead.id)) {
+          injected += 1
+          return Promise.reject(Object.assign(new Error('member removal write failed'), { code: 'EIO' }))
+        }
+        return rename(from, to)
+      }
+      syncBuiltinESMExports()
+      const failure = await first.call('update-room', { id: task.id, remove: [lead.id] })
+      assert.equal(failure.ok, false)
+      assert.match(failure.error.message, /member removal write failed/)
+      assert.equal(injected, 1)
+    } finally {
+      fsp.rename = rename
+      syncBuiltinESMExports()
+    }
+    assert.deepEqual(saved().rooms, before)
+    assert.deepEqual(rt.roomOf(task.id).members, before.task.members)
+    assert.deepEqual(rt.roomOf(task.id).memberSupervisors, before.task.memberSupervisors)
+    assert.equal(rt.roomOf(task.id).sessions[lead.id], 'lead-in-task')
+    const announcement = await first.call('update-room', { id: task.id, notice: 'New notice' })
+    assert.equal(announcement.ok, true)
+    assert.deepEqual(saved().rooms, { ...before, task: { ...before.task, notice: 'New notice' } })
+  } finally {
+    await first.stop()
+  }
+  const restarted = start(undefined, options)
+  try {
+    const state = (await restarted.call('state', {})).value
+    const reloaded = state.rooms.find(room => room.id === task.id)
+    assert.deepEqual(reloaded.members, before.task.members)
+    assert.deepEqual(reloaded.memberSupervisors, before.task.memberSupervisors)
+    assert.equal(reloaded.notice, 'New notice')
+    const rename = fsp.rename
+    const replacing = Promise.withResolvers()
+    const release = Promise.withResolvers()
+    try {
+      fsp.rename = async (from, to) => {
+        if (to === path && !JSON.parse(readFileSync(from, 'utf8')).rooms.task.members.includes(lead.id)) {
+          replacing.resolve()
+          await release.promise
+        }
+        return rename(from, to)
+      }
+      syncBuiltinESMExports()
+      const removal = restarted.call('update-room', { id: task.id, members: ['m1', 'w1'] })
+      await Promise.race([replacing.promise, removal.then(() => assert.fail('Removal completed before the write was released'))])
+      const announcement = rt.updateRoom(task.id, { notice: 'Edit during removal' })
+      release.resolve()
+      const [removed] = await Promise.all([removal, announcement])
+      assert.equal(removed.ok, true)
+    } finally {
+      release.resolve()
+      fsp.rename = rename
+      syncBuiltinESMExports()
+    }
+    const disk = saved()
+    assert.deepEqual(disk.rooms.task.members, ['m1', 'w1'])
+    assert.equal(disk.rooms.task.notice, 'Edit during removal')
+    assert.equal(Object.hasOwn(disk.rooms.task, 'memberSupervisors'), false)
+    assert.equal(disk.rooms.task.sessions?.[lead.id], undefined)
+    assert.deepEqual(disk.rooms.other, before.other)
+    assert.equal(disk.bots[lead.id].id, lead.id)
+  } finally {
+    await restarted.stop()
+  }
+})
+
 test('an existing team can remove its last Main Bot, reload, and explicitly appoint a Main Bot again', async (t) => {
   const { mainBotIds, ...legacy } = TEAM_WITH_PART
   const task = { id: 'task', name: 'Task', named: true, members: ['m1', 'w1'], admin: 'w1', mode: 'admin', taskGroup: true }
