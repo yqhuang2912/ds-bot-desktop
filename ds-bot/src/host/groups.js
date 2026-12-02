@@ -3941,6 +3941,11 @@ export function install(rt) {
   // ---------------------------------------------------------------------------
   // Posting into a room, late replies/failures, step flushing, stopping.
 
+  const canDelegateRoomWork = (room, senderId, targetId) => room?.taskGroup === true
+    && room.members.includes(senderId) && room.members.includes(targetId)
+    && (room.admin === senderId || (targetId !== room.admin && room.memberSupervisors?.[targetId] === senderId))
+  rt.canDelegateRoomWork = canDelegateRoomWork
+
   async function postToRoom(room, sender, text, extra = {}, files = []) {
     const { imOrigin, callerOrigin, ...postExtra } = extra
     const presented = presentedFiles(postExtra.presented)
@@ -3973,7 +3978,8 @@ export function install(rt) {
       : undefined
     if (postExtra.delegation) {
       const { speakers } = openingCall(room, { ...postExtra, botId: sender.id, text })
-      if (rt.roomOf(room.id) !== room || speakers.length !== 1) return { targetUnavailable: true }
+      if (rt.roomOf(room.id) !== room || speakers.length !== 1
+        || !canDelegateRoomWork(room, sender.id, speakers[0].id)) return { targetUnavailable: true }
       let opened
       try {
         opened = openRoomCall(room, sender.id, speakers, {

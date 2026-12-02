@@ -79753,6 +79753,7 @@ function DelegationRow({ work, bot, actions }) {
     (0, import_react95.createElement)("div", { className: "bt-task-progress" }, work.waitingForResult ? t("Waiting for the result") : t("Wait ended")),
     (0, import_react95.createElement)("div", { className: "bt-task-goal" }, t("Goal: {goal}", { goal: work.goal })),
     (0, import_react95.createElement)("div", { className: "bt-task-goal" }, t("Acceptance criteria: {criteria}", { criteria: work.acceptanceCriteria })),
+    work.result ? (0, import_react95.createElement)("div", { className: "bt-task-result" }, (0, import_react95.createElement)("strong", null, t("Result")), " ", work.result) : null,
     work.canContinue ? (0, import_react95.createElement)(
       "div",
       { className: "bt-task-actions" },

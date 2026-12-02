@@ -231,7 +231,7 @@ export function install(rt) {
     if (delegation && (posted?.coordinationUnavailable || posted?.cycle || posted?.targetUnavailable)) {
       if (request !== undefined) request.unsent = true
       if (posted.cycle) return `Not sent: ${target.name} is already waiting for your result.`
-      if (posted.targetUnavailable) return `Not sent: ${target.name} is no longer available in "${room.name}".`
+      if (posted.targetUnavailable) return `Not sent: ${target.name} is no longer available for that assignment in "${room.name}".`
       return delegationNotSaved(room, target)
     }
     rt.markExplicitRoomCall?.(callerExchangeId, target.id)
@@ -632,7 +632,7 @@ export function install(rt) {
     parameters: {
       to: { type: 'string', required: true, description: 'Exact Bot name from list_bots' },
       goal: { type: 'string', required: true, description: 'Self-contained task to execute or specific question to answer; the other Bot cannot see this conversation' },
-      acceptance_criteria: { type: 'string', description: 'For a task-group assignment, the conditions the result must meet. Preserve any exact text or constraints given by the user.' },
+      acceptance_criteria: { type: 'string', description: 'Required when assigning work as a task-group admin or to your direct report in the current task group. State what the result must meet and preserve exact user requirements.' },
       follow_up_to: { type: 'string', description: 'For a distinct task prompted by a completed result, cite the reference in this turn (e.g. W7 in chat, G12 in a group). Acknowledgements are not follow-ups.' },
       deliver_to: {
         type: 'string',
@@ -667,7 +667,7 @@ export function install(rt) {
         refuse('Background tasks in a group chat cannot call delegate_work directly. Finish your work and mention @Name in your final reply so it goes to the group.')
       }
       const room = rt.roomOf(rt.groupOwners.get(exec.agent?.id)?.roomId)
-      const formalAssignment = room?.taskGroup === true && room.admin === sender.id
+      const formalAssignment = rt.canDelegateRoomWork(room, sender.id, target.id)
       const criteria = formalAssignment && typeof args.acceptance_criteria === 'string' ? args.acceptance_criteria.trim() : ''
       if (formalAssignment && criteria === '') refuse('Specify acceptance_criteria for this task-group assignment: what must the result meet?')
       const deliverTo = args.deliver_to === 'user' || args.reply_to === 'user' ? 'user' : 'me'

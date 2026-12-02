@@ -118,6 +118,7 @@ function DelegationRow({ work, bot, actions }) {
     h('div', { className: 'bt-task-progress' }, work.waitingForResult ? t('Waiting for the result') : t('Wait ended')),
     h('div', { className: 'bt-task-goal' }, t('Goal: {goal}', { goal: work.goal })),
     h('div', { className: 'bt-task-goal' }, t('Acceptance criteria: {criteria}', { criteria: work.acceptanceCriteria })),
+    work.result ? h('div', { className: 'bt-task-result' }, h('strong', null, t('Result')), ' ', work.result) : null,
     work.canContinue ? h('div', { className: 'bt-task-actions' },
       h('button', { type: 'button', className: 'bt-soft bt-soft-sm', disabled: busy, onClick: continueWork }, t('Continue'))) : null)
 }
