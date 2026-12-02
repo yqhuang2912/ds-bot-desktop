@@ -416,7 +416,6 @@ export function install(rt) {
     learningSettled: rt.learningSettledView(),
     connectors: rt.connectorsView(),
     capabilityStatuses: rt.capabilityStatusesView(),
-    phone: rt.phoneView(),
     api: rt.apiView?.() ?? null,
     imStatus: rt.imStatusView?.() ?? {},
     imVia: rt.imViaView?.() ?? {},
@@ -433,7 +432,7 @@ export function install(rt) {
     // so they ride on live() to reconcile unchanged-revision polls.
     browserHolds: rt.browserChannel?.holdSnapshot?.() ?? {},
     // Everything across the team that waits on the user (inbox.js): one list for the
-    // sidebar, the inbox page, the phone and notifications.
+    // sidebar, the inbox page and notifications.
     inbox: rt.inboxView?.() ?? null,
     // Plugin runtime summary (active slots, restart status, installed count) updates
     // asynchronously as slots reconcile, so it rides on live().
@@ -689,7 +688,7 @@ export function install(rt) {
             if (body.live === answer.key) return ok({ revision: state.revision, unchanged: true, liveKey: answer.key })
             return ok({ revision: state.revision, unchanged: true, liveKey: answer.key, ...liveValue })
           }
-          // A phone asks for photos by reference and fetches each once (`avatar`).
+          // A client may ask for photos by reference and fetches each once (`avatar`).
           const out = { ...view(), liveKey: answer.key, ...liveValue }
           return ok(body.avatars === 'ref' ? rt.slimAvatars(out) : out)
         }
@@ -1187,11 +1186,6 @@ export function install(rt) {
         case 'mail-sign-in-code':
           await rt.load()
           return ok(await rt.connectorEndpoint(endpoint, body))
-        case 'phone-set':
-        case 'phone-pair':
-        case 'phone-pair-cancel':
-        case 'phone-remove':
-          return ok(await rt.phoneEndpoint(endpoint, body))
         case 'api-set':
         case 'api-token-create':
         case 'api-token-update':
@@ -1227,7 +1221,7 @@ export function install(rt) {
         case 'learning-answer':
           await rt.load()
           return ok(await rt.learningEndpoint(endpoint, body))
-        // The mobile API (mobile.js).
+        // Shared client endpoints (mobile.js).
         case 'hello':
         case 'notices':
         case 'avatar':
@@ -1255,8 +1249,7 @@ export function install(rt) {
           await rt.load()
           return ok(await rt.answerView(body.sessionId, body.viewId, body.action, body.values))
         }
-        // A photo for the next `send`, one per call: a phone's link carries a few MB per
-        // message, so photos travel one by one and the message names them.
+        // Stage one photo for the next `send`; the message identifies the staged bytes.
         case 'stage-image': {
           const mediaType = String(body.mediaType ?? '')
           const data = typeof body.data === 'string' ? body.data : ''
@@ -1731,7 +1724,6 @@ export function install(rt) {
   }
 
   rt.channelCall = handle
-  rt.phoneServe((endpoint, payload, signal) => handle(endpoint, payload, signal, { remote: true, ownerComposer: true }))
 
   const ownerPrompts = new Map()
   const forgetOwnerPrompt = (sid, requestId) => {

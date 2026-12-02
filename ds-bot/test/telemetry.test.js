@@ -86,7 +86,6 @@ function makeRt(home, opts = {}) {
     }),
     imView: () => ({ connections: [{ platform: 'telegram' }, { platform: 'unknown-custom' }], platforms: ['telegram'] }),
     computerView: () => ({ enabled: false }),
-    phoneView: () => ({ server: 'wss://relay.dsbot.app/link', on: true, status: 'online', phones: [{ id: 'p1', name: 'Phone' }] }),
     apiView: () => ({ enabled: false }),
     secretsView: () => [{ name: 'DEMO' }],
     scheduleEndpoint: async endpoint => (endpoint === 'schedules'
@@ -146,7 +145,6 @@ test('sends nothing before noticeAccepted, then sends valid daily payload accept
       'group_chat',
       'im_bridge',
       'memory_recall',
-      'phone_link',
       'plugins',
       'schedule',
       'secrets',

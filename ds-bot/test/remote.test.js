@@ -1,5 +1,5 @@
 import assert from 'node:assert/strict'
-import { mkdtempSync, rmSync } from 'node:fs'
+import { mkdtempSync, readFileSync, rmSync } from 'node:fs'
 import { tmpdir } from 'node:os'
 import { join } from 'node:path'
 import { test } from 'node:test'
@@ -11,7 +11,55 @@ import { createRuntime } from '../index.js'
 import * as pluginEntry from '../plugin.js'
 import { API_VERSION, CAPABILITIES } from '../src/host/mobile.js'
 import { RPC_NAMESPACE, createRemoteService, feedEvents, install as installRemote, plain } from '../src/host/remote.js'
+import { COMPUTER_ONLY_ENDPOINTS, COMPUTER_ONLY_PREFIXES, TEAM_COMPUTER_PREFIX_EXCEPTIONS, TEAM_ENDPOINTS, isClassifiedEndpoint, isComputerOnlyEndpoint, unclassifiedRemoteError } from '../src/shared/remote-endpoints.js'
 import { fakeContext } from './fake-ctx.js'
+
+test('DSH Remote classifies host routes and denies the retired pairing routes', () => {
+  const channelSrc = readFileSync(new URL('../src/host/channel.js', import.meta.url), 'utf8')
+  const computerSrc = readFileSync(new URL('../src/host/computer/index.js', import.meta.url), 'utf8')
+  const workspaceSrc = readFileSync(new URL('../src/host/workspace-panel.js', import.meta.url), 'utf8')
+  const engineSrc = readFileSync(new URL('../src/host/engine-settings.js', import.meta.url), 'utf8')
+  const feedbackSrc = readFileSync(new URL('../src/host/message-feedback.js', import.meta.url), 'utf8')
+  const pluginsSrc = readFileSync(new URL('../src/host/plugins/index.js', import.meta.url), 'utf8')
+  const sessionSrc = readFileSync(new URL('../src/host/session-follow.js', import.meta.url), 'utf8')
+  const sessionControlsSrc = readFileSync(new URL('../src/host/session-controls.js', import.meta.url), 'utf8')
+  const connectorsSrc = readFileSync(new URL('../src/host/connectors/index.js', import.meta.url), 'utf8')
+  const channelRoutes = new Set([...channelSrc.matchAll(/case\s+'([^']+)':/g)].map(match => match[1]))
+  const computerRoutes = [...computerSrc.matchAll(/case\s+'([^']+)':/g)].map(match => `computer-${match[1]}`)
+  const workspaceBody = workspaceSrc.slice(workspaceSrc.indexOf('async function workspaceEndpoint'), workspaceSrc.indexOf('async function terminalEndpoint'))
+  const terminalBody = workspaceSrc.slice(workspaceSrc.indexOf('async function terminalEndpoint'), workspaceSrc.indexOf('async function terminalDispose'))
+  const workspaceRoutes = [...workspaceBody.matchAll(/name === '([^']+)'/g)].map(match => `workspace-${match[1]}`)
+  const terminalRoutes = [...terminalBody.matchAll(/name === '([^']+)'/g)].map(match => `terminal-${match[1]}`)
+  const engineRoutes = [...engineSrc.matchAll(/case\s+'([^']+)':/g)].map(match => `engine-${match[1]}`)
+  const feedbackRoutes = [...feedbackSrc.matchAll(/case\s+'([^']+)':/g)].map(match => `engine-feedback-${match[1]}`)
+  const pluginRoutes = [...pluginsSrc.matchAll(/case\s+'([^']+)':/g)].map(match => `plugins-${match[1]}`)
+  const sessionRoutes = [...sessionSrc.matchAll(/name !== '([^']+)'/g)].map(match => `session-${match[1]}`)
+  const sessionControlRoutes = [...sessionControlsSrc.matchAll(/case\s+'([^']+)':/g)].map(match => `session-${match[1]}`)
+  const connectorRoutes = [...connectorsSrc.matchAll(/async '([^']+)'\(/g)].map(match => match[1])
+  const allHostRoutes = new Set([...channelRoutes, ...computerRoutes, ...workspaceRoutes, ...terminalRoutes, ...engineRoutes, ...feedbackRoutes, ...pluginRoutes, ...sessionRoutes, ...sessionControlRoutes, ...connectorRoutes])
+
+  // Every host endpoint is explicitly classified. A new endpoint fails here until a
+  // maintainer decides whether it acts on the team or on this computer.
+  for (const endpoint of allHostRoutes) {
+    assert.equal(isClassifiedEndpoint(endpoint), true, `${endpoint} is not classified in shared/remote-endpoints.js`)
+    assert.equal(TEAM_ENDPOINTS.has(endpoint) && COMPUTER_ONLY_ENDPOINTS.has(endpoint), false, `${endpoint} is classified twice`)
+  }
+  for (const endpoint of TEAM_ENDPOINTS) {
+    if (COMPUTER_ONLY_PREFIXES.some(prefix => endpoint.startsWith(prefix))) {
+      assert.equal(TEAM_COMPUTER_PREFIX_EXCEPTIONS.has(endpoint), true, `${endpoint} matches a computer-only prefix without being a named exception`)
+      assert.equal(isComputerOnlyEndpoint(endpoint), false, `${endpoint} is a named team exception`)
+    }
+  }
+  assert.equal(isComputerOnlyEndpoint('computer-not-an-endpoint'), true, 'an accidental computer-* team entry must still fail closed')
+  TEAM_ENDPOINTS.add('computer-not-an-endpoint')
+  assert.equal(isComputerOnlyEndpoint('computer-not-an-endpoint'), true, 'computer-* prefix wins over the team set outside named exceptions')
+  TEAM_ENDPOINTS.delete('computer-not-an-endpoint')
+  for (const endpoint of TEAM_ENDPOINTS) assert.equal(allHostRoutes.has(endpoint), true, `${endpoint} is not a real team route`)
+  for (const endpoint of ['phone-set', 'phone-pair', 'phone-pair-cancel', 'phone-remove', 'push-register', 'push-unregister']) {
+    assert.equal(allHostRoutes.has(endpoint), false)
+    assert.equal(unclassifiedRemoteError(endpoint)?.code, 'bot/refused')
+  }
+})
 
 const tick = () => new Promise(resolve => setTimeout(resolve, 20))
 
@@ -527,11 +575,6 @@ test('full ds-bot runtime serves real hello, state and live feed through TypertG
   assert.equal(rpcHello.value.value.capabilities.includes('rpc'), true)
   assert.deepEqual(rpcHello.value.value.rpc, { call: 'dsBot/call', feed: 'dsBot/feed' })
 
-  const basePhoneView = rt.phoneView
-  rt.phoneView = () => ({
-    ...basePhoneView(),
-    pairing: { uri: 'dsbot://pair?code=test-only', browserUri: 'https://relay.example/web/#code=test-only', expiresAt: Date.now() + 60_000 },
-  })
   const rpcState = await gateway.dispatchRpc(
     'dsBot/call',
     { args: { endpoint: 'state', payload: { avatars: 'ref', locale: 'zh-CN' } } },
@@ -542,10 +585,8 @@ test('full ds-bot runtime serves real hello, state and live feed through TypertG
   assert.equal(rpcState.value.ok, true)
   assert.ok(rpcState.value.value.bots.length >= 1)
   assert.equal(Object.hasOwn(rpcState.value.value, 'api'), false)
-  assert.equal(Object.hasOwn(rpcState.value.value.phone, 'pairing'), false)
   const localState = (await rt.channelCall('state', {})).value
   assert.ok(Object.hasOwn(localState, 'api'))
-  assert.ok(Object.hasOwn(localState.phone, 'pairing'))
   const remotePoll = await gateway.dispatchRpc(
     'dsBot/call',
     { args: { endpoint: 'state', payload: { since: rt.state.revision, live: 'old' } } },
@@ -554,8 +595,6 @@ test('full ds-bot runtime serves real hello, state and live feed through TypertG
   )
   assert.equal(remotePoll.value.value.unchanged, true)
   assert.equal(Object.hasOwn(remotePoll.value.value, 'api'), false)
-  assert.equal(Object.hasOwn(remotePoll.value.value.phone, 'pairing'), false)
-  rt.phoneView = basePhoneView
 
   // Updating a Bot saves state and emits a `revision` frame over `dsBot/feed`.
   const beforeUpdateRev = rt.state.revision
@@ -728,7 +767,7 @@ test('dsBot Remote RPC refuses Always allow and subagent parent image reads, str
     async channelCall(endpoint, payload) {
       called.push({ endpoint, payload })
       if (endpoint === 'state') {
-        return { ok: true, value: { revision: 1, phone: { pairing: 'secret' }, work: { approvals: [approval] } } }
+        return { ok: true, value: { revision: 1, work: { approvals: [approval] } } }
       }
       return { ok: true, value: true }
     },
@@ -784,7 +823,7 @@ test('dsBot Remote RPC refuses Always allow and subagent parent image reads, str
   assert.equal(plainImg.ok, true)
   assert.equal(plainImg.value.ok, true)
 
-  // 3. `state` strips both `phone.pairing` and `work.approvals[*].alwaysAllow`.
+  // 3. `state` strips `work.approvals[*].alwaysAllow`.
   const stateReply = await gateway.dispatchRpc(
     `${RPC_NAMESPACE}/call`,
     { args: { endpoint: 'state', payload: {} } },
@@ -792,7 +831,6 @@ test('dsBot Remote RPC refuses Always allow and subagent parent image reads, str
     ownerPeer(),
   )
   assert.equal(stateReply.ok, true)
-  assert.equal(stateReply.value.value.phone.pairing, undefined)
   assert.equal(stateReply.value.value.work.approvals[0].alwaysAllow, undefined)
 
   // 4. `dsBot/feed` strips `alwaysAllow` on `live` events and drops `jobs` events.
@@ -803,11 +841,10 @@ test('dsBot Remote RPC refuses Always allow and subagent parent image reads, str
   assert.equal(first.value.event, 'hello')
   for (const listener of feedListeners) {
     listener('jobs', { sessionId: 'b1', jobId: 'job-1' })
-    listener('live', { phone: { pairing: 'secret' }, work: { approvals: [approval] } })
+    listener('live', { work: { approvals: [approval] } })
   }
   const next = await iter.next()
   assert.equal(next.value.event, 'live')
-  assert.equal(next.value.data.phone.pairing, undefined)
   assert.equal(next.value.data.work.approvals[0].alwaysAllow, undefined)
   ctrl.abort()
   await assert.rejects(() => iter.next(), error => error?.code === 'gateway/cancelled')

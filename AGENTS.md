@@ -31,7 +31,6 @@ Run in `ds-bot/`. The unit tests and the linter load the `@deepseek-ai/*` packag
 
 ```sh
 npm ci                                 # the plugin's packages and its build tool (esbuild)
-npm ci --prefix ../link                # the phone link's packages: the build bundles them, a test needs them
 npm run harness                        # once: the DSH packages for the tests and the linter
 npm run build                          # src/client → client.js
 npm test                               # unit tests; also fail if client.js is stale

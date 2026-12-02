@@ -58,7 +58,7 @@ The easiest way to set up other bots and group chats is to just talk to your Mai
 - **General** & **Appearance** (live preview, 8 UI languages, themes, layout and motion)
 - **Models**: Providers · Local agents · Bot models · DeepSeek services
 - **Team**: Bots · Group chats · Scheduled tasks
-- **Connect**: Connectors · IM · Phone · API
+- **Connect**: Connectors · IM · API
 - **Tools**: Computer use · Browser · Capabilities · Secrets
 - **Usage** & **About DS Bot** (includes **Feedback**)
 
@@ -67,10 +67,6 @@ In the standalone desktop app, you can use your ChatGPT plan for bot models with
 > **Note on web search**: DS Bot selects its `auto` search provider for the whole profile. If you disable `web-search-auto`, select another registered search provider in that profile too. See [Web search](ds-bot/README.md#web-search) and the [recovery steps](docs/known-issues.md#web-search-fails-everywhere-after-turning-off-web-search-auto).
 
 ## Features
-
-### Phone pairing
-
-In **Settings → Connect → Phone**, you can pair a compatible client over the existing end-to-end encrypted link (Noise IK) or revoke access from the paired-device list. Browser pairing requires a compatible web client served by a trusted [Relay Server](link/README.md). Current DS Bot releases include the desktop app and plugin.
 
 ### Local API & MCP
 
@@ -82,7 +78,7 @@ The same local gateway serves versioned `/v1/*` REST + SSE endpoints, Streamable
 
 Each bot is a long-lived identity with one continuous conversation—no session lists or manual session switching. When context fills up, DS Bot condenses or moves to a fresh part automatically while earlier history stays readable and searchable. Each bot keeps its own saved profile (model, thinking level, instructions, working folder and permission preset), separate from the host's DSH installation profile.
 
-Each bot can have its own working folder and permission preset — just tell the bot when you want to switch folders. A bot that looks after several projects can also get extra folders and work in all of them at once. Your foreground chat stays responsive while a bot works: slow shell commands move to background jobs automatically, and a bot can launch background tasks or hand an in-flight turn to the background when you send a new message. Track progress, answer approvals, send follow-ups or stop tasks from the header island, inspect task transcripts in the details **Tasks** tab, manage them on mobile, or type `/side` to ask a side question. Bots also maintain long-term memory, render interactive charts/tables/forms in replies, run scheduled tasks, and can be organized into collapsible sidebar sections.
+Each bot can have its own working folder and permission preset — just tell the bot when you want to switch folders. A bot that looks after several projects can also get extra folders and work in all of them at once. Your foreground chat stays responsive while a bot works: slow shell commands move to background jobs automatically, and a bot can launch background tasks or hand an in-flight turn to the background when you send a new message. Track progress, answer approvals, send follow-ups or stop tasks from the header island, inspect task transcripts in the details **Tasks** tab, or type `/side` to ask a side question. Bots also maintain long-term memory, render interactive charts/tables/forms in replies, run scheduled tasks, and can be organized into collapsible sidebar sections.
 
 ![Bot details: model, memory, usage](docs/images/details.png)
 

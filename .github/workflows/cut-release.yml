@@ -236,7 +236,6 @@ jobs:
         run: |
           set -euo pipefail
           npm ci --no-fund --no-audit
-          npm ci --no-fund --no-audit --prefix ../link
           npm run harness
           npm run build
           node scripts/build-client.mjs --check

@@ -1381,6 +1381,9 @@ test('markdown-image expands home links but limits default artifacts to the Anti
   const chatId = rt.chatOf(chief)
   const groupId = rt.sessionOfRoom(rt.state.rooms[room.id])
   const read = (sessionId, path, botId) => rt.mobileEndpoint('markdown-image', { sessionId, path, botId }, { allowAgentArtifacts: true })
+  const forged = await call('markdown-image', { sessionId: chatId, path: `~/${cli}`, allowAgentArtifacts: true })
+  assert.equal(forged.error?.code, 'bot/forbidden')
+  assert.equal(forged.error?.message, 'Image outside workspace')
   const results = await Promise.all([
     read(chatId, `~/${cli}`),
     read(chatId, `~\\${desktop}`),

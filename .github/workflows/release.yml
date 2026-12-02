@@ -133,13 +133,9 @@ jobs:
           cache: npm
           cache-dependency-path: |
             ds-bot/package-lock.json
-            link/package-lock.json
       # Trusted Publishing needs npm 11.5.1 or later.
       - run: npm install -g npm@11.6.2 --no-fund --no-audit
 
-      # The tests rebuild link.js from ../link and run its Relay Server, which have their own packages.
-      - name: Install the phone link's packages
-        run: npm ci --no-fund --no-audit --prefix ../link
       - run: npm ci --no-fund --no-audit
       - name: Restore DSH test harness
         id: harness-cache

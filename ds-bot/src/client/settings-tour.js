@@ -87,10 +87,6 @@ const SECTION_TOURS = {
   im: [
     { target: 'im-platforms', title: 'Add an IM bot', cue: 'Click a platform below and follow its steps to bind a Bot.' },
   ],
-  phone: [
-    { target: 'phone-pair', title: 'Pair a phone', cue: 'Click "Turn on & pair" to show a one-time QR code, then scan it on your phone.' },
-    { target: 'phone-server', title: 'Server', cue: 'Click "Edit" here only if you host your own relay server.' },
-  ],
   api: [
     { target: 'api-switch', title: 'Enable local API server', cue: 'Turn on this switch so other local agents can reach your Bots.' },
     { target: 'api-add', title: 'Access tokens', cue: 'Click "New token", then choose the allowed targets and scopes before creating it.' },
@@ -124,7 +120,6 @@ export function stepsForTour(mode, { hasProviders = true } = {}) {
         ? { page: 'models', target: 'provider-list', title: 'Models', cue: 'Click a provider to enter your API key, or click "+ Add a provider".' }
         : { page: 'bot-models', target: 'bm-bar', title: 'Bot models', cue: 'Select Bots below and pick a model here to switch them together.' },
       { page: 'bots', target: 'new-bot', title: 'Team', cue: 'Click "+ New Bot" to add a member, or click any Bot row to edit it.' },
-      { page: 'phone', target: 'phone-pair', title: 'Connect', cue: 'Click "Turn on & pair" to show a one-time QR code, then scan it on your phone.' },
       { page: 'appearance', target: 'theme-grid', title: 'Appearance', cue: 'Pick a theme, accent color, and layout here. Replay this guide anytime in About DS Bot.' },
     ]
   }

@@ -191,9 +191,7 @@ jobs:
           cache: npm
           cache-dependency-path: |
             ds-bot/package-lock.json
-            link/package-lock.json
       - run: npm ci --no-fund --no-audit
-      - run: npm ci --no-fund --no-audit --prefix ../link
       - name: Restore DSH test harness
         id: harness-cache
         uses: actions/cache/restore@v4

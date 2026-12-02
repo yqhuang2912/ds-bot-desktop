@@ -26,7 +26,7 @@ Trust boundaries:
 - **secrets** — `ds-bot/src/host/secrets.js` (`bot/secrets.json` mode 600, optional passphrase encryption at rest in `secrets-crypto.js`, `$DSH_SECRET_<NAME>`, redactor) and API keys/providers (`providers.js`, `models.js`).
 - **client** — browser UI: `ds-bot/src/client/` (incl. settings console, widget-cell, read-page, connectors UI) and generated `ds-bot/client.js`.
 - **browser & computer** — Bot browser bridge and browser plugins (`ds-bot/src/host/browser.js`, `browser-plugins.js`, `src/host/browser/`, `browser-plugins/`) and computer-use mediation (`ds-bot/src/host/computer/`).
-- **remote & im** — encrypted phone/browser link (`link/`, `ds-bot/src/host/phone.js`, `ds-bot/src/host/mobile.js`), IM bridges (`ds-bot/src/host/im/`), and local MCP server (`ds-bot/src/host/mcp-server.js`).
+- **remote & im** — DSH Gateway Remote methods (`ds-bot/src/host/remote.js`, `ds-bot/src/shared/remote-endpoints.js`), IM bridges (`ds-bot/src/host/im/`), and local MCP server (`ds-bot/src/host/mcp-server.js`).
 - **desktop-app** — Electron app: `app/src/` (main, start-window, preload, IPC, cookie import, updates, import from `~/.dsh`, move-data).
 - **web-search** — `ds-bot/web-search.js`.
 - **docker** — `docker/Dockerfile`, `entrypoint.sh`, `docker.patch.yml`, `docker-compose.yml`.
@@ -38,7 +38,7 @@ Trust boundaries:
 - `/api/bot` HTTP endpoints and DSH Web UI: the local user; in Docker, anyone who can reach port 13080 (DSH trusted-host list + launch token).
 - Electron IPC from the app window.
 - IM messages (`ds-bot/src/host/im/`, adapters in `im/platforms/`): each connection is an IM bot account bound to a Bot; only senders the user has paired in Settings reach it, and replies go out only to the chat whose message started the turn. How far a paired sender is trusted is an open question below.
-- Paired clients over the phone link (`link/`, host side `phone.js`, `mobile.js`): X25519 identities, pairing by QR code plus a one-time code sent inside the encrypted handshake. The Relay Server (`link/server`, default `wss://relay.dsbot.app/v1/link`) forwards encrypted frames. Browser clients also run the page served by their Relay Server.
+- DSH Gateway Remote access (`dsBot/call` and `dsBot/feed`) uses the Gateway identity and its route authorization. DS Bot classifies endpoints explicitly and rejects unclassified or computer-only actions.
 - Local API & MCP gateway (`ds-bot/src/host/api/`), off by default: local programs holding a revocable, hashed Bearer token (`Authorization` header only; URL query tokens are rejected), bound to `127.0.0.1` by default (non-loopback binding requires explicit confirmation); requests with an `Origin` header or a non-local `Host` (on loopback) are refused with `403`. Each token is bounded by explicit scopes (`read`, `message`, `event:ingest`, `memory:write`, and confirmation-gated `approval` / `team:manage`) and a target whitelist. Private Bots are excluded by default and return `404` when unauthorized; turning a Bot private immediately revokes access for tokens that did not explicitly confirm it. Secrets plaintext, deleting Bots, changing Bot privacy, changing computer-use policy, and managing API tokens themselves are never exposed via the API or remote phone/web channels; `privacy.js` also blocks Bots' own file and shell tools from reading `api-tokens.json`, `mcp.json`, or `api-audit.jsonl`. External events submitted to `POST /v1/events` are marked `external_untrusted` in the ledger and carry no user command authority.
 
 ## Assets (maintainer-ranked)
@@ -58,7 +58,6 @@ Trust boundaries:
 - Working folders, the team workspace and Bot photos stay out of DSH's data and the team's data (`folders.js` `guarded`/`inData`).
 - Private Bots (`privacy.js`): user-only switch; other Bots cannot read a private Bot's working folder, memory or Sessions, and a private Bot's outbound sharing (`message_bot`, shared capabilities, writes outside its folder) requires user approval; protection stays after deletion until the user releases it in Settings.
 - Per-Bot permission presets (`permissions.js`), set on every Session.
-- Paired-phone input over the encrypted link is owner-trusted by design: pairing binds the phone's X25519 identity by QR plus one-time code, so what it sends is the owner's own input like the composer's, not an external channel. (The Relay Server itself, pairing abuse, and denial of service stay open below.)
 - Memory's transcript is a trust boundary (`ds-bot/src/host/memory-review.js`): input that merely masquerades as the user — paired IM senders, whose identity the host cannot verify as the owner, and local API tokens any program can hold (`im:*` / `api:*` request ids, tagged `via` in group logs) — never enters the memory review's transcript, so an injected instruction cannot be laundered through an idle review into permanent memory. Transcripts are quoted behind a fence sized one longer than the longest run of angles inside, and automated writes do not silently re-add what memory dropped within 14 days.
 - Secrets: scoped per Bot (`canUse`), redacted from tool results and outbound model requests (`redactor`, JSON/URL-encoded forms).
 - Optional encryption at rest: the secrets file can be a scrypt + AES-256-GCM envelope. A passphrase unlocks it in Settings or, for unattended starts, from `DS_BOT_SECRETS_PASSPHRASE` or `DS_BOT_SECRETS_PASSPHRASE_FILE`; a locked store has no values, refuses secret writes, and shows why in Settings.
@@ -88,6 +87,5 @@ Bot plugins are third-party or registry-distributed code. The controls below are
 ## Open questions
 
 - IM: is a paired IM sender trusted like the user, or untrusted input like a message from another Bot?
-- Phone link: is a paired phone trusted like the user, and is the public Relay Server in scope (denial of service, metadata, pairing abuse)?
 - Is the Docker web UI expected to be reachable only on a trusted LAN?
 - Should a secret scoped to one Bot be treated as hidden from Main Bots too?

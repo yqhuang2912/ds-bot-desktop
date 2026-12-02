@@ -149,9 +149,7 @@ function Tiles({ roster, actions, icons, view, hasProviders, narrow, onNavigate 
   const mail = connectors.mail?.accounts ?? []
   const apps = (connectors.connectors ?? []).filter(app => app.id !== 'mail' && app.state !== 'off')
   const im = roster.im?.connections ?? []
-  const phone = roster.phone ?? {}
-  const phoneOnline = Boolean(phone.on && phone.status === 'online' && (phone.phones ?? []).some(entry => entry.connected))
-  const connected = mail.length + apps.length + im.length + (phoneOnline ? 1 : 0)
+  const connected = mail.length + apps.length + im.length
 
   const capabilities = roster.capabilities ?? []
   const secrets = roster.secrets ?? []
@@ -169,7 +167,6 @@ function Tiles({ roster, actions, icons, view, hasProviders, narrow, onNavigate 
       keyless.map(name => h(Chip, { key: `k:${name}`, tone: 'warn' }, name)),
       local > 0 ? h(Chip, null, t('Local {count}', { count: local })) : null),
     h(Tile, { icon: icons.connectors, title: t('Connect'), onOpen: () => navigate('connectors'), value: connected, unit: t('connected') },
-      phone.on ? h(Chip, { tone: phoneOnline ? 'ok' : null }, t('Phone')) : null,
       uniq(im.map(conn => t(platformOf(conn.platform).name))).slice(0, 2).map(name => h(Chip, { key: `im:${name}` }, name)),
       apps.slice(0, 2).map(app => h(Chip, { key: app.id }, app.name)),
       mail.length > 0 ? h(Chip, null, t('Mailbox')) : null),

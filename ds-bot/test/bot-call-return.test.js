@@ -11,7 +11,7 @@ import { isAckLikeText, isSilentTurnText, isWorkTool, SOURCE_KIND } from '../src
 import { FORWARDED_UNKNOWN_SOURCE_KIND } from '../src/host/context-messages.js'
 import { restoreReleasedV4Artifact } from '@deepseek-ai/dsh-session-format-v3-to-v4'
 import { isRelayContext, stripHeader } from '../src/client/text.js'
-import { BROWSER_ALLOWED } from '../src/shared/browser-endpoints.js'
+import { isTeamEndpoint } from '../src/shared/remote-endpoints.js'
 import { roomItems } from '../src/host/mobile.js'
 import { extractGroupSessionLines } from '../src/host/groups.js'
 
@@ -906,7 +906,7 @@ test('P0 #6, P0 #7, P0 #8: privacy guards, show_view non-hiding, and prototype k
   assert.equal(Object.hasOwn(rt.state.closedWorks ?? {}, 'constructor'), false)
 })
 
-test('P1 #2, P1 #3, P1 #5: hard-signal stagnation pause/resume, client HEADER/RELAY_ROLES, BROWSER_ALLOWED, and silent displayItems hiding', async (t) => {
+test('P1 #2, P1 #3, P1 #5: hard-signal stagnation pause/resume, client HEADER/RELAY_ROLES, DSH Remote team routes, and silent displayItems hiding', async (t) => {
   const { rt, stop } = await start()
   t.after(stop)
 
@@ -938,15 +938,15 @@ test('P1 #2, P1 #3, P1 #5: hard-signal stagnation pause/resume, client HEADER/RE
   assert.equal(rt.resumeWork(workId).resumed, true)
   assert.equal(rt.pausedWorksView().some(p => p.id === workId), false)
 
-  // Client HEADER stripping, RELAY_ROLES, BROWSER_ALLOWED, and displayItems silent hiding parity.
+  // Client HEADER stripping, RELAY_ROLES, DSH Remote team routes, and displayItems silent hiding parity.
   assert.equal(stripHeader('[Work #W1 completed by Writer · closed]\n实际结果'), '实际结果')
   assert.equal(stripHeader('[Note from Chief · FYI only, no reply needed]\n备忘内容'), '备忘内容')
   assert.equal(stripHeader('[Stopped by Chief · no reply needed]\n停止原因'), '停止原因')
   assert.equal(isRelayContext({ source: { kind: 'bot', role: 'ask_back', senderSessionId: 'b' } }), true)
   assert.equal(isRelayContext({ source: { kind: 'bot', role: 'answer', senderSessionId: 'a' } }), true)
-  assert.equal(BROWSER_ALLOWED.has('resume-work'), true)
-  assert.equal(BROWSER_ALLOWED.has('cancel-work'), true)
-  assert.equal(BROWSER_ALLOWED.has('resume-room-pause'), true)
+  assert.equal(isTeamEndpoint('resume-work'), true)
+  assert.equal(isTeamEndpoint('cancel-work'), true)
+  assert.equal(isTeamEndpoint('resume-room-pause'), true)
 
   const silentItems = rt.displayItems('b', [
     { type: 'user/message', seq: 1, time: 1, data: { content: textBlock('[Note from Chief · FYI only, no reply needed]\nhi'), source: { kind: SOURCE_KIND, role: 'note', silent: true, senderSessionId: 'a', senderName: 'Chief' } } },

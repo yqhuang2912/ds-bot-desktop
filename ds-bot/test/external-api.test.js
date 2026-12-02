@@ -3,10 +3,8 @@ import { mkdtempSync, readFileSync, rmSync, statSync, writeFileSync } from 'node
 import { tmpdir } from 'node:os'
 import { join } from 'node:path'
 import { test } from 'node:test'
-import { setTimeout as delay } from 'node:timers/promises'
 import { createRuntime } from '../index.js'
-import { RelayTransport, RpcClient, SecureTransport, deviceIdFor, generateKeyPair, parsePairingUri, randomToken } from '../link.js'
-import { startRelayServer } from '../../link/server/server.ts'
+import { createRemoteService } from '../src/host/remote.js'
 import { fakeAttachments, fakeContext } from './fake-ctx.js'
 
 function createHarness(initialState, { onPrompt } = {}) {
@@ -799,11 +797,11 @@ test('an IM prompt sharing a composer answer turn does not reach the API stream'
   await assertImTurnIsPrivate(t, { mixed: true })
 })
 
-test('a linked phone owner can type an answer on a waiting API run', async t => {
+test('DSH Remote cannot claim a waiting API run through the local composer', async t => {
   const h = createHarness(undefined, {
     async onPrompt({ sessionId, requestId, text, emitSessionEvent, emitStream, rt, nextSeq }) {
       if (requestId.startsWith('api:')) {
-        rt.state.questions[sessionId] = { id: 'q-phone', callId: 'call-phone', question: 'Proceed?' }
+        rt.state.questions[sessionId] = { id: 'q-remote', callId: 'call-remote', question: 'Proceed?' }
       } else {
         emitStream(sessionId, `Continuing: ${text}`)
         emitSessionEvent(sessionId, {
@@ -816,26 +814,6 @@ test('a linked phone owner can type an answer on a waiting API run', async t => 
   })
   t.after(h.stop)
   await h.rt.load()
-  const relay = await startRelayServer()
-  let phone
-  t.after(async () => {
-    await phone?.close()
-    await relay.close()
-  })
-  await h.rt.phoneEndpoint('phone-set', { server: relay.url, on: true })
-  const ready = AbortSignal.timeout(5000)
-  while (h.rt.phoneView().status !== 'online') await delay(25, undefined, { signal: ready })
-  const paired = await h.rt.phoneEndpoint('phone-pair', {})
-  const offer = parsePairingUri(paired.pairing.uri)
-  const keys = generateKeyPair()
-  const self = { deviceId: deviceIdFor(keys.publicKey), ...keys }
-  const transport = new RelayTransport(offer.server, {
-    deviceId: self.deviceId, identityKey: self.publicKey, accessToken: randomToken(), targetDeviceId: offer.hostDeviceId,
-  })
-  phone = new RpcClient(new SecureTransport(transport, self, { deviceId: offer.hostDeviceId, identityKey: offer.hostKey }, {
-    hello: { pairingCode: offer.code, name: 'Owner phone' }, handshakeTimeoutMs: 2000,
-  }), 5000)
-  await phone.connect()
   const view = await h.rt.apiEndpoint('api-set', { enabled: true, port: 0 })
   const { token } = await h.rt.apiEndpoint('api-token-create', { name: 'Caller', scopes: ['read', 'message'], targetScope: 'all_public' })
   const headers = { Authorization: `Bearer ${token}`, 'Content-Type': 'application/json' }
@@ -846,21 +824,14 @@ test('a linked phone owner can type an answer on a waiting API run', async t => 
   const waiting = await ask()
   assert.equal(waiting.status, 'waiting_human')
   const sessionId = waiting.pendingAction.sessionId
-  const requestId = '1795886463884-ownerphone'
-  const sent = await phone.rpc('bot', { endpoint: 'send', payload: { sessionId, requestId, text: 'Yes, from my phone' } })
+  const Remote = createRemoteService(h.rt)
+  const requestId = '1795886463884-remote'
+  const sent = await Remote.prototype.call('send', {
+    sessionId, requestId, text: 'Not a local answer', ownerComposer: true,
+  })
   assert.equal(sent.ok, true)
-  assert.equal(h.rt.state.questions[sessionId], undefined)
   assert.equal(h.prompted.at(-1).requestId, requestId)
-  const done = await get(waiting.runId)
-  assert.equal(done.status, 'completed')
-  assert.equal(done.output.text, 'Continuing: Yes, from my phone')
-
-  const unlinked = await ask()
-  assert.equal(unlinked.status, 'waiting_human')
-  assert.equal((await h.rt.channelCall('send', {
-    sessionId, requestId: '1795886463885-unlinked', text: 'Not a link answer', ownerComposer: true,
-  })).ok, true)
-  const stopped = await get(unlinked.runId)
+  const stopped = await get(waiting.runId)
   assert.equal(stopped.status, 'stopped')
   assert.equal(stopped.output.text, '')
 })

@@ -118,8 +118,6 @@ cd ds-bot-repo/ds-bot
 # The plugin's packages and its build tool (esbuild).
 npm ci
 
-# The phone link's packages: the build bundles them into link.js, and a unit test builds it.
-npm ci --prefix ../link
 
 # The DSH packages that the unit tests and the linter load, reproducibly from dev/harness/package-lock.json.
 npm run harness

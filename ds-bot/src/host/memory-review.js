@@ -81,7 +81,7 @@ export function installReview(rt, memory) {
   // leaves their trust open, and the review must not launder their words into
   // permanent memory as if the owner had said them) and `api:` from a local API
   // token any program on the machine can hold. A missing or foreign rpcId is the
-  // composer's own: card answers and phone-link sends go through the same
+  // composer's own: card answers go through the same
   // api/bot channel as the composer's typing.
   const trustOf = (who, source) => {
     if (who !== 'user') return 'bot'

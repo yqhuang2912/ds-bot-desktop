@@ -14,7 +14,7 @@ import {
   validateRegistryUrl,
 } from '../src/host/plugins/catalog.js'
 import { mcpServerNameOf } from '../src/host/plugins/index.js'
-import { BROWSER_ALLOWED } from '../src/shared/browser-endpoints.js'
+import { isComputerOnlyEndpoint } from '../src/shared/remote-endpoints.js'
 import { fakeContext } from './fake-ctx.js'
 import { Context } from '@deepseek-ai/cordis'
 import { createScope } from '@deepseek-ai/dsh-scope'
@@ -499,7 +499,7 @@ test('per-Bot toggle masks non-slot plugin tools only for disabled Bots and prot
   assert.equal(rulesB.protectedTools.has('delegate_work'), true)
 })
 
-test('plugin mutation endpoints are excluded from BROWSER_ALLOWED remote whitelist', () => {
+test('plugin mutation endpoints are classified as computer-only for DSH Remote', () => {
   for (const endpoint of [
     'plugins-install',
     'plugins-remove',
@@ -508,7 +508,7 @@ test('plugin mutation endpoints are excluded from BROWSER_ALLOWED remote whiteli
     'plugins-custom-save',
     'plugins-source-save',
   ]) {
-    assert.equal(BROWSER_ALLOWED.has(endpoint), false, `${endpoint} must stay host-only`)
+    assert.equal(isComputerOnlyEndpoint(endpoint), true, `${endpoint} must stay host-only`)
   }
 })
 

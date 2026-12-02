@@ -738,10 +738,8 @@ test('bundle fallback with setBundleEnabled flipping enabled=true preserves rest
   assert.equal((await call('schedules')).value.available, true)
 })
 
-test('schedule-enable stays local-only and is not exposed to remote browser or phone clients', async () => {
-  const { BROWSER_ALLOWED } = await import('../src/shared/browser-endpoints.js')
+test('schedule-enable stays local-only and is not exposed to DSH Remote callers', async () => {
   const { TEAM_ENDPOINTS, COMPUTER_ONLY_ENDPOINTS } = await import('../src/shared/remote-endpoints.js')
-  assert.equal(BROWSER_ALLOWED.has('schedule-enable'), false)
   assert.equal(TEAM_ENDPOINTS.has('schedule-enable'), false)
   assert.equal(COMPUTER_ONLY_ENDPOINTS.has('schedule-enable'), true)
 })

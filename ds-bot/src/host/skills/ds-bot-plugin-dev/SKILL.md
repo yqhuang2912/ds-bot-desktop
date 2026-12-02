@@ -29,7 +29,7 @@ Always pick the simplest extension layer that satisfies the user's requirement:
 - **Safe artifact location:** Store Bot-authored scripts, local MCP servers, and helper packages under `<workspace>/plugins/<name>` — NEVER inside `<DSH_HOME>` or `bot/`.
 - **Progressive disclosure in authored skills:** Keep every skill's `SKILL.md` concise (~40–85 lines covering safety, decision criteria, and routing) and put schemas, templates, and walkthroughs into on-demand `references/*.md` files.
 - **DSH plugin isolation & safety:** Standalone DSH plugins MUST declare `"@deepseek-ai/*": "*"` in `peerDependencies`, respect `sessionId !== botId` (do not conflate session IDs with Bot IDs), never claim `id: bot`, `local-*`, or `local-acp-*`, and never edit live `cordis.patch.yml`, `package.json`, or `bot/state.json`.
-- **No hand-edited client bundles:** For core `ds-bot` UI edits, modify `ds-bot/src/client/` and run `npm run build`; never edit `ds-bot/client.js` or `ds-bot/link.js` by hand.
+- **No hand-edited client bundles:** For core `ds-bot` UI edits, modify `ds-bot/src/client/` and run `npm run build`; never edit `ds-bot/client.js` by hand.
 
 ## On-Demand References
 

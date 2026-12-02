@@ -15,7 +15,7 @@ Operational runbook for Main Bots diagnosing, inspecting, upgrading, backing up,
 - **Zero secret exposure:** NEVER read, print, commit, or transmit `bot/secrets.json` (mode `0o600`, plaintext by default; at-rest encryption is opt-in, and `DS_BOT_SECRETS_PASSPHRASE` / `DS_BOT_SECRETS_PASSPHRASE_FILE` only unlock an already-encrypted store), `.env` keys, tokens, cookies, or `credentials/`. Use `list_secrets` for names and presence only.
 - **Private Bot isolation:** NEVER read, summarize, export, or expose a Private Bot's sessions or memory for another Bot. A Private Bot's memory stays with it: `bot_recall` refuses a Private Bot's scope outright, Private Bots cannot join group chats, and their change log stays in their own `memory/bots/<id>/journal.jsonl`. There is no Bot-side way to open another Bot's private data; ask the user to share what is needed.
 - **Confirmation gate:** Always obtain explicit user confirmation before stopping DSH, switching deployments, deleting workspaces, rotating secrets, restoring backups, or running `npx ds-bot doctor --fix`.
-- **No hand-edited bundles:** NEVER edit generated `ds-bot/client.js` or `ds-bot/link.js` directly; edit `ds-bot/src/client/` and rebuild with `npm run build`.
+- **No hand-edited bundles:** NEVER edit generated `ds-bot/client.js` directly; edit `ds-bot/src/client/` and rebuild with `npm run build`.
 
 ## Quick Mode Detector
 

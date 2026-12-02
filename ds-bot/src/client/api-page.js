@@ -205,7 +205,7 @@ export function ApiPage({ roster, actions, Section, Row }) {
         label: t('Enable local API server'),
         tour: 'api-switch',
         hint: statusHint(api),
-        className: api.status === 'error' ? 'bt-phone-warn' : '',
+        className: api.status === 'error' ? 'bt-api-warn' : '',
       },
       h(Switch, {
         on: api.enabled === true,

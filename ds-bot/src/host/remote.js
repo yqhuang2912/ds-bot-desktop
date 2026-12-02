@@ -145,11 +145,6 @@ function stripRemoteLive(value) {
     delete next.userQuestions
     delete next.sessionQueues
   }
-  if (next.phone && typeof next.phone === 'object' && Object.hasOwn(next.phone, 'pairing')) {
-    const phone = { ...next.phone }
-    delete phone.pairing
-    next = { ...next, phone }
-  }
   if (Array.isArray(next.work?.approvals) && next.work.approvals.some(entry => entry && Object.hasOwn(entry, 'alwaysAllow'))) {
     next = {
       ...next,
@@ -175,7 +170,7 @@ export function createRemoteService(rt) {
     }
 
     // Simple identifier parameters with no defaults match DSH Gateway source-mode parsing.
-    // Computer-only actions (phone pairing, the native desktop folder dialog, Session logs) stay local.
+    // Computer-only actions (the native desktop folder dialog and Session logs) stay local.
     async call(endpoint, payload, signal) {
       const name = typeof endpoint === 'string' ? endpoint : ''
       const denied = computerOnlyError(name) ?? unclassifiedRemoteError(name)

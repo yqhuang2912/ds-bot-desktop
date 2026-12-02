@@ -578,7 +578,6 @@ body[data-ds-dark-theme] .bt-scrim{background:rgba(0,0,0,.5)}
 .bt-settings-actions:empty{display:none}
 .bt-tour-trigger{color:var(--bt-ink-2);border-radius:999px;padding:0 10px}
 .bt-tour-trigger:hover{color:var(--bt-ink)}
-.bt-tab-tag{font-size:10px;line-height:14px;padding:1px 5px}
 .bt-dsh-section{min-width:0;display:flex;flex-direction:column;flex:1 0 auto}
 .bt-dsh-item{min-width:0}
 /* DS Bot's own preference rows sit directly in the item: an item that renders nothing takes no
@@ -1014,26 +1013,13 @@ button.bt-set-row:hover .bt-chevron{transform:translateX(2px);color:var(--bt-ink
 .bt-set-form-foot{justify-content:flex-end}
 @media(max-width:600px){.bt-set-form-row{grid-template-columns:1fr}}
 
-/* Settings → Phone. */
-.bt-phone{display:flex;flex-direction:column;gap:20px}
-.bt-phone-server{gap:8px}
-.bt-set-card>.bt-set-row.bt-phone-server{border-top:0;padding-top:0}
-.bt-phone-server .bt-input{flex:1;min-width:0}
-.bt-phone-warn .bt-set-hint{color:var(--bt-danger)}
-.bt-phone-error{padding:0 4px}
-.bt-phone-pair{display:flex;align-items:center;gap:20px;padding:16px}
-.bt-phone-qr{flex:none;width:184px;height:184px;border-radius:8px}
+.bt-api-warn .bt-set-hint{color:var(--bt-danger)}
 .bt-mcp{display:flex;flex-direction:column;gap:20px}
 .bt-mcp .bt-input{flex:1;min-width:0}
 .bt-mcp-token{display:flex;flex-direction:column;align-items:flex-start;gap:8px;padding:12px 16px}
 .bt-mcp-token code{word-break:break-all;user-select:all}
 .bt-mcp-scopes{display:flex;flex-wrap:wrap;gap:6px 14px;padding:0 16px 12px}
 .bt-mcp-scope{display:flex;align-items:center;gap:6px}
-.bt-phone-qr rect{fill:var(--bt-qr-paper)}
-.bt-phone-qr path{fill:var(--bt-qr-ink)}
-.bt-phone-pair-copy{display:flex;flex-direction:column;gap:8px;font-size:14px;line-height:20px}
-.bt-phone-pair-actions{display:flex;flex-wrap:wrap;gap:8px}
-@media(max-width:700px){.bt-phone-pair{flex-direction:column;align-items:flex-start}}
 .bt-api{display:flex;flex-direction:column;gap:16px}
 .bt-api-bind{gap:10px;align-items:flex-end}
 .bt-api-bind-fields{display:flex;flex:1;gap:10px;min-width:0}

@@ -7,7 +7,7 @@ import { Context } from '@deepseek-ai/cordis'
 import MessageFeedbackService from '@deepseek-ai/dsh-message-feedback'
 import { install as installFeedback } from '../src/host/message-feedback.js'
 import { install as installStore } from '../src/host/store.js'
-import { remoteAccessError } from '../src/host/phone.js'
+import { computerOnlyError } from '../src/shared/remote-endpoints.js'
 
 /**
  * Runs the real `@deepseek-ai/dsh-message-feedback` MessageFeedbackService against a
@@ -237,7 +237,7 @@ test('message-feedback bridge degrades cleanly when engine service is unavailabl
     { code: 'bot/unavailable' },
   )
 
-  const denied = remoteAccessError({ kind: 'phone', id: 'p1' }, 'engine-feedback-put')
+  const denied = computerOnlyError('engine-feedback-put')
   assert.equal(denied?.code, 'bot/refused')
 })
 

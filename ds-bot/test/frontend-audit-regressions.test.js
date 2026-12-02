@@ -926,16 +926,14 @@ test('Settings nav icons are unique and KeyIcon uses valid circle geometry', asy
   }
 })
 
-test('styles.js places .bt-set-card divider rule after .bt-set-row and preserves .bt-phone-server override', async () => {
+test('styles.js places .bt-set-card divider rule after .bt-set-row', async () => {
   const code = await loadClientBundle("export { SHELL_CSS } from './src/client/styles.js'")
   const mod = { exports: {} }
   new Function('module', 'exports', 'require', code)(mod, mod.exports, () => ({}))
   const { SHELL_CSS } = mod.exports
   const rowPos = SHELL_CSS.indexOf('.bt-set-row{')
   const dividerPos = SHELL_CSS.indexOf('.bt-set-card>*+*{border-top:')
-  const phonePos = SHELL_CSS.indexOf('.bt-set-card>.bt-set-row.bt-phone-server{border-top:0;padding-top:0}')
   assert.ok(rowPos > 0 && dividerPos > rowPos, '.bt-set-card>*+* must follow .bt-set-row so border:0 does not strip card dividers')
-  assert.ok(phonePos > dividerPos, '.bt-phone-server must override .bt-set-card>*+* without clipping input padding')
 })
 
 test('BotPanel and PanelStrip unify workspace tabs with Details/Side chat, keep workspace mounted while hidden, and stay unchanged when workspace is omitted', async () => {

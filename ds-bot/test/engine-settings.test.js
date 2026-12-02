@@ -3,7 +3,7 @@ import { test } from 'node:test'
 import Schema from '@deepseek-ai/schemastery'
 import { install as installChannel } from '../src/host/channel.js'
 import { install as installEngineSettings } from '../src/host/engine-settings.js'
-import { remoteAccessError } from '../src/host/phone.js'
+import { computerOnlyError } from '../src/shared/remote-endpoints.js'
 import { createRemoteService } from '../src/host/remote.js'
 
 function fakeContext(overrides = {}) {
@@ -72,9 +72,7 @@ function makeHarness({ readOnly = undefined, services = {}, workspaceRegistry, s
     learningSettledView: () => ({}),
     connectorsView: () => [],
     capabilityStatusesView: () => ({}),
-    phoneView: () => ({}),
     mcpView: () => ({}),
-    phoneServe: () => {},
     subscribeFeed: () => () => {},
     botOf: () => undefined,
     roomOf: () => undefined,
@@ -380,7 +378,7 @@ test('engine-plugins, engine-presets, engine-archived, and engine-classic-sessio
   assert.deepEqual(adopted, [{ agentId: 'a1', sessionId: 's-archived-1' }])
 })
 
-test('read-only windows can read engine settings but cannot mutate; phone and remote reject all engine-* endpoints', async () => {
+test('read-only windows can read engine settings but cannot mutate; DSH Remote rejects all engine-* endpoints', async () => {
   const { rt } = makeHarness({
     readOnly: 'Another dsh holds this team',
     services: {
@@ -409,8 +407,8 @@ test('read-only windows can read engine settings but cannot mutate; phone and re
   }
 
   for (const ep of ['engine-settings-list', 'engine-settings-mutate', 'engine-account-state', 'engine-classic-sessions', 'plugins-list', 'plugins-install', 'plugins-custom-save', 'plugins-source-save']) {
-    assert.equal(remoteAccessError({ deviceId: 'p1', kind: 'phone' }, ep).code, 'bot/refused')
-    assert.equal(remoteAccessError({ deviceId: 'b1', kind: 'browser' }, ep).code, 'bot/refused')
+    assert.equal(computerOnlyError(ep).code, 'bot/refused')
+    assert.equal(computerOnlyError(ep).code, 'bot/refused')
   }
 
   const RemoteService = createRemoteService(rt)
@@ -507,7 +505,7 @@ test('Classic Agent approvals bridge into approvalsView without botId, and sessi
   assert.equal(view[0].sessionId, 'cs-1')
   assert.equal('botId' in view[0], false)
   assert.equal(view[0].answerable, true)
-  assert.equal(rt.inboxView().count, 0, 'A Classic Agent approval is not a Bot\'s: the inbox (and the phone notices it drives) leaves it out')
+  assert.equal(rt.inboxView().count, 0, 'A Classic Agent approval is not a Bot\'s: the inbox leaves it out')
   assert.equal('undefined' in rt.activityView(), false, 'activityView must not gain an undefined key')
 
   rt.answerApproval(view[0].id, 'allow')
@@ -562,10 +560,10 @@ test('engine-web-providers and engine-model-catalog expose registered providers/
   assert.equal(catRes.value.groups.length, 1)
   assert.deepEqual(catRes.value.groups[0].models.map(m => m.id), ['deepseek-chat', 'deepseek-reasoner'])
 
-  // Remote/phone access refuses both read endpoints.
+  // DSH Remote access refuses both read endpoints.
   for (const ep of ['engine-web-providers', 'engine-model-catalog']) {
-    assert.equal(remoteAccessError({ deviceId: 'p1', kind: 'phone' }, ep).code, 'bot/refused')
-    assert.equal(remoteAccessError({ deviceId: 'b1', kind: 'browser' }, ep).code, 'bot/refused')
+    assert.equal(computerOnlyError(ep).code, 'bot/refused')
+    assert.equal(computerOnlyError(ep).code, 'bot/refused')
   }
 
   // Fallback to rt.cachedCatalog() when ctx.llm is absent.
@@ -647,8 +645,8 @@ test('engine-settings-list exposes documentPath and engine-settings-open-file op
   assert.deepEqual(badPathOpened, [])
 
   // Phone and remote links refuse opening host config files.
-  assert.equal(remoteAccessError({ deviceId: 'p1', kind: 'phone' }, 'engine-settings-open-file').code, 'bot/refused')
-  assert.equal(remoteAccessError({ deviceId: 'b1', kind: 'browser' }, 'engine-settings-open-file').code, 'bot/refused')
+  assert.equal(computerOnlyError('engine-settings-open-file').code, 'bot/refused')
+  assert.equal(computerOnlyError('engine-settings-open-file').code, 'bot/refused')
 
   // Platform-specific edit commands: macOS uses `open -t`, Windows uses `explorer.exe` with an encoded file URI,
   // and relative/flag-like paths are rejected across platforms.
@@ -887,10 +885,10 @@ test('engine-credentials-* endpoints enforce web-search allowlist, profile writa
   await assert.rejects(() => roProfileRt.engineEndpoint('credentials-set', { ref: 'DEEPSEEK_API_KEY', value: 'sk-1' }), { code: 'bot/refused' })
   await assert.rejects(() => roProfileRt.engineEndpoint('credentials-unset', { ref: 'DEEPSEEK_API_KEY' }), { code: 'bot/refused' })
 
-  // Remote/phone callers are refused on all engine-credentials-* endpoints.
+  // DSH Remote callers are refused on all engine-credentials-* endpoints.
   for (const ep of ['engine-credentials-describe', 'engine-credentials-set', 'engine-credentials-unset']) {
-    assert.equal(remoteAccessError({ deviceId: 'p1', kind: 'phone' }, ep)?.code, 'bot/refused')
-    assert.equal(remoteAccessError({ deviceId: 'b1', kind: 'browser' }, ep)?.code, 'bot/refused')
+    assert.equal(computerOnlyError(ep)?.code, 'bot/refused')
+    assert.equal(computerOnlyError(ep)?.code, 'bot/refused')
   }
 
   // Read-only host allows describe (in READS) and blocks set/unset.
@@ -964,8 +962,8 @@ test('engine-plugins-inventory reads pluginInventory service or falls back to pl
   })
   const roRes = await roRt.channelCall('engine-plugins-inventory', {})
   assert.equal(roRes.ok, true)
-  assert.equal(remoteAccessError({ deviceId: 'p1', kind: 'phone' }, 'engine-plugins-inventory')?.code, 'bot/refused')
-  assert.equal(remoteAccessError({ deviceId: 'b1', kind: 'browser' }, 'engine-plugins-inventory')?.code, 'bot/refused')
+  assert.equal(computerOnlyError('engine-plugins-inventory')?.code, 'bot/refused')
+  assert.equal(computerOnlyError('engine-plugins-inventory')?.code, 'bot/refused')
 
   // Strict Cordis-like Context that throws on un-injected property reads must never throw when pluginInventory is absent.
   const strictServices = {
@@ -1053,8 +1051,8 @@ test('engine-account-running-tasks inspects deepseekAccount and active workView 
   })
   const roRes = await roRt.channelCall('engine-account-running-tasks', {})
   assert.equal(roRes.ok, true)
-  assert.equal(remoteAccessError({ deviceId: 'p1', kind: 'phone' }, 'engine-account-running-tasks')?.code, 'bot/refused')
-  assert.equal(remoteAccessError({ deviceId: 'b1', kind: 'browser' }, 'engine-account-running-tasks')?.code, 'bot/refused')
+  assert.equal(computerOnlyError('engine-account-running-tasks')?.code, 'bot/refused')
+  assert.equal(computerOnlyError('engine-account-running-tasks')?.code, 'bot/refused')
 })
 
 test('engine-credentials-* blocks second-order settings-mutate bypass onto model/catalog refs while allowing static defaults and non-conflicting custom refs', async () => {

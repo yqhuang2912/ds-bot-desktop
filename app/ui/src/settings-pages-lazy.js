@@ -143,11 +143,6 @@ export const LocalAgentsPage = lazyPage(
   'LocalAgentsPage',
   { chunkPattern: /\/local-agents-page(?:-[^/?#]+)?\.js(?:$|[?#])/i },
 )
-export const PhonePage = lazyPage(
-  () => import('../../../ds-bot/src/client/phone-page.js'),
-  'PhonePage',
-  { chunkPattern: /\/phone-page(?:-[^/?#]+)?\.js(?:$|[?#])/i },
-)
 export const PluginsPage = lazyPage(
   () => import('../../../ds-bot/src/client/plugins-page.js'),
   'PluginsPage',

@@ -1,4 +1,4 @@
-// The client API for windows that draw the team themselves, a phone app above all
+// Shared client API for windows and DSH Remote callers that draw the team themselves.
 // (docs/plans/2026-10-24-mobile-api.md). On top of the calls the web client makes:
 // a versioned handshake, group chats as display items, notices that a client which
 // was away (a phone in the background, a dropped link) reads back on its return,
@@ -50,14 +50,11 @@ export const CAPABILITIES = [
   'stop-agent',
   'row-meta',
   'chat-steps',
-  'link-feed',
   'images',
   'image-preview',
   'file-download',
   'markdown-image',
   'file-download-chunks',
-  'write-state',
-  'push-register',
 ]
 export const NOTICE_KINDS = ['message', 'group', 'done', 'question', 'view', 'approval', 'secret', 'connector', 'handoff', 'learning', 'mail', 'computer', 'goal', 'blocked', 'paused', 'alert']
 // The notice each kind of inbox item sends (inbox.js). A source's own kinds send 'alert'.
@@ -765,7 +762,7 @@ export function install(rt) {
   }
 
   // Save an attachment or a presented file onto the device. The bytes travel as
-  // base64 over the same call the rest of the phone API uses; the client writes
+  // base64 in the API response; the client writes
   // them to a file it can hand to Android.
   const FILE_DOWNLOAD_MAX = 16 * 1024 * 1024 // Compatibility for older, whole-file clients.
   const FILE_CHUNK_BYTES = 512 * 1024

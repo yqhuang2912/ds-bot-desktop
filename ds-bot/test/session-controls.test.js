@@ -4,7 +4,6 @@ import { tmpdir } from 'node:os'
 import { join } from 'node:path'
 import { test } from 'node:test'
 import { createRuntime } from '../index.js'
-import { remoteState } from '../src/host/phone.js'
 import { createRemoteService } from '../src/host/remote.js'
 import { fakeContext } from './fake-ctx.js'
 
@@ -757,7 +756,7 @@ test('desktop window claims user-questions/request, handles timed attachWait, pl
   await Promise.all([disposeCheck, disposeTimedCheck])
 })
 
-test('remote state strips userQuestions and sessionQueues across channel, phone, and remote browser paths', async (t) => {
+test('remote state strips userQuestions and sessionQueues across channel and DSH Remote', async (t) => {
   const h = makeHarness({
     ownWindow: true,
     inboxBySession: {
@@ -776,21 +775,15 @@ test('remote state strips userQuestions and sessionQueues across channel, phone,
   assert.equal(localState.userQuestions.length, 1)
   assert.equal(localState.sessionQueues['classic-1'].length, 1)
 
-  // 1. channelCall(..., remote = true) used by phoneServe:
+  // 1. channelCall(..., remote = true) used by DSH Remote:
   const channelRemote = (await h.rt.channelCall('state', {}, undefined, true)).value
   assert.equal('userQuestions' in channelRemote, false, 'channel remote state must omit userQuestions')
   assert.equal('sessionQueues' in channelRemote, false, 'channel remote state must omit sessionQueues')
 
-  // 2. phone.js remoteState():
-  const phoneView = remoteState(localState)
-  assert.equal('userQuestions' in phoneView, false, 'phone remoteState must omit userQuestions')
-  assert.equal('sessionQueues' in phoneView, false, 'phone remoteState must omit sessionQueues')
-
-  // 3. remote.js DsBotRemote.call('state') used by remote browser:
   const RemoteClass = createRemoteService(h.rt)
-  const browserRemote = (await RemoteClass.prototype.call.call({}, 'state', {})).value
-  assert.equal('userQuestions' in browserRemote, false, 'remote browser state must omit userQuestions')
-  assert.equal('sessionQueues' in browserRemote, false, 'remote browser state must omit sessionQueues')
+  const remoteState = (await RemoteClass.prototype.call.call({}, 'state', {})).value
+  assert.equal('userQuestions' in remoteState, false, 'remote browser state must omit userQuestions')
+  assert.equal('sessionQueues' in remoteState, false, 'remote browser state must omit sessionQueues')
 })
 
 test('continued (timed-out) questions appear for both live and cold sessions and enforce ownership checks', async (t) => {

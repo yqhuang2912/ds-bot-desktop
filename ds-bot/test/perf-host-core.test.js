@@ -486,7 +486,6 @@ test('channel.js forwards AbortSignal to computerEndpoint and bounds staged imag
     steeredView: () => ({}),
     approvalsView: () => [],
     switchJobs: () => [],
-    phoneServe: () => {},
     computerEndpoint: async (_name, _body, signal) => { receivedSignal = signal; return { ok: true } },
     warn() {},
   }

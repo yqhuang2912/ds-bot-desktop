@@ -47,7 +47,6 @@ jobs:
       node22: ${{ steps.filter.outputs.node22 }}
       app_unit: ${{ steps.filter.outputs.app_unit }}
       app_unit_win: ${{ steps.filter.outputs.app_unit_win }}
-      link: ${{ steps.filter.outputs.link }}
       docker: ${{ steps.filter.outputs.docker }}
     steps:
       - uses: actions/checkout@v4
@@ -131,7 +130,6 @@ jobs:
             node22=true
             app_unit=true
             app_unit_win=true
-            link=true
             docker=true
           elif [ "$main_push" = "true" ]; then
             ds_bot=true
@@ -140,7 +138,6 @@ jobs:
             node22=true
             app_unit=true
             app_unit_win=false
-            link=true
             docker=true
           else
             ds_bot=false
@@ -149,12 +146,10 @@ jobs:
             node22=false
             app_unit=false
             app_unit_win=false
-            link=false
             docker=false
-            if has '^(ds-bot/|link/|start\.ps1$|CHANGELOG\.md$|scripts/(check-pure-base-sync|check-release-milestone)\.mjs$|\.github/workflows/(package|full-package|pr-triage-labels|pr-merge-guard|release|nightly-release|cut-release)\.yml$)'; then ds_bot=true; fi
+            if has '^(ds-bot/|start\.ps1$|CHANGELOG\.md$|scripts/(check-pure-base-sync|check-release-milestone)\.mjs$|\.github/workflows/(package|full-package|pr-triage-labels|pr-merge-guard|release|nightly-release|cut-release)\.yml$)'; then ds_bot=true; fi
             if has '^(ds-bot/(src/client/|src/host/browser/|src/host/fonts\.js$|src/shared/|assets/|test/(browser/|harness-resolve\.mjs$)|scripts/|dev/harness/|package\.json$|package-lock\.json$)|app/ui/src/html-preview\.js$)'; then ds_bot_browser=true; fi
-            if has '^(app/|ds-bot/|link/|README\.md$|README\.zh\.md$|scripts/check-desktop-selectors\.mjs$|\.github/workflows/release\.yml$)'; then app_unit=true; fi
-            if has '^link/'; then link=true; fi
+            if has '^(app/|ds-bot/|README\.md$|README\.zh\.md$|scripts/check-desktop-selectors\.mjs$|\.github/workflows/release\.yml$)'; then app_unit=true; fi
             if has '^(docker/|docker-compose.*\.yml$|\.dockerignore$)'; then docker=true; fi
             # Hotfix PRs targeting main still run the fast 4-shard Windows unit suites (~5m)
             # whenever plugin or desktop code changes so main never loses Windows test coverage.
@@ -190,7 +185,6 @@ jobs:
             echo "node22=$node22"
             echo "app_unit=$app_unit"
             echo "app_unit_win=$app_unit_win"
-            echo "link=$link"
             echo "docker=$docker"
           } | tee -a "$GITHUB_OUTPUT"
 
@@ -219,10 +213,7 @@ jobs:
           cache: ${{ (github.event_name != 'schedule' && !(github.event_name == 'workflow_dispatch' && github.event.inputs.ref != '')) && 'npm' || '' }}
           cache-dependency-path: |
             ds-bot/package-lock.json
-            link/package-lock.json
       - run: npm ci --no-fund --no-audit
-      - name: Install the phone link's packages
-        run: npm ci --no-fund --no-audit --prefix ../link
       - name: Restore DSH test harness
         id: harness-cache
         uses: actions/cache/restore@v4
@@ -264,10 +255,7 @@ jobs:
           cache: ${{ (github.event_name != 'schedule' && !(github.event_name == 'workflow_dispatch' && github.event.inputs.ref != '')) && 'npm' || '' }}
           cache-dependency-path: |
             ds-bot/package-lock.json
-            link/package-lock.json
       - run: npm ci --no-fund --no-audit
-      - name: Install the phone link's packages
-        run: npm ci --no-fund --no-audit --prefix ../link
       - name: Restore DSH test harness
         id: harness-cache
         uses: actions/cache/restore@v4
@@ -324,10 +312,7 @@ jobs:
           cache: ${{ (github.event_name != 'schedule' && !(github.event_name == 'workflow_dispatch' && github.event.inputs.ref != '')) && 'npm' || '' }}
           cache-dependency-path: |
             ds-bot/package-lock.json
-            link/package-lock.json
       - run: npm ci --no-fund --no-audit
-      - name: Install the phone link's packages
-        run: npm ci --no-fund --no-audit --prefix ../link
       - name: Restore DSH test harness
         id: harness-cache
         uses: actions/cache/restore@v4
@@ -371,10 +356,7 @@ jobs:
           cache: ${{ (github.event_name != 'schedule' && !(github.event_name == 'workflow_dispatch' && github.event.inputs.ref != '')) && 'npm' || '' }}
           cache-dependency-path: |
             ds-bot/package-lock.json
-            link/package-lock.json
       - run: npm ci --no-fund --no-audit
-      - name: Install the phone link's packages
-        run: npm ci --no-fund --no-audit --prefix ../link
       - name: Restore DSH test harness
         id: harness-cache
         uses: actions/cache/restore@v4
@@ -498,29 +480,6 @@ jobs:
           ELECTRON_SKIP_BINARY_DOWNLOAD: '1'
       - run: npm test
 
-  link:
-    name: Phone link and Relay Server
-    needs: changes
-    if: needs.changes.outputs.link == 'true'
-    runs-on: ubuntu-latest
-    timeout-minutes: 15
-    defaults:
-      run:
-        shell: bash
-        working-directory: link
-    steps:
-      - uses: actions/checkout@v4
-        with:
-          ref: ${{ needs.changes.outputs.checkout_ref }}
-      - uses: actions/setup-node@v4
-        with:
-          node-version: 24
-          cache: ${{ (github.event_name != 'schedule' && !(github.event_name == 'workflow_dispatch' && github.event.inputs.ref != '')) && 'npm' || '' }}
-          cache-dependency-path: link/package-lock.json
-      - run: npm ci --no-fund --no-audit
-      - run: npm run typecheck
-      - run: npm test
-
   docker:
     name: Docker startup and data migration
     runs-on: ubuntu-latest
@@ -600,7 +559,7 @@ jobs:
   # pr-merge-guard.yml via the independent "PR merge guard" commit status.
   result:
     name: Test result
-    needs: [changes, test, test-browser, test-windows, test-node22, release-milestone, scan, app, app-windows, link, docker]
+    needs: [changes, test, test-browser, test-windows, test-node22, release-milestone, scan, app, app-windows, docker]
     if: always()
     runs-on: ubuntu-latest
     steps:
@@ -622,8 +581,6 @@ jobs:
           APP_RESULT: ${{ needs.app.result }}
           RUN_APP_UNIT_WIN: ${{ needs.changes.outputs.app_unit_win }}
           APP_WIN_UNIT_RESULT: ${{ needs.app-windows.result }}
-          RUN_LINK: ${{ needs.changes.outputs.link }}
-          LINK_RESULT: ${{ needs.link.result }}
           RUN_DOCKER: ${{ needs.changes.outputs.docker }}
           DOCKER_RESULT: ${{ needs.docker.result }}
         run: |
@@ -655,7 +612,6 @@ jobs:
           check "release-milestone" "$RUN_RELEASE_MILESTONE" "$RELEASE_MILESTONE_RESULT"
           check "app" "$RUN_APP_UNIT" "$APP_RESULT"
           check "app-windows" "$RUN_APP_UNIT_WIN" "$APP_WIN_UNIT_RESULT"
-          check "link" "$RUN_LINK" "$LINK_RESULT"
           check "docker" "$RUN_DOCKER" "$DOCKER_RESULT"
           exit "$fail"
 

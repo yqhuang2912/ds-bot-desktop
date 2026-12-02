@@ -4,7 +4,7 @@
 // `ctx.workspaceChanges`), and interactive local terminals (`ctx.subprocess.spawnTerminal`
 // with process-group stdio fallback).
 // Computer-local only: phone and remote links refuse `workspace-*` and `terminal-*`
-// (phone.js, remote.js), and terminal output rides local SSE only (`publishLocalFeed`).
+// (remote.js), and terminal output rides local SSE only (`publishLocalFeed`).
 import { spawn } from 'node:child_process'
 import { randomUUID } from 'node:crypto'
 import { watch as fsWatch, constants as fsConstants } from 'node:fs'

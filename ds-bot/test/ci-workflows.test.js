@@ -465,7 +465,6 @@ describe('CI workflow separation and path classification', () => {
       assert.equal(fast.node22, 'true')
       assert.equal(fast.app_unit, 'true')
       assert.equal(fast.app_unit_win, 'true')
-      assert.equal(fast.link, 'true')
       assert.equal(fast.docker, 'true')
     }
 

@@ -14,7 +14,6 @@ export const LIVE_ROSTER_FIELDS = [
   { key: 'secrets', mode: 'json', fallback: [] },
   { key: 'connectors', mode: 'json', fallback: [] },
   { key: 'capabilityStatuses', mode: 'json', fallback: {} },
-  { key: 'phone', mode: 'json', fallback: null },
   { key: 'api', mode: 'json', fallback: null },
   { key: 'learning', mode: 'json', fallback: {} },
   { key: 'learningSettled', mode: 'json', fallback: {} },

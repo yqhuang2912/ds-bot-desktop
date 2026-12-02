@@ -37,7 +37,7 @@ Only take this path in a source checkout when user requirements cannot be solved
 
 ### Client UI Rules (`ds-bot/src/client/` & `style-debt.test.js`)
 
-- **Never hand-edit `ds-bot/client.js` or `ds-bot/link.js`:** Make all UI changes inside `ds-bot/src/client/`, then run `npm run build` in `ds-bot/` and commit both source and generated bundle.
+- **Never hand-edit `ds-bot/client.js`:** Make all UI changes inside `ds-bot/src/client/`, then run `npm run build` in `ds-bot/` and commit both source and generated bundle.
 - **Strict styling guardrails (`scripts/style-debt.mjs` & `test/style-debt.test.js`):**
   - Colors: Use `--bt-*` CSS custom properties exclusively (exemptions exist only for explicit palette files such as `themes.js`, `inks.js`, `characters.js`, `connector-marks.js`, body `--bt-*`, `rgba(0,0,0,`, and black-to-transparent gradients).
   - Border radii: Restricted to `RADII` (`0`, `4px`, `6px`, `8px`, `10px`, `12px`, `16px`, `18px`, `20px`, `22px`, `999px`, `50%`, `inherit`).

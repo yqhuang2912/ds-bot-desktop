@@ -1,11 +1,4 @@
-// The remote boundary of the api/bot channel. A paired phone or browser acts on the
-// team; endpoints that open OS dialogs, expose or operate the computer's own windows,
-// files, terminals or computer-only settings stay in the computer's window.
-// Every channel endpoint must be classified here: the unit test in test/phone.test.js
-// fails when channel.js gains an endpoint that is neither team nor computer-only.
-
-// Endpoints that act on the team and may be called by a paired phone. Browsers are
-// narrower still: BROWSER_ALLOWED in browser-endpoints.js must be a subset of these.
+// DSH Remote callers may act on the team only through these classified endpoints.
 export const TEAM_ENDPOINTS = new Set([
   'abandon-work', 'add-agent', 'agent-adopt', 'agent-archive',
   'agent-chat', 'agent-rename', 'agent-session', 'answer-question',
@@ -38,7 +31,7 @@ export const TEAM_ENDPOINTS = new Set([
   'memory-tidy-undo', 'memory-view', 'models', 'new-part',
   'notices', 'presets', 'private-release', 'provider-add',
   'provider-detail', 'provider-key', 'provider-models', 'provider-remove', 'provider-save',
-  'providers', 'push-register', 'push-unregister', 'remove-agent',
+  'providers', 'remove-agent',
   'repo-stars', 'recover-session', 'resume', 'resume-room-pause', 'resume-work',
   'room-chat', 'room-progress', 'room-todo', 'run-stats',
   'schedule-create', 'schedule-delete', 'schedule-pause', 'schedules',
@@ -56,6 +49,7 @@ export const TEAM_ENDPOINTS = new Set([
 
 // Exact endpoints that belong to the computer even though their names carry no prefix.
 export const COMPUTER_ONLY_ENDPOINTS = new Set([
+  'room-delegations',
   // Opens the native folder chooser on the computer.
   'folder-pick',
   // Opens the computer's external browser for the ChatGPT sign-in flow.
@@ -67,24 +61,23 @@ export const COMPUTER_ONLY_ENDPOINTS = new Set([
   // Reads other apps' connector configurations and secrets from this computer's home folder.
   'connector-import-scan',
   'connector-import',
-  // Claims the computer's own post-upgrade release notes notice; phones track their own app version locally.
+  // Claims the computer's own post-upgrade release notes notice.
   'release-notes-claim',
   // Enables the host's DSH schedule plugin via pluginManager; engine plugin changes stay on this computer.
   'schedule-enable',
 ])
 
-// The only computer-prefixed endpoints a paired phone may use. Every other computer-*
+// The only computer-prefixed endpoints a DSH Remote caller may use. Every other computer-*
 // endpoint stays computer-only even if it is accidentally added to the team set.
 export const TEAM_COMPUTER_PREFIX_EXCEPTIONS = new Set(['computer-stop', 'computer-app-answer'])
 
-// Endpoint families whose whole purpose is this computer: pairing, raw Session logs
+// Endpoint families whose whole purpose is this computer: raw Session logs
 // and desktop session controls, background jobs, external API tokens, MCP setup,
 // workspace files and terminals, engine/plugin/speech/telemetry settings, and
 // computer-use mediation. `computer-stop` and `computer-app-answer` are the exceptions:
-// the phone may stop computer control and answer the access card while the computer
+// a remote caller may stop computer control and answer the access card while the computer
 // itself stays in charge of that control.
 export const COMPUTER_ONLY_PREFIXES = Object.freeze([
-  'phone-',
   'session-',
   'job-',
   'api-',
@@ -114,7 +107,6 @@ export function isClassifiedEndpoint(endpoint) {
 
 export function computerOnlyError(endpoint) {
   if (!isComputerOnlyEndpoint(endpoint)) return undefined
-  if (endpoint.startsWith('phone-')) return { code: 'bot/refused', message: 'Phones are paired and removed on the computer', details: {} }
   if (endpoint.startsWith('session-')) return { code: 'bot/refused', message: 'Session logs are read on the computer', details: {} }
   if (endpoint.startsWith('job-')) return { code: 'bot/refused', message: 'Background jobs are available on the computer', details: {} }
   if (endpoint.startsWith('api-')) return { code: 'bot/refused', message: 'External API settings and tokens are managed on the computer', details: {} }
@@ -132,5 +124,5 @@ export function computerOnlyError(endpoint) {
 
 export function unclassifiedRemoteError(endpoint) {
   if (isClassifiedEndpoint(endpoint)) return undefined
-  return { code: 'bot/refused', message: 'This endpoint has not been approved for paired devices', details: {} }
+  return { code: 'bot/refused', message: 'This endpoint has not been approved for remote access', details: {} }
 }

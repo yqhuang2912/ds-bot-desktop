@@ -10,7 +10,7 @@ import { consentFingerprint, evaluateConsent } from '../src/host/plugins/consent
 import { sanitizePluginEnv, isSafePluginEnvName } from '../src/host/plugins/env.js'
 import { createKillListStore, evaluateKillEntry, validateKillListDocument } from '../src/host/plugins/kill-list.js'
 import { normalizeExecution, validateExecutionCapabilities, tryNormalizeExecution, EXECUTION_TIERS } from '../src/host/plugins/tiers.js'
-import { BROWSER_ALLOWED } from '../src/shared/browser-endpoints.js'
+import { isComputerOnlyEndpoint } from '../src/shared/remote-endpoints.js'
 import { fakeContext } from './fake-ctx.js'
 
 function startRuntime({ state, config = {}, services = {} } = {}) {
@@ -701,8 +701,8 @@ test('consent endpoint refuses killed or unresolvable plugins and stays host-onl
   assert.equal(builtin.value.granted, true)
 
   // Remote/browser clients must never reach the consent mutation.
-  assert.equal(BROWSER_ALLOWED.has('plugins-consent'), false)
-  assert.equal(BROWSER_ALLOWED.has('plugins-custom-save'), false)
+  assert.equal(isComputerOnlyEndpoint('plugins-consent'), true)
+  assert.equal(isComputerOnlyEndpoint('plugins-custom-save'), true)
 })
 
 test('dsh bundle version drift breaks the fast path and invalidates consent', async (t) => {

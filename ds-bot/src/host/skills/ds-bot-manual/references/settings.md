@@ -16,7 +16,6 @@ Open **Settings** from the sidebar. Settings opens on **Overview** and groups do
 | Team → Scheduled tasks | Scheduled prompts for Bots and groups | User; available schedule tools for a Bot's own chat |
 | Connect → Connectors | Service accounts, custom servers and mail | User sign-in; Bot can request a connection |
 | Connect → IM | Messaging platform connections | User |
-| Connect → Phone | Phone and browser remote access, pairing and device revocation | User |
 | Connect → API | Unified local API gateway (`/v1/*`, `/mcp`, optional OpenAI compat) and scoped tokens | User |
 | Tools → Computer use | Provider status and computer access | User |
 | Tools → Browser | Browser access information and website action grants | User |

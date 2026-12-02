@@ -37,7 +37,7 @@ const KNOWN_THEMES = new Set(['deepseek', 'mono', 'paper', 'moonlight', 'fei'])
 const KNOWN_IM = new Set(['telegram', 'feishu', 'discord', 'slack', 'dingtalk', 'wecom', 'qq', 'weixin'])
 const KNOWN_FEATURES = new Set([
   'group_chat', 'background_task', 'bot_browser', 'computer_use', 'schedule',
-  'phone_link', 'im_bridge', 'memory_recall', 'office_docs', 'voice_input',
+  'im_bridge', 'memory_recall', 'office_docs', 'voice_input',
   'local_api', 'connectors', 'capabilities', 'plugins', 'secrets',
 ])
 const ERROR_SOURCES = new Set(['host', 'electron-main', 'renderer', 'turn', 'update'])
@@ -558,8 +558,6 @@ export function install(rt) {
       const tasks = Array.isArray(sched?.tasks) ? sched.tasks : []
       if (tasks.some(t => t?.state !== 'finished' && !isPrivateSession(t?.sessionId))) features.add('schedule')
     } catch { /* schedule service optional */ }
-    const phone = rt.phoneView?.()
-    if (phone?.on === true || (Array.isArray(phone?.phones) && phone.phones.length > 0)) features.add('phone_link')
     const imConns = rt.imView?.()?.connections ?? []
     const imPlatforms = new Set()
     if (imConns.length > 0) {

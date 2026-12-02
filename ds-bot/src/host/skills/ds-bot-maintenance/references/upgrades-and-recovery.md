@@ -37,7 +37,7 @@ Use this reference before upgrading any deployment, repairing a broken install w
 1. Stop any running dev host or test bench (`ds-bot/dev/bench.sh <name> <port> <rpcPort> stop`).
 2. Pull the intended branch/tag and rebuild in `ds-bot/`:
    - `npm ci && npm run harness && npm run build`
-   - Refresh profile/workspace links if using `install-links` (never hand-edit `ds-bot/client.js` or `ds-bot/link.js`).
+   - Refresh profile/workspace links if using `install-links` (never hand-edit `ds-bot/client.js`).
 3. Run unit checks (`npm test`, `node scripts/build-client.mjs --check`, `npm run lint`) before restarting `.ds-bot-local` or `start.ps1`.
 
 ### 4. Docker Compose

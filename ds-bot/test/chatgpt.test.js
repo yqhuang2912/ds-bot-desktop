@@ -53,7 +53,7 @@ async function fixture(t, { app = true, previous, status = { state: 'connected',
   }
   const rt = { ctx, state: { bots: {}, rooms: {}, prefs: {} }, dropCatalog() {}, cachedCatalog: () => [], cachedDefault: () => undefined,
     catalog: async () => Object.entries(routes).flatMap(([provider, profile]) => profile.models.map(model => ({ ...model, provider, ref: `${provider}/${model.id}` }))),
-    refresh: async () => {}, load: async () => {}, readOnly: () => undefined, phoneServe() {}, warn() {},
+    refresh: async () => {}, load: async () => {}, readOnly: () => undefined, warn() {},
   }
   installProviders(rt)
   installChannel(rt)
@@ -258,7 +258,7 @@ test('ChatGPT models expose selectable reasoning efforts through real DSH pi-ai 
   const ipc = new EventEmitter()
   const rt = {
     ctx, state: { bots: { b1: { id: 'b1', model: 'openai-chatgpt/gpt-5.5' } }, rooms: {}, prefs: {} },
-    refresh: async () => {}, load: async () => {}, readOnly: () => undefined, phoneServe() {}, warn() {},
+    refresh: async () => {}, load: async () => {}, readOnly: () => undefined, warn() {},
   }
   installModels(rt)
   installProviders(rt)

@@ -73,7 +73,6 @@ function makeRealHostState(overrides = {}) {
     learningSettled: {},
     connectors: [],
     capabilityStatuses: {},
-    phone: null,
     api: null,
     imStatus: {},
     imVia: {},
