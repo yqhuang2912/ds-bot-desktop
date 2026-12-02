@@ -647,6 +647,71 @@ test('adding an existing Bot to a saved task group keeps its other memberships a
   }
 })
 
+test('a task group saves a member supervisor by stable ID without changing the other group', async (t) => {
+  const supervisor = { id: 'lead', sessionId: 'lead-part', name: 'Lead', role: '', instructions: '', createdAt: 4 }
+  const outside = { ...supervisor, id: 'outside', sessionId: 'outside', name: 'Outside' }
+  const task = { id: 'task', name: 'Task', named: true, members: ['m1', supervisor.id, 'w1'], admin: 'm1', mode: 'admin', taskGroup: true }
+  const other = { ...task, id: 'other', name: 'Other', members: ['w1', outside.id], admin: outside.id }
+  const ordinary = { ...task, id: 'ordinary', name: 'Ordinary', taskGroup: undefined }
+  const home = mkdtempSync(join(tmpdir(), 'ds-bot-room-supervisor-'))
+  t.after(() => rmSync(home, { recursive: true, force: true, maxRetries: 5 }))
+  const options = { home, keepHome: true, models: ['deepseek-v4-flash'] }
+  const first = start({
+    ...TEAM_WITH_PART,
+    bots: { ...TEAM_WITH_PART.bots, [supervisor.id]: supervisor, [outside.id]: outside },
+    rooms: { task, other, ordinary },
+  }, options)
+  const memberSupervisor = { memberId: 'w1', supervisorId: supervisor.id }
+  const expected = { w1: supervisor.id }
+  const checkRooms = rooms => {
+    for (const room of [task, other, ordinary]) {
+      assert.deepEqual(rooms[room.id].members, room.members)
+      assert.equal(rooms[room.id].admin, room.admin)
+      assert.deepEqual(rooms[room.id].memberSupervisors, room === task ? expected : undefined)
+    }
+  }
+  try {
+    const updated = await first.call('update-room', { id: task.id, memberSupervisor })
+    assert.equal(updated.ok, true)
+    assert.deepEqual(updated.value.room.memberSupervisors, expected)
+    for (const change of [
+      { id: ordinary.id, memberSupervisor },
+      { id: task.id, memberSupervisor: { ...memberSupervisor, supervisorId: outside.id } },
+      { id: task.id, memberSupervisor: { ...memberSupervisor, supervisorId: 'w2' } },
+      { id: task.id, memberSupervisor: { ...memberSupervisor, supervisorId: 'w1' } },
+      { id: task.id, memberSupervisor: { ...memberSupervisor, memberId: outside.id } },
+      { id: task.id, memberSupervisor: { ...memberSupervisor, memberId: task.admin } },
+    ]) assert.equal((await first.call('update-room', change)).ok, false)
+    await assert.rejects(rt.updateRoom(task.id, { memberSupervisor }, 'w1'), /Only the user/)
+    const rename = fsp.rename
+    try {
+      fsp.rename = (from, to) => to === join(home, 'state.json') ? Promise.reject(new Error('write failed')) : rename(from, to)
+      syncBuiltinESMExports()
+      const refused = await first.call('update-room', { id: task.id, memberSupervisor: { ...memberSupervisor, supervisorId: task.admin } })
+      assert.equal(refused.ok, false)
+    } finally {
+      fsp.rename = rename
+      syncBuiltinESMExports()
+    }
+    checkRooms(Object.fromEntries((await first.call('state', {})).value.rooms.map(room => [room.id, room])))
+    checkRooms(JSON.parse(readFileSync(join(home, 'state.json'), 'utf8')).rooms)
+  } finally {
+    await first.stop()
+  }
+  const reloaded = start(undefined, options)
+  try {
+    const { value } = await reloaded.call('state', {})
+    checkRooms(Object.fromEntries(value.rooms.map(room => [room.id, room])))
+    for (const membership of [{ remove: [supervisor.id] }, { add: [supervisor.id] }]) {
+      const updated = await reloaded.call('update-room', { id: task.id, ...membership })
+      assert.equal(updated.ok, true)
+      assert.equal(updated.value.room.memberSupervisors, undefined)
+    }
+  } finally {
+    await reloaded.stop()
+  }
+})
+
 test('an existing team can remove its last Main Bot, reload, and explicitly appoint a Main Bot again', async (t) => {
   const { mainBotIds, ...legacy } = TEAM_WITH_PART
   const task = { id: 'task', name: 'Task', named: true, members: ['m1', 'w1'], admin: 'w1', mode: 'admin', taskGroup: true }

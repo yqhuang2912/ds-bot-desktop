@@ -560,6 +560,62 @@ test('Group settings add a Bot by ID and label its manager in the current task g
   })
 })
 
+test('Group settings save the selected direct supervisor using the current group and member IDs', async () => {
+  const code = await loadBundle("export { DetailsDrawer } from './src/client/details-drawer.js'")
+  await withGlobals(async () => {
+    const harness = makeMountAwareReact()
+    const mod = { exports: {} }
+    new Function('module', 'exports', 'require', code)(mod, mod.exports, id => (
+      id === '@deepseek-ai/dsh-client-ui-primitives' ? primitivesStub : id === 'react-dom' ? { createPortal: el => el } : harness.React
+    ))
+    const { DetailsDrawer } = mod.exports
+    const lead = { id: 'lead', name: 'Lead', sessionId: 'lead-part' }
+    const outside = { id: 'outside', name: 'Outside' }
+    let room = { ...baseRoster.roomsById.r1, taskGroup: true, members: ['chief', 'writer', lead.id] }
+    const other = { id: 'r2', name: 'Review', taskGroup: true, admin: outside.id, members: ['writer', outside.id] }
+    const roster = { ...baseRoster, bots: [...baseRoster.bots, lead, outside], byId: { ...baseRoster.byId, lead, outside } }
+    const updates = []
+    const actions = {
+      roomDelegations: async () => [],
+      updateRoom: async (id, patch) => {
+        updates.push([id, patch])
+        room = { ...room, memberSupervisors: { [patch.memberSupervisor.memberId]: patch.memberSupervisor.supervisorId } }
+      },
+    }
+    const empty = select => select({})
+    const render = (current = room, readOnly = false) => harness.render(harness.React.createElement(DetailsDrawer, {
+      key: current.id, sessionId: current.id, roster: { ...roster, readOnly, roomsById: { [current.id]: current } }, actions,
+      useSessions: select => select({ byId: {} }), useSessionStatus: select => select(new Map()),
+      useActivity: empty, useWork: empty, useComputer: empty, useBrowserHolds: empty,
+    }))
+    const byLabel = (tree, label) => findAll(tree, node => node.props['aria-label'] === label)[0]
+    const byText = (tree, text) => findAll(tree, node => node.type === 'button' && textOf(node) === text)[0]
+    try {
+      assert.match(textOf(render()), /WriterReports to Chief/)
+      byLabel(render(), 'Group settings').props.onClick()
+      const picker = byLabel(render(), 'Direct supervisor for Writer')
+      assert.ok(picker)
+      assert.equal(byLabel(render(), 'Direct supervisor for Chief'), undefined)
+      picker.props.onClick()
+      const choices = findAll(render(), node => node.props.role === 'option')
+      assert.deepEqual(choices.map(textOf), ['Chief', 'Lead'])
+      byText(render(), 'Lead').props.onClick()
+      assert.deepEqual(updates, [])
+      assert.match(textOf(render()), /Reports to Chief/)
+      await byLabel(render(), 'Save direct supervisor for Writer').props.onClick()
+      assert.deepEqual(updates, [[room.id, { memberSupervisor: { memberId: 'writer', supervisorId: lead.id } }]])
+      byLabel(render(), 'Back to details').props.onClick()
+      assert.match(textOf(render()), /WriterDirect supervisor · Lead/)
+      assert.match(textOf(render(other)), /WriterReports to Outside/)
+      byLabel(render(other), 'Group settings').props.onClick()
+      assert.equal(byLabel(render(other, true), 'Direct supervisor for Writer').props.disabled, true)
+      assert.equal(byLabel(render({ ...other, taskGroup: undefined }), 'Direct supervisor for Writer'), undefined)
+    } finally {
+      harness.unmount()
+    }
+  })
+})
+
 test('Settings search opens as a palette from the rail or ⌘K, finds settings, Bots and models, and Escape closes it before Settings', async () => {
   const code = await loadBundle("export { SettingsDialog } from './src/client/settings.js'")
   await withGlobals(async (listeners) => {

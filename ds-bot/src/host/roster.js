@@ -25,6 +25,14 @@ function cleanRoomAvatar(input) {
   return { image: cleanAvatarImage(input.image) }
 }
 
+function pruneMemberSupervisors(room) {
+  if (room.memberSupervisors === undefined) return
+  const entries = Object.entries(room.memberSupervisors ?? {}).filter(([memberId, supervisorId]) =>
+    memberId !== room.admin && memberId !== supervisorId && room.members.includes(memberId) && room.members.includes(supervisorId))
+  if (entries.length === 0) delete room.memberSupervisors
+  else room.memberSupervisors = Object.fromEntries(entries)
+}
+
 function cleanBrowserGrants(input) {
   if (input === null) return null
   if (!Array.isArray(input) || input.length > 50) throw new Error('Browser grants must be an array of at most 50 entries')
@@ -1088,6 +1096,14 @@ export function install(rt) {
       if (byAdmin && admin === actorId) throw new Error('Hand the admin role to another member before leaving the group')
       admin = null
     }
+    if (patch.memberSupervisor !== undefined) {
+      const { memberId, supervisorId } = patch.memberSupervisor ?? {}
+      if (room.taskGroup !== true) throw new Error('Direct supervisors can only be set in a task group')
+      if (typeof memberId !== 'string' || typeof supervisorId !== 'string' || memberId === supervisorId || memberId === admin
+        || ![memberId, supervisorId].every(id => room.members.includes(id) && members.includes(id))) {
+        throw new Error('Choose a different group member as the direct supervisor of a non-admin member')
+      }
+    }
     if (patch.mode !== undefined && !ROOM_MODES.includes(patch.mode)) throw new Error(`Reply mode must be one of ${ROOM_MODES.join(', ')}`)
     const notice = patch.notice === undefined ? undefined : cleanNotice(patch.notice)
     if ((patch.workDir !== undefined || patch.extraDirs !== undefined) && byAdmin) throw new Error(`Only the user or a Main Bot can set the folder of "${room.name}"`)
@@ -1156,6 +1172,7 @@ export function install(rt) {
     room.members = members
     if (admin !== prevAdmin) changes.push(admin ? `made ${rt.botOf(admin).name} the admin` : 'removed the admin')
     room.admin = admin
+    if (removed.length > 0 || admin !== prevAdmin) pruneMemberSupervisors(room)
     if (prevAdmin !== null && admin === null) rt.goalAdminCleared?.(room, 'no admin is assigned')
     if (patch.mode !== undefined && patch.mode !== room.mode) {
       room.mode = patch.mode
@@ -1218,7 +1235,23 @@ export function install(rt) {
         }
       }
     }
-    await rt.save()
+    if (patch.memberSupervisor === undefined) await rt.save()
+    else {
+      const { memberId, supervisorId } = patch.memberSupervisor
+      await rt.save({ required: true, prepare: () => {
+        const current = rt.roomOf(id)
+        if (current === undefined) throw new Error('Unknown group chat')
+        planRoomChange(current, { memberSupervisor: patch.memberSupervisor }, actorId)
+        const memberSupervisors = { ...current.memberSupervisors, [memberId]: supervisorId }
+        return {
+          snapshot: { rooms: { ...state.rooms, [current.id]: { ...current, memberSupervisors } } },
+          commit: () => {
+            current.memberSupervisors = memberSupervisors
+            pruneMemberSupervisors(current)
+          },
+        }
+      } })
+    }
     if (coordStopPromise !== undefined) await coordStopPromise.catch(() => {})
     if (noteCleanups.length > 0) await Promise.allSettled(noteCleanups)
     for (const member of removed) {
@@ -1460,6 +1493,7 @@ export function install(rt) {
           room.admin = null
           rt.goalAdminCleared?.(room, 'the admin was deleted')
         }
+        pruneMemberSupervisors(room)
         rt.goalMemberRemoved?.(room, id)
         rt.cancelMemberTasks?.(room, id, 'Bot was deleted')
         rt.forgetSessionChanges?.(room.sessions?.[id])

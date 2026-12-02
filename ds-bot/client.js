@@ -642,6 +642,10 @@ var init_zh = __esm({
       "Admin {name}": "管理员 {name}",
       "Account manager · {name}": "本群客户经理 · {name}",
       "Reports to {name}": "直属客户经理 · {name}",
+      "Direct supervisor · {name}": "直属上级 · {name}",
+      "Choose a supervisor": "选择直属上级",
+      "Direct supervisor for {name}": "为{name}选择直属上级",
+      "Save direct supervisor for {name}": "保存{name}的直属上级",
       "No admin": "无管理员",
       "Bot name": "Bot 名字",
       "Group name": "群名",
@@ -4203,6 +4207,10 @@ var init_ja = __esm({
       "Admin {name}": "管理者 {name}",
       "Account manager · {name}": "顧客担当 · {name}",
       "Reports to {name}": "直属の顧客担当 · {name}",
+      "Direct supervisor · {name}": "直属の上司 · {name}",
+      "Choose a supervisor": "上司を選択",
+      "Direct supervisor for {name}": "{name}の直属の上司",
+      "Save direct supervisor for {name}": "{name}の直属の上司を保存",
       "No admin": "管理者なし",
       "Bot name": "Bot の名前",
       "Group name": "グループ名",
@@ -8122,6 +8130,10 @@ var init_ko = __esm({
       "Admin {name}": "관리자 {name}",
       "Account manager · {name}": "고객 담당자 · {name}",
       "Reports to {name}": "직속 고객 담당자 · {name}",
+      "Direct supervisor · {name}": "직속 상급자 · {name}",
+      "Choose a supervisor": "상급자 선택",
+      "Direct supervisor for {name}": "{name}의 직속 상급자",
+      "Save direct supervisor for {name}": "{name}의 직속 상급자 저장",
       "No admin": "관리자 없음",
       "Bot name": "Bot 이름",
       "Group name": "그룹 이름",
@@ -12077,6 +12089,10 @@ var init_es = __esm({
       "Admin {name}": "Administrador {name}",
       "Account manager · {name}": "Responsable de cuenta · {name}",
       "Reports to {name}": "Depende de {name}",
+      "Direct supervisor · {name}": "Supervisor directo · {name}",
+      "Choose a supervisor": "Elegir supervisor",
+      "Direct supervisor for {name}": "Supervisor directo de {name}",
+      "Save direct supervisor for {name}": "Guardar supervisor directo de {name}",
       "No admin": "Sin administrador",
       "Bot name": "Nombre del Bot",
       "Group name": "Nombre del grupo",
@@ -16023,6 +16039,10 @@ var init_fr = __esm({
       "Admin {name}": "Admin {name}",
       "Account manager · {name}": "Gestionnaire de compte · {name}",
       "Reports to {name}": "Sous la responsabilité de {name}",
+      "Direct supervisor · {name}": "Responsable direct · {name}",
+      "Choose a supervisor": "Choisir un responsable",
+      "Direct supervisor for {name}": "Responsable direct de {name}",
+      "Save direct supervisor for {name}": "Enregistrer le responsable direct de {name}",
       "No admin": "Aucun admin",
       "Bot name": "Nom du Bot",
       "Group name": "Nom du groupe",
@@ -19942,6 +19962,10 @@ var init_de = __esm({
       "Admin {name}": "Admin {name}",
       "Account manager · {name}": "Kundenbetreuung · {name}",
       "Reports to {name}": "Berichtet an {name}",
+      "Direct supervisor · {name}": "Direkte Führungskraft · {name}",
+      "Choose a supervisor": "Führungskraft auswählen",
+      "Direct supervisor for {name}": "Direkte Führungskraft für {name}",
+      "Save direct supervisor for {name}": "Direkte Führungskraft für {name} speichern",
       "No admin": "Kein Admin",
       "Bot name": "Bot-Name",
       "Group name": "Gruppenname",
@@ -62660,8 +62684,51 @@ function roomSubtitle(room2, roster) {
   return [t("{count} members", { count: room2.members.length }), admin ? t("Admin {name}", { name: admin.name }) : t("No admin")].join(" · ");
 }
 function memberManagerLabel(room2, roster, memberId) {
+  if (room2?.taskGroup !== true || room2.admin === memberId) return void 0;
+  const supervisor = roster.byId[memberSupervisorId(room2, memberId)];
+  if (supervisor) return t("Direct supervisor · {name}", { name: supervisor.name });
   const manager = accountManagerOf(room2, roster);
-  return manager && manager.id !== memberId ? t("Reports to {name}", { name: manager.name }) : void 0;
+  return manager ? t("Reports to {name}", { name: manager.name }) : void 0;
+}
+function memberSupervisorId(room2, memberId) {
+  const supervisorId = room2.memberSupervisors?.[memberId];
+  return supervisorId !== memberId && room2.members.includes(supervisorId) ? supervisorId : void 0;
+}
+function MemberSupervisor({ room: room2, member, members, update, readOnly }) {
+  const saved = memberSupervisorId(room2, member.id);
+  const [draft, setDraft] = (0, import_react60.useState)(void 0);
+  const [saving, setSaving] = (0, import_react60.useState)(false);
+  const options = members.filter((bot) => bot.id !== member.id).map((bot) => ({ value: bot.id, label: bot.name }));
+  const canSave = !readOnly && !saving && draft !== saved && options.some((option) => option.value === draft);
+  const save = async () => {
+    if (!canSave) return;
+    setSaving(true);
+    try {
+      if (await update({ memberSupervisor: { memberId: member.id, supervisorId: draft } })) setDraft(void 0);
+    } finally {
+      setSaving(false);
+    }
+  };
+  return (0, import_react60.createElement)(
+    "div",
+    { className: "bt-gs-supervisor" },
+    (0, import_react60.createElement)(SelectMenu, {
+      value: draft ?? saved,
+      options,
+      onChange: setDraft,
+      variant: "compact",
+      disabled: readOnly || saving,
+      placeholder: t("Choose a supervisor"),
+      "aria-label": t("Direct supervisor for {name}", { name: member.name })
+    }),
+    (0, import_react60.createElement)("button", {
+      type: "button",
+      className: "bt-mini",
+      disabled: !canSave,
+      onClick: save,
+      "aria-label": t("Save direct supervisor for {name}", { name: member.name })
+    }, t("Save"))
+  );
 }
 function GroupPermission({ room: room2, catalog, update, disabled = false }) {
   if (!catalog?.options?.length) return null;
@@ -62850,7 +62917,8 @@ function GroupSettingsForm({ room: room2, roster, actions, run: run2, onDeleted 
           ),
           leads ? (0, import_react60.createElement)("button", { type: "button", className: "bt-mini", disabled: readOnly, title: t("Leave the group without an admin"), onClick: () => update({ admin: null }) }, t("Unset")) : (0, import_react60.createElement)("button", { type: "button", className: "bt-mini", disabled: readOnly, onClick: () => update({ admin: member.id }) }, t("Make admin")),
           members.length > 2 ? (0, import_react60.createElement)("button", { type: "button", className: "bt-x", disabled: readOnly, "aria-label": t("Remove {name} from the group", { name: member.name }), title: t("Remove from group"), onClick: () => update({ remove: [member.id] }) }, "×") : null,
-          managerLabel ? (0, import_react60.createElement)("span", { className: "bt-set-hint bt-gs-manager" }, managerLabel) : null
+          managerLabel ? (0, import_react60.createElement)("span", { className: "bt-set-hint bt-gs-manager" }, managerLabel) : null,
+          room2.taskGroup === true && !leads ? (0, import_react60.createElement)(MemberSupervisor, { key: room2.id, room: room2, member, members, update, readOnly }) : null
         );
       }),
       adding && !readOnly ? [
@@ -62982,9 +63050,10 @@ var GROUP_SETTINGS_CSS = `
 .bt-ng-name{max-width:140px;overflow:hidden;text-overflow:ellipsis;white-space:nowrap}
 @media (prefers-reduced-motion:reduce){.bt-ng,.bt-ng-step,.bt-ng-chip .bt-admin-star{animation:none}}
 .bt-gs-member{gap:8px}
-.bt-gs-member:has(>.bt-gs-manager){flex-wrap:wrap;row-gap:3px}
-.bt-gs-member>.bt-gs-manager{flex:0 0 100%;padding-inline-start:34px;box-sizing:border-box}
+.bt-gs-member:has(>:is(.bt-gs-manager,.bt-gs-supervisor)){flex-wrap:wrap;row-gap:3px}
+.bt-gs-member>:is(.bt-gs-manager,.bt-gs-supervisor){flex:0 0 100%;padding-inline-start:34px;box-sizing:border-box}
 .bt-gs-manager{overflow-wrap:anywhere}
+.bt-gs-supervisor{display:flex;align-items:center;flex-wrap:wrap;gap:6px 8px}
 .bt-gs-who{flex:1;display:flex;align-items:center;gap:8px;min-width:0;padding:0;border:0;background:none;color:inherit;font:inherit;text-align:left;cursor:pointer}
 .bt-gs-who .bt-row-title{overflow:hidden;text-overflow:ellipsis;white-space:nowrap}
 .bt-gs-who:hover .bt-row-title{text-decoration:underline;text-underline-offset:2px}

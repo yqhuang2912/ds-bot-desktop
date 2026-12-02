@@ -941,6 +941,7 @@ export function install(rt) {
             members: Array.isArray(body.members) ? body.members : undefined,
             add: Array.isArray(body.add) ? body.add : undefined,
             remove: Array.isArray(body.remove) ? body.remove : undefined,
+            memberSupervisor: body.memberSupervisor,
             workDir: body.workDir,
             extraDirs: body.extraDirs,
             permission: body.permission,

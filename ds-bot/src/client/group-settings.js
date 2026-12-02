@@ -9,6 +9,7 @@ import { PermissionPicker } from './permission-picker.js'
 import { ChatBackgroundSection } from './appearance-page.js'
 import { t } from './i18n.js'
 import { ApprovalSettings } from './approval-settings.js'
+import { SelectMenu } from './select-menu.js'
 
 export const ROOM_MODES = [
   ['admin', 'Admin leads', 'Plain messages go to the admin, who calls others with @Name.'],
@@ -24,8 +25,42 @@ export function roomSubtitle(room, roster) {
 }
 
 export function memberManagerLabel(room, roster, memberId) {
+  if (room?.taskGroup !== true || room.admin === memberId) return undefined
+  const supervisor = roster.byId[memberSupervisorId(room, memberId)]
+  if (supervisor) return t('Direct supervisor · {name}', { name: supervisor.name })
   const manager = accountManagerOf(room, roster)
-  return manager && manager.id !== memberId ? t('Reports to {name}', { name: manager.name }) : undefined
+  return manager ? t('Reports to {name}', { name: manager.name }) : undefined
+}
+
+function memberSupervisorId(room, memberId) {
+  const supervisorId = room.memberSupervisors?.[memberId]
+  return supervisorId !== memberId && room.members.includes(supervisorId) ? supervisorId : undefined
+}
+
+function MemberSupervisor({ room, member, members, update, readOnly }) {
+  const saved = memberSupervisorId(room, member.id)
+  const [draft, setDraft] = useState(undefined)
+  const [saving, setSaving] = useState(false)
+  const options = members.filter(bot => bot.id !== member.id).map(bot => ({ value: bot.id, label: bot.name }))
+  const canSave = !readOnly && !saving && draft !== saved && options.some(option => option.value === draft)
+  const save = async () => {
+    if (!canSave) return
+    setSaving(true)
+    try {
+      if (await update({ memberSupervisor: { memberId: member.id, supervisorId: draft } })) setDraft(undefined)
+    } finally {
+      setSaving(false)
+    }
+  }
+  return h('div', { className: 'bt-gs-supervisor' },
+    h(SelectMenu, {
+      value: draft ?? saved, options, onChange: setDraft, variant: 'compact', disabled: readOnly || saving,
+      placeholder: t('Choose a supervisor'), 'aria-label': t('Direct supervisor for {name}', { name: member.name }),
+    }),
+    h('button', {
+      type: 'button', className: 'bt-mini', disabled: !canSave, onClick: save,
+      'aria-label': t('Save direct supervisor for {name}', { name: member.name }),
+    }, t('Save')))
 }
 
 // One preset for every member in the group, or each member's own. Turning it on starts
@@ -139,7 +174,10 @@ export function GroupSettingsForm({ room, roster, actions, run, onDeleted }) {
             ? h('button', { type: 'button', className: 'bt-mini', disabled: readOnly, title: t('Leave the group without an admin'), onClick: () => update({ admin: null }) }, t('Unset'))
             : h('button', { type: 'button', className: 'bt-mini', disabled: readOnly, onClick: () => update({ admin: member.id }) }, t('Make admin')),
           members.length > 2 ? h('button', { type: 'button', className: 'bt-x', disabled: readOnly, 'aria-label': t('Remove {name} from the group', { name: member.name }), title: t('Remove from group'), onClick: () => update({ remove: [member.id] }) }, '×') : null,
-          managerLabel ? h('span', { className: 'bt-set-hint bt-gs-manager' }, managerLabel) : null)
+          managerLabel ? h('span', { className: 'bt-set-hint bt-gs-manager' }, managerLabel) : null,
+          room.taskGroup === true && !leads
+            ? h(MemberSupervisor, { key: room.id, room, member, members, update, readOnly })
+            : null)
       }),
       adding && !readOnly
         ? [...outside.map(bot => h('button', { key: bot.id, type: 'button', className: 'bt-set-row bt-bs-row bt-gs-pick', onClick: () => { setAdding(false); void update({ add: [bot.id] }) } },
@@ -221,9 +259,10 @@ export const GROUP_SETTINGS_CSS = `
 .bt-ng-name{max-width:140px;overflow:hidden;text-overflow:ellipsis;white-space:nowrap}
 @media (prefers-reduced-motion:reduce){.bt-ng,.bt-ng-step,.bt-ng-chip .bt-admin-star{animation:none}}
 .bt-gs-member{gap:8px}
-.bt-gs-member:has(>.bt-gs-manager){flex-wrap:wrap;row-gap:3px}
-.bt-gs-member>.bt-gs-manager{flex:0 0 100%;padding-inline-start:34px;box-sizing:border-box}
+.bt-gs-member:has(>:is(.bt-gs-manager,.bt-gs-supervisor)){flex-wrap:wrap;row-gap:3px}
+.bt-gs-member>:is(.bt-gs-manager,.bt-gs-supervisor){flex:0 0 100%;padding-inline-start:34px;box-sizing:border-box}
 .bt-gs-manager{overflow-wrap:anywhere}
+.bt-gs-supervisor{display:flex;align-items:center;flex-wrap:wrap;gap:6px 8px}
 .bt-gs-who{flex:1;display:flex;align-items:center;gap:8px;min-width:0;padding:0;border:0;background:none;color:inherit;font:inherit;text-align:left;cursor:pointer}
 .bt-gs-who .bt-row-title{overflow:hidden;text-overflow:ellipsis;white-space:nowrap}
 .bt-gs-who:hover .bt-row-title{text-decoration:underline;text-underline-offset:2px}
