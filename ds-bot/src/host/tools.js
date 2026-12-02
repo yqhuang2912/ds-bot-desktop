@@ -212,7 +212,8 @@ export function install(rt) {
 
   const roomWaits = delegation => (delegation ? rt.existingCoordDb() : rt.coordDb) ?? state.roomBatches
   const delegationNotSaved = (room, target) => `Not sent: the delegation record in "${room.name}" could not be saved. ${target.name} did not receive the assignment.`
-  const callInGroup = async (room, sender, target, message, follows, { worked = false, callerExchangeId, callerId, parentBatchKey, parentWorkId, returnAddress, delegation, request } = {}) => {
+  const notDirectReport = (room, target) => `Not sent: ${target.name} is not your direct report in "${room.name}".`
+  const callInGroup = async (room, sender, target, message, follows, { worked = false, callerExchangeId, callerId, parentBatchKey, parentWorkId, returnAddress, delegation, checkDirectReport, request } = {}) => {
     if (waitsOnMember(roomWaits(delegation), room.id, sender.id, target.id, { callerWorkId: parentWorkId })) {
       refuse(`Not sent: ${target.name} is already waiting for your result. Write the result or blocking question in your reply, or use ask_back.`)
     }
@@ -226,8 +227,13 @@ export function install(rt) {
       ...(parentWorkId ? { parentWorkId } : {}),
       ...(returnAddress ? { returnAddress } : {}),
       ...(delegation ? { delegation } : {}),
+      ...(checkDirectReport ? { conditionalDelegateTarget: target.id } : {}),
       route: { ...roomRequest([target.id]), expectsResult: true, ...(follows ? { follows } : {}) },
     })
+    if (posted?.notDirectReport) {
+      if (request !== undefined) request.unsent = true
+      return notDirectReport(room, target)
+    }
     if (delegation && (posted?.coordinationUnavailable || posted?.cycle || posted?.targetUnavailable)) {
       if (request !== undefined) request.unsent = true
       if (posted.cycle) return `Not sent: ${target.name} is already waiting for your result.`
@@ -632,7 +638,7 @@ export function install(rt) {
     parameters: {
       to: { type: 'string', required: true, description: 'Exact Bot name from list_bots' },
       goal: { type: 'string', required: true, description: 'Self-contained task to execute or specific question to answer; the other Bot cannot see this conversation' },
-      acceptance_criteria: { type: 'string', description: 'Required when assigning work as a task-group admin or to your direct report in the current task group. State what the result must meet and preserve exact user requirements.' },
+      acceptance_criteria: { type: 'string', description: 'Required when assigning work as a task-group admin or to your direct report in the current task group. A task-group member cannot assign work with acceptance criteria to another member’s direct report unless the sender is the group admin. State what the result must meet and preserve exact user requirements.' },
       follow_up_to: { type: 'string', description: 'For a distinct task prompted by a completed result, cite the reference in this turn (e.g. W7 in chat, G12 in a group). Acknowledgements are not follow-ups.' },
       deliver_to: {
         type: 'string',
@@ -667,8 +673,10 @@ export function install(rt) {
         refuse('Background tasks in a group chat cannot call delegate_work directly. Finish your work and mention @Name in your final reply so it goes to the group.')
       }
       const room = rt.roomOf(rt.groupOwners.get(exec.agent?.id)?.roomId)
+      const requestedCriteria = typeof args.acceptance_criteria === 'string' ? args.acceptance_criteria.trim() : ''
+      if (requestedCriteria && rt.reportsToAnotherRoomMember(room, sender.id, target.id)) refuse(notDirectReport(room, target))
       const formalAssignment = rt.canDelegateRoomWork(room, sender.id, target.id)
-      const criteria = formalAssignment && typeof args.acceptance_criteria === 'string' ? args.acceptance_criteria.trim() : ''
+      const criteria = formalAssignment ? requestedCriteria : ''
       if (formalAssignment && criteria === '') refuse('Specify acceptance_criteria for this task-group assignment: what must the result meet?')
       const deliverTo = args.deliver_to === 'user' || args.reply_to === 'user' ? 'user' : 'me'
       const when = args.when === 'queue' ? 'queue' : 'now'
@@ -741,6 +749,7 @@ export function install(rt) {
           parentWorkId,
           returnAddress: retAddr,
           delegation,
+          checkDirectReport: requestedCriteria !== '',
           request,
         })
         return request === undefined ? await send() : answer(await rt.admitRequest(request, send))

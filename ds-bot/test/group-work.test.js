@@ -4518,15 +4518,30 @@ test('supervisor assignments use the current task group’s relationship', async
   })
   const host = await start(t, { taskGroup: true }, undefined, {
     other: { ...group('other', true), memberSupervisors: { c: 'a' } },
+    unassigned: { ...group('unassigned', true), memberSupervisors: {} },
     ordinary: group('ordinary', false),
     legacy: group('legacy', undefined),
   })
-  for (const [id, senderSession] of [['other', 'other-b'], ['ordinary', 'ordinary-b'], ['legacy', 'legacy-b']]) {
+  const goal = 'Check the component'
+  const criteria = 'Report the version'
+  await assert.rejects(host.tool('delegate_work', {
+    to: 'Tester', goal, acceptance_criteria: criteria, request_id: 'another-supervisor',
+  }, 'other-b'), /Tester is not your direct report in "other"/)
+  assert.equal(host.agentOf('other').calls.length, 0)
+  assert.equal(host.agentOf('other-c').calls.length, 0)
+  assert.deepEqual(rt.coordDb.listWorks(), [])
+  assert.deepEqual(rt.coordDb.listCalls(), [])
+  assert.deepEqual(rt.coordDb.listWaits(), [])
+
+  for (const [id, acceptanceCriteria] of [['other', undefined], ['other', ' \n '],
+    ['unassigned', criteria], ['ordinary', criteria], ['legacy', criteria]]) {
+    const agent = host.agentOf(id)
+    const sent = agent.calls.length
     assert.match(await host.tool('delegate_work', {
-      to: 'Tester', goal: 'Check the component', acceptance_criteria: 'Report the version',
-    }, senderSession), /^Called Tester/)
-    const [relay] = host.agentOf(id).calls
-    assert.ok(relay)
+      to: 'Tester', goal, ...(acceptanceCriteria === undefined ? {} : { acceptance_criteria: acceptanceCriteria }),
+    }, `${id}-b`), /^Called Tester/)
+    assert.equal(agent.calls.length, sent + 1)
+    const relay = agent.calls.at(-1)
     assert.equal(relay.source.delegationWorkId, undefined)
     assert.deepEqual((await host.call('room-delegations', { roomId: id })).value, [])
   }
@@ -4535,6 +4550,41 @@ test('supervisor assignments use the current task group’s relationship', async
   })).ok, true)
   await assert.rejects(host.tool('delegate_work', { to: 'Tester', goal: 'Check the component' }, 'gb'), /Specify acceptance_criteria/)
   assert.equal(host.agentOf('r1').calls.length, 0)
+})
+
+test('a conditional group delegation is refused if another supervisor is assigned during session resolution', async (t) => {
+  const host = await start(t, { taskGroup: true })
+  const entered = Promise.withResolvers()
+  const release = Promise.withResolvers()
+  const resolveAgent = rt.resolveAgent
+  t.mock.method(rt, 'resolveAgent', async sessionId => {
+    if (sessionId === 'r1') {
+      entered.resolve()
+      await release.promise
+    }
+    return resolveAgent(sessionId)
+  })
+  const args = { to: 'Tester', goal: 'Check the component', acceptance_criteria: 'Report the version', request_id: 'check-component' }
+  const sending = host.tool('delegate_work', args, 'gb')
+  try {
+    await entered.promise
+    assert.equal((await host.call('update-room', {
+      id: 'r1', memberSupervisor: { memberId: 'c', supervisorId: 'a' },
+    })).ok, true)
+  } finally {
+    release.resolve()
+  }
+  assert.match(await sending, /^Not sent: Tester is not your direct report/)
+  assert.equal(host.agentOf('r1').calls.length, 0)
+  assert.equal(host.agentOf('gc').calls.length, 0)
+  assert.deepEqual(rt.coordDb.listCalls(), [])
+  assert.deepEqual(rt.coordDb.listWaits(), [])
+  assert.equal((await host.call('update-room', {
+    id: 'r1', memberSupervisor: { memberId: 'c', supervisorId: 'b' },
+  })).ok, true)
+  assert.match(await host.tool('delegate_work', args, 'gb'), /^Called Tester/)
+  assert.equal(host.agentOf('r1').calls.length, 1)
+  assert.ok(host.agentOf('r1').calls[0].source.delegationWorkId)
 })
 
 test('a queued formal child cannot open after the group supervisor changes during session resolution', async (t) => {

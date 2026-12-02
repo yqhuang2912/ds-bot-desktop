@@ -3946,8 +3946,19 @@ export function install(rt) {
     && (room.admin === senderId || (targetId !== room.admin && room.memberSupervisors?.[targetId] === senderId))
   rt.canDelegateRoomWork = canDelegateRoomWork
 
+  const reportsToAnotherRoomMember = (room, senderId, targetId) => {
+    if (room?.taskGroup !== true || room.admin === senderId
+      || !room.members.includes(senderId) || !room.members.includes(targetId)) return false
+    const supervisorId = room.memberSupervisors?.[targetId]
+    return typeof supervisorId === 'string' && supervisorId !== senderId && room.members.includes(supervisorId)
+  }
+  rt.reportsToAnotherRoomMember = reportsToAnotherRoomMember
+
   async function postToRoom(room, sender, text, extra = {}, files = []) {
-    const { imOrigin, callerOrigin, ...postExtra } = extra
+    const { imOrigin, callerOrigin, conditionalDelegateTarget, ...postExtra } = extra
+    const notDirectReport = () => conditionalDelegateTarget !== undefined
+      && reportsToAnotherRoomMember(rt.roomOf(room.id), sender.id, conditionalDelegateTarget)
+    if (notDirectReport()) return { notDirectReport: true }
     const presented = presentedFiles(postExtra.presented)
     if (presented.length > 0) postExtra.presented = presented
     else delete postExtra.presented
@@ -3977,6 +3988,7 @@ export function install(rt) {
       ? { messageId: randomUUID(), exchangeId: randomUUID() }
       : undefined
     if (postExtra.delegation) {
+      if (notDirectReport()) return { notDirectReport: true }
       const { speakers } = openingCall(room, { ...postExtra, botId: sender.id, text })
       if (rt.roomOf(room.id) !== room || speakers.length !== 1
         || !canDelegateRoomWork(room, sender.id, speakers[0].id)) return { targetUnavailable: true }
@@ -4045,6 +4057,7 @@ export function install(rt) {
     }
 
     const agent = relayAgent ?? await rt.resolveAgent(rt.sessionOfRoom(room))
+    if (notDirectReport()) return { notDirectReport: true }
     const exchangeId = delegationRelay?.exchangeId ?? randomUUID()
     const tracksRelay = postExtra.reportBack === true
       || (!noticeOnly && (text !== '' || files.length > 0 || presented.length > 0 || openingSpeakers(room, { ...postExtra, botId: sender.id, name: sender.name, text }).length > 0))
