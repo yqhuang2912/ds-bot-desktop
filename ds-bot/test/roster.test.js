@@ -805,6 +805,96 @@ test('a failed group member removal keeps the member, session and supervisor thr
   }
 })
 
+test('a group member being removed cannot be promoted after the removal commits', async (t) => {
+  const lead = { id: 'lead', sessionId: 'lead', name: 'Lead', role: '', instructions: '', createdAt: 4 }
+  const task = {
+    id: 'task', name: 'Task', named: true, members: ['m1', 'w1', lead.id], admin: 'm1', mode: 'admin',
+    taskGroup: true, memberSupervisors: { w1: lead.id },
+  }
+  const other = { ...task, id: 'other', name: 'Other', memberSupervisors: { w1: 'm1' } }
+  const home = mkdtempSync(join(tmpdir(), 'ds-bot-member-admin-'))
+  t.after(() => rmSync(home, { recursive: true, force: true, maxRetries: 5 }))
+  const options = { home, keepHome: true }
+  const first = start({
+    ...TEAM_WITH_PART, bots: { ...TEAM_WITH_PART.bots, [lead.id]: lead }, rooms: { task, other },
+  }, options)
+  const path = join(home, 'state.json')
+  const saved = () => JSON.parse(readFileSync(path, 'utf8'))
+  const check = (rooms, bots) => {
+    const [current, comparison] = [rooms.task, rooms.other]
+    assert.equal(current.admin, 'm1')
+    assert.deepEqual(current.members, ['m1', 'w1'])
+    assert.equal(Object.hasOwn(current, 'memberSupervisors'), false)
+    assert.equal(comparison.admin, other.admin)
+    assert.deepEqual(comparison.members, other.members)
+    assert.deepEqual(comparison.memberSupervisors, other.memberSupervisors)
+    assert.ok(bots.some(bot => bot.id === lead.id))
+  }
+  const checkView = async host => {
+    const { value } = await host.call('state', {})
+    check(Object.fromEntries(value.rooms.map(room => [room.id, room])), value.bots)
+  }
+  try {
+    await first.call('state', {})
+    const replacing = Promise.withResolvers()
+    const release = Promise.withResolvers()
+    const promoting = Promise.withResolvers()
+    const rename = fsp.rename
+    const updateRoom = first.rt.updateRoom
+    let removal
+    let promotion
+    try {
+      fsp.rename = async (from, to) => {
+        if (to === path && !JSON.parse(readFileSync(from, 'utf8')).rooms.task.members.includes(lead.id)) {
+          replacing.resolve()
+          await release.promise
+        }
+        return rename(from, to)
+      }
+      syncBuiltinESMExports()
+      first.rt.updateRoom = (id, patch, actorId) => {
+        const reply = updateRoom(id, patch, actorId)
+        if (id === task.id && patch.admin === lead.id) promoting.resolve()
+        return reply
+      }
+      removal = first.call('update-room', { id: task.id, remove: [lead.id] })
+      await Promise.race([replacing.promise, removal.then(() => assert.fail('Removal returned before reaching the save'))])
+      promotion = first.call('update-room', { id: task.id, admin: lead.id })
+      await Promise.race([promoting.promise, promotion.then(() => assert.fail('Promotion did not reach the group update'))])
+      const beforeReplace = saved().rooms.task
+      const liveAdminBeforeReplace = first.rt.roomOf(task.id).admin
+      assert.equal(beforeReplace.admin, 'm1')
+      assert.deepEqual(beforeReplace.members, task.members)
+      assert.deepEqual(beforeReplace.memberSupervisors, task.memberSupervisors)
+      release.resolve()
+      const [removed, promoted] = await Promise.all([removal, promotion])
+      const disk = saved()
+      t.diagnostic(JSON.stringify({ liveAdminBeforeReplace, removed, promoted, disk: disk.rooms }))
+      assert.equal(removed.ok, true)
+      assert.equal(promoted.ok, false, JSON.stringify(promoted))
+      assert.match(promoted.error.message, /Lead must be a member to be the admin/)
+      assert.equal(liveAdminBeforeReplace, 'm1')
+      assert.equal(removed.value.room.admin, 'm1')
+      check(disk.rooms, Object.values(disk.bots))
+      await checkView(first)
+    } finally {
+      release.resolve()
+      await Promise.allSettled([removal, promotion])
+      first.rt.updateRoom = updateRoom
+      fsp.rename = rename
+      syncBuiltinESMExports()
+    }
+  } finally {
+    await first.stop()
+  }
+  const restarted = start(undefined, options)
+  try {
+    await checkView(restarted)
+  } finally {
+    await restarted.stop()
+  }
+})
+
 test('an existing team can remove its last Main Bot, reload, and explicitly appoint a Main Bot again', async (t) => {
   const { mainBotIds, ...legacy } = TEAM_WITH_PART
   const task = { id: 'task', name: 'Task', named: true, members: ['m1', 'w1'], admin: 'w1', mode: 'admin', taskGroup: true }

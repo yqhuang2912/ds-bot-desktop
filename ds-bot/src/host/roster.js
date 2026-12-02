@@ -69,6 +69,7 @@ export function install(rt) {
 
   let bootstrapping = null
   let mainRoleWrite
+  const pendingRoomRemovals = new Map()
 
   // Atomically stops all active coordination-db works/calls/waits for a deleted Bot,
   // deleted group, or removed group member, notifies/wakes upstream callers, and aborts
@@ -1136,6 +1137,9 @@ export function install(rt) {
       const clash = await rt.privateClash(path)
       if (clash) throw new Error(`${path} is in or around the folder of ${clash.name}, a private Bot, so a group cannot work there`)
     }
+    for (let removal = pendingRoomRemovals.get(id); removal?.members.includes(patch.admin); removal = pendingRoomRemovals.get(id)) {
+      await removal.saved.catch(() => {})
+    }
     // No await from here until every change is written.
     const room = rt.roomOf(id)
     if (room === undefined) throw new Error('Unknown group chat')
@@ -1218,7 +1222,7 @@ export function install(rt) {
       let removed = []
       let membershipChanged = false
       let retitle = false
-      await rt.save({ required: true, prepare: () => {
+      const saved = rt.save({ required: true, prepare: () => {
         const current = rt.roomOf(id)
         if (current === undefined) throw new Error('Unknown group chat')
         const { members, admin } = planRoomChange(current, patch, actorId)
@@ -1249,6 +1253,7 @@ export function install(rt) {
         if (removedNames !== '') changes.push(`removed ${removedNames}`)
         if (admin !== prevAdmin) changes.push(admin ? `made ${rt.botOf(admin).name} the admin` : 'removed the admin')
         membershipChanged = added.length > 0 || removed.length > 0
+        if (removed.length > 0) pendingRoomRemovals.set(id, { members: removed, saved })
         return {
           snapshot: { ...sessionState, rooms: { ...state.rooms, [current.id]: next } },
           commit: () => {
@@ -1277,6 +1282,11 @@ export function install(rt) {
           },
         }
       } })
+      try {
+        await saved
+      } finally {
+        if (pendingRoomRemovals.get(id)?.saved === saved) pendingRoomRemovals.delete(id)
+      }
       if (coordStopPromise !== undefined) await coordStopPromise.catch(() => {})
       if (noteCleanups.length > 0) await Promise.allSettled(noteCleanups)
       for (const member of removed) {
