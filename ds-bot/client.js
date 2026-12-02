@@ -1100,13 +1100,11 @@ var init_zh = __esm({
       "Can reach: {names}": "可访问：{names}",
       "nothing yet": "暂无",
       "Beta": "测试版",
-      "Phone app": "手机 App",
-      "Android beta": "Android 测试版",
       Server: "服务器",
       "The Server forwards encrypted messages. Browser access also trusts the page it serves.": "服务器转发加密消息。浏览器访问还需要信任服务器提供的网页。",
       "The browser runs the page the Server sends. Only use a Server you trust.": "浏览器运行服务器发来的网页。请只使用你信任的服务器。",
       "Pair a phone": "配对手机",
-      "Scan this code with the DS Bot app on your phone.": "用手机上的 DS Bot App 扫这个码。",
+      "Scan this code with a compatible client.": "请用兼容客户端扫描此二维码。",
       "The code works once. It stops working in {count} min.": "这个码只能用一次，{count} 分钟后失效。",
       "Show a QR code": "显示二维码",
       "Open in a browser": "在浏览器中打开",
@@ -3650,7 +3648,6 @@ var init_ja = __esm({
       "Still opening…": "まだ開いています…",
       "This session is not available yet.": "このセッションはまだ開けません。",
       "This session is no longer available.": "このセッションはもう存在しません。",
-      "Android beta": "Android ベータ版",
       "Cannot reach the Server. Trying again…": "サーバーに接続できません。再試行しています…",
       "No phones yet": "スマートフォンはまだありません",
       "API": "API",
@@ -3717,9 +3714,8 @@ var init_ja = __esm({
       "Last used {date}": "最終使用：{date}",
       "Can reach: {names}": "接続先：{names}",
       "nothing yet": "まだなし",
-      "Phone app": "スマートフォンアプリ",
       "Phones": "スマートフォン",
-      "Scan this code with the DS Bot app on your phone.": "スマートフォンの DS Bot アプリでこのコードをスキャンしてください。",
+      "Scan this code with a compatible client.": "対応するクライアントでこのコードをスキャンしてください。",
       "Server": "サーバー",
       "Show a QR code": "QR コードを表示",
       "Open in a browser": "ブラウザーで開く",
@@ -7566,7 +7562,6 @@ var init_ko = __esm({
       "Still opening…": "아직 여는 중…",
       "This session is not available yet.": "이 세션을 아직 열 수 없습니다.",
       "This session is no longer available.": "이 세션은 더 이상 존재하지 않습니다.",
-      "Android beta": "Android 베타",
       "Cannot reach the Server. Trying again…": "서버에 연결할 수 없습니다. 다시 시도하는 중…",
       "No phones yet": "아직 휴대폰이 없습니다",
       "API": "API",
@@ -7633,9 +7628,8 @@ var init_ko = __esm({
       "Last used {date}": "마지막 사용: {date}",
       "Can reach: {names}": "접근 가능: {names}",
       "nothing yet": "아직 없음",
-      "Phone app": "휴대폰 앱",
       "Phones": "휴대폰",
-      "Scan this code with the DS Bot app on your phone.": "휴대폰의 DS Bot 앱으로 이 코드를 스캔하세요.",
+      "Scan this code with a compatible client.": "호환되는 클라이언트로 이 코드를 스캔하세요.",
       "Server": "서버",
       "Show a QR code": "QR 코드 표시",
       "Open in a browser": "브라우저에서 열기",
@@ -11527,7 +11521,6 @@ var init_es = __esm({
       "Still opening…": "Sigue abriendo…",
       "This session is not available yet.": "Esta sesión aún no está disponible.",
       "This session is no longer available.": "Esta sesión ya no está disponible.",
-      "Android beta": "Android beta",
       "Cannot reach the Server. Trying again…": "No se puede conectar con el servidor. Reintentando…",
       "No phones yet": "Aún no hay teléfonos",
       "API": "API",
@@ -11594,9 +11587,8 @@ var init_es = __esm({
       "Last used {date}": "Último uso: {date}",
       "Can reach: {names}": "Puede acceder a: {names}",
       "nothing yet": "nada aún",
-      "Phone app": "App para el teléfono",
       "Phones": "Teléfonos",
-      "Scan this code with the DS Bot app on your phone.": "Escanea este código con la app DS Bot de tu teléfono.",
+      "Scan this code with a compatible client.": "Escanea este código con un cliente compatible.",
       "Server": "Servidor",
       "Show a QR code": "Mostrar un código QR",
       "Open in a browser": "Abrir en un navegador",
@@ -15488,7 +15480,6 @@ var init_fr = __esm({
       "Still opening…": "Toujours en cours d’ouverture…",
       "This session is not available yet.": "Cette session n’est pas encore disponible.",
       "This session is no longer available.": "Cette session n’est plus disponible.",
-      "Android beta": "Android bêta",
       "Cannot reach the Server. Trying again…": "Impossible de joindre le serveur. Nouvel essai…",
       "No phones yet": "Aucun téléphone pour l’instant",
       "API": "API",
@@ -15555,9 +15546,8 @@ var init_fr = __esm({
       "Last used {date}": "Dernière utilisation : {date}",
       "Can reach: {names}": "Peut accéder à : {names}",
       "nothing yet": "rien pour l’instant",
-      "Phone app": "App mobile",
       "Phones": "Téléphones",
-      "Scan this code with the DS Bot app on your phone.": "Scannez ce code avec l’app DS Bot sur votre téléphone.",
+      "Scan this code with a compatible client.": "Scannez ce code avec un client compatible.",
       "Server": "Serveur",
       "Show a QR code": "Afficher un code QR",
       "Open in a browser": "Ouvrir dans un navigateur",
@@ -19404,7 +19394,6 @@ var init_de = __esm({
       "Still opening…": "Wird noch geöffnet…",
       "This session is not available yet.": "Diese Sitzung ist noch nicht verfügbar.",
       "This session is no longer available.": "Diese Sitzung ist nicht mehr verfügbar.",
-      "Android beta": "Android-Beta",
       "Cannot reach the Server. Trying again…": "Server nicht erreichbar. Neuer Versuch…",
       "No phones yet": "Noch keine Telefone",
       "API": "API",
@@ -19471,9 +19460,8 @@ var init_de = __esm({
       "Last used {date}": "Zuletzt verwendet: {date}",
       "Can reach: {names}": "Erreicht: {names}",
       "nothing yet": "noch nichts",
-      "Phone app": "Telefon-App",
       "Phones": "Telefone",
-      "Scan this code with the DS Bot app on your phone.": "Scanne diesen Code mit der DS Bot-App auf deinem Telefon.",
+      "Scan this code with a compatible client.": "Scanne diesen Code mit einer kompatiblen Anwendung.",
       "Server": "Server",
       "Show a QR code": "QR-Code anzeigen",
       "Open in a browser": "Im Browser öffnen",
@@ -65740,7 +65728,6 @@ function QrCode2({ text }) {
 function minutesLeft(until) {
   return Math.max(0, Math.ceil((until - Date.now()) / 6e4));
 }
-var APP_DOWNLOAD = "https://github.com/Fei-Craft/DS-Bot/releases/latest";
 function PhonePage({ roster, actions, Section: Section2, Row: Row4 }) {
   const readOnly = Boolean(roster?.readOnly);
   const phone = roster.phone ?? OFF2;
@@ -65879,44 +65866,35 @@ function PhonePage({ roster, actions, Section: Section2, Row: Row4 }) {
       ) : null
     ),
     error ? (0, import_react64.createElement)("div", { className: "bt-connector-error bt-phone-error", role: "alert" }, error) : null,
-    (0, import_react64.createElement)(
-      Section2,
-      { title: t("Pair a phone"), tour: "phone-pair" },
-      phone.pairing ? (0, import_react64.createElement)(
-        "div",
-        { className: "bt-phone-pair" },
-        (0, import_react64.createElement)(QrCode2, { text: phone.pairing.uri }),
-        (0, import_react64.createElement)(
-          "div",
-          { className: "bt-phone-pair-copy" },
-          (0, import_react64.createElement)("span", null, t("Scan this code with the DS Bot app on your phone.")),
-          (0, import_react64.createElement)("span", { className: "bt-set-hint" }, t("The code works once. It stops working in {count} min.", { count: minutesLeft(phone.pairing.expiresAt) })),
-          browserUrl !== null ? (0, import_react64.createElement)(
-            "div",
-            { className: "bt-phone-pair-actions" },
-            (0, import_react64.createElement)("a", { className: "bt-soft bt-soft-sm", href: browserUrl, target: "_blank", rel: "noopener noreferrer" }, t("Open in a browser")),
-            (0, import_react64.createElement)("button", { type: "button", className: "bt-soft bt-soft-sm", disabled: busy, onClick: () => copyBrowserLink(browserUrl) }, copied ? t("Copied") : t("Copy browser link"))
-          ) : null,
-          browserUrl !== null ? (0, import_react64.createElement)("span", { className: "bt-set-hint" }, t("The browser runs the page the Server sends. Only use a Server you trust.")) : null,
-          (0, import_react64.createElement)("div", null, (0, import_react64.createElement)("button", { type: "button", className: "bt-soft bt-soft-sm", disabled: busy || readOnly, onClick: () => void run2(actions.phonePairCancel()) }, t("Cancel")))
-        )
-      ) : (0, import_react64.createElement)(
-        Row4,
-        { key: "qr", label: t("Show QR code") },
-        wantPair ? [
-          (0, import_react64.createElement)("span", { key: "wait", className: "bt-set-hint" }, t("Waiting for connection…")),
-          (0, import_react64.createElement)("button", { key: "cancel", type: "button", className: "bt-soft bt-soft-sm", onClick: () => {
-            wantPairRef.current = false;
-            setWantPair(false);
-          } }, t("Cancel"))
-        ] : (0, import_react64.createElement)("button", { type: "button", className: "bt-send bt-soft-sm", disabled: busy || readOnly, onClick: startPair }, online ? t("Show QR code") : t("Turn on & pair"))
-      ),
+    (0, import_react64.createElement)(Section2, { title: t("Pair a phone"), tour: "phone-pair" }, phone.pairing ? (0, import_react64.createElement)(
+      "div",
+      { className: "bt-phone-pair" },
+      (0, import_react64.createElement)(QrCode2, { text: phone.pairing.uri }),
       (0, import_react64.createElement)(
-        Row4,
-        { key: "app", label: t("Android beta") },
-        (0, import_react64.createElement)("a", { className: "bt-soft bt-soft-sm", href: APP_DOWNLOAD, target: "_blank", rel: "noopener noreferrer" }, t("Download"))
+        "div",
+        { className: "bt-phone-pair-copy" },
+        (0, import_react64.createElement)("span", null, t("Scan this code with a compatible client.")),
+        (0, import_react64.createElement)("span", { className: "bt-set-hint" }, t("The code works once. It stops working in {count} min.", { count: minutesLeft(phone.pairing.expiresAt) })),
+        browserUrl !== null ? (0, import_react64.createElement)(
+          "div",
+          { className: "bt-phone-pair-actions" },
+          (0, import_react64.createElement)("a", { className: "bt-soft bt-soft-sm", href: browserUrl, target: "_blank", rel: "noopener noreferrer" }, t("Open in a browser")),
+          (0, import_react64.createElement)("button", { type: "button", className: "bt-soft bt-soft-sm", disabled: busy, onClick: () => copyBrowserLink(browserUrl) }, copied ? t("Copied") : t("Copy browser link"))
+        ) : null,
+        browserUrl !== null ? (0, import_react64.createElement)("span", { className: "bt-set-hint" }, t("The browser runs the page the Server sends. Only use a Server you trust.")) : null,
+        (0, import_react64.createElement)("div", null, (0, import_react64.createElement)("button", { type: "button", className: "bt-soft bt-soft-sm", disabled: busy || readOnly, onClick: () => void run2(actions.phonePairCancel()) }, t("Cancel")))
       )
-    ),
+    ) : (0, import_react64.createElement)(
+      Row4,
+      { key: "qr", label: t("Show QR code") },
+      wantPair ? [
+        (0, import_react64.createElement)("span", { key: "wait", className: "bt-set-hint" }, t("Waiting for connection…")),
+        (0, import_react64.createElement)("button", { key: "cancel", type: "button", className: "bt-soft bt-soft-sm", onClick: () => {
+          wantPairRef.current = false;
+          setWantPair(false);
+        } }, t("Cancel"))
+      ] : (0, import_react64.createElement)("button", { type: "button", className: "bt-send bt-soft-sm", disabled: busy || readOnly, onClick: startPair }, online ? t("Show QR code") : t("Turn on & pair"))
+    )),
     (0, import_react64.createElement)(Section2, { title: t("Paired devices") }, phone.phones.length === 0 ? (0, import_react64.createElement)("div", { className: "bt-set-row" }, (0, import_react64.createElement)("span", { className: "bt-set-hint" }, t("No phones yet"))) : phone.phones.map((entry) => (0, import_react64.createElement)(Row4, {
       key: entry.id,
       label: entry.kind === "browser" ? t("Web browser") : entry.name || t("Phone"),

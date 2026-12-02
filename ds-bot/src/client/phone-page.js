@@ -43,10 +43,6 @@ function minutesLeft(until) {
   return Math.max(0, Math.ceil((until - Date.now()) / 60_000))
 }
 
-// The phone app ships with each DS Bot release, as the release's Android APK.
-const APP_DOWNLOAD = 'https://github.com/Fei-Craft/DS-Bot/releases/latest'
-
-// Settings → Connect → Phone: the DS Bot phone app reaches this computer through a Relay Server.
 export function PhonePage({ roster, actions, Section, Row }) {
   const readOnly = Boolean(roster?.readOnly)
   const phone = roster.phone ?? OFF
@@ -151,7 +147,7 @@ export function PhonePage({ roster, actions, Section, Row }) {
       ? h('div', { className: 'bt-phone-pair' },
         h(QrCode, { text: phone.pairing.uri }),
         h('div', { className: 'bt-phone-pair-copy' },
-          h('span', null, t('Scan this code with the DS Bot app on your phone.')),
+          h('span', null, t('Scan this code with a compatible client.')),
           h('span', { className: 'bt-set-hint' }, t('The code works once. It stops working in {count} min.', { count: minutesLeft(phone.pairing.expiresAt) })),
           browserUrl !== null
             ? h('div', { className: 'bt-phone-pair-actions' },
@@ -166,9 +162,7 @@ export function PhonePage({ roster, actions, Section, Row }) {
               h('span', { key: 'wait', className: 'bt-set-hint' }, t('Waiting for connection…')),
               h('button', { key: 'cancel', type: 'button', className: 'bt-soft bt-soft-sm', onClick: () => { wantPairRef.current = false; setWantPair(false) } }, t('Cancel')),
             ]
-          : h('button', { type: 'button', className: 'bt-send bt-soft-sm', disabled: busy || readOnly, onClick: startPair }, online ? t('Show QR code') : t('Turn on & pair'))),
-      h(Row, { key: 'app', label: t('Android beta') },
-        h('a', { className: 'bt-soft bt-soft-sm', href: APP_DOWNLOAD, target: '_blank', rel: 'noopener noreferrer' }, t('Download')))),
+          : h('button', { type: 'button', className: 'bt-send bt-soft-sm', disabled: busy || readOnly, onClick: startPair }, online ? t('Show QR code') : t('Turn on & pair')))),
     h(Section, { title: t('Paired devices') }, phone.phones.length === 0
       ? h('div', { className: 'bt-set-row' }, h('span', { className: 'bt-set-hint' }, t('No phones yet')))
       : phone.phones.map(entry => h(Row, {

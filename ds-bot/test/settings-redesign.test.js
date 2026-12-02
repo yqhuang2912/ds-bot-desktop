@@ -1116,7 +1116,7 @@ test('PhonePage offers one-click Turn on & pair and collapses custom relay serve
       phoneSet: patch => { calls.push(['set', patch]); return Promise.resolve() },
       phonePair: () => { calls.push(['pair']); return Promise.resolve() },
       phonePairCancel: () => Promise.resolve(),
-      phoneRemove: () => Promise.resolve(),
+      phoneRemove: id => { calls.push(['remove', id]); return Promise.resolve() },
     }
 
     let phone = { on: false, status: 'off', server: '', phones: [], pairing: null }
@@ -1126,7 +1126,8 @@ test('PhonePage offers one-click Turn on & pair and collapses custom relay serve
 
     let tree = draw()
     // Server input is collapsed by default.
-    assert.equal(findAll(tree, n => n.type === 'a' && textOf(n) === 'Download').length, 1)
+    assert.deepEqual(findAll(tree, n => n.type === 'a'), [])
+    assert.doesNotMatch(textOf(tree), /Android beta/)
     assert.equal(findAll(tree, n => n.type === 'input' && n.props?.['aria-label'] === 'Server').length, 0)
     // Click Edit to reveal Server input.
     const editBtn = findAll(tree, n => n.type === 'button' && textOf(n) === 'Edit')[0]
@@ -1149,6 +1150,7 @@ test('PhonePage offers one-click Turn on & pair and collapses custom relay serve
     // Relay online with 0 connected phones reads Ready, not Phone online.
     assert.match(textOf(tree), /Ready/)
     assert.doesNotMatch(textOf(tree), /Phone online/)
+    assert.deepEqual(findAll(tree, n => n.type === 'a'), [])
 
     // Failed phoneSet clears wantPair and keeps server editor open.
     harness.unmount()
@@ -1188,11 +1190,15 @@ test('PhonePage offers one-click Turn on & pair and collapses custom relay serve
     }
     const pairTree = draw()
     assert.match(textOf(pairTree), /Phone online/)
+    assert.match(textOf(pairTree), /Scan this code with a compatible client\./)
     assert.match(textOf(pairTree), /Only use a Server you trust/)
-    const download = findAll(pairTree, n => n.type === 'a' && textOf(n) === 'Download')
-    assert.equal(download.length, 1)
-    assert.equal(download[0].props.href, 'https://github.com/Fei-Craft/DS-Bot/releases/latest')
+    assert.deepEqual(findAll(pairTree, n => n.type === 'a').map(node => [textOf(node), node.props.href]), [
+      ['Open in a browser', 'https://relay.example/web/#pair=%23pair%3D1'],
+    ])
     assert.equal(findAll(pairTree, n => n.props?.['aria-label'] === 'Pairing QR code').length, 1)
+    assert.equal(findAll(pairTree, n => n.type === 'button' && textOf(n) === 'Copy browser link').length, 1)
+    findAll(pairTree, n => n.type === 'button' && textOf(n) === 'Remove')[0].props.onClick()
+    assert.deepEqual(calls.at(-1), ['remove', 'p1'])
     harness.unmount()
   })
 })
