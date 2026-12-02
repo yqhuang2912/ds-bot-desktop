@@ -1452,8 +1452,10 @@ export function install(rt) {
       resultRef: Number.isInteger(seq) ? `G${seq}` : undefined,
       ...(error !== undefined ? { error } : {}),
     }
-    const awaitsAcceptance = work.meta?.delegation && outcome === 'done' && error === undefined
-      && settlement.resultRef !== undefined && !isPass(text.trim())
+    const delivery = work.meta?.delegation && outcome === 'done' && error === undefined
+      && settlement.resultRef !== undefined ? rt.ledger.record(bookOf(room.id), seq) : undefined
+    const awaitsAcceptance = delivery?.botId === work.botId
+      && (!isPass(text.trim()) || delivery.presented?.length > 0)
     const res = awaitsAcceptance ? handle.transaction(() => {
       const settled = handle.settleWork(settlement)
       if (settled.settled) handle.updateApiMeta(workId, { deliveryAcceptance: 'pending' })

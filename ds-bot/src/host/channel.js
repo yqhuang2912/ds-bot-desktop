@@ -1,5 +1,6 @@
 // Client channel: the team view the browser renders, and the POST /api/bot endpoints.
 import { randomUUID } from 'node:crypto'
+import { basename } from 'node:path'
 import { createUserMessage } from '@deepseek-ai/dsh-llm'
 import { PUBLISH_ISSUE } from './issue-report.js'
 import { install as installBtw } from './btw.js'
@@ -1059,16 +1060,21 @@ export function install(rt) {
           if (room?.taskGroup !== true) return ok([])
           const coord = existingCoord()
           const works = coord?.listWorks({ roomId: room.id, kind: 'room_work', delegationsOnly: true, limit: -1 }) ?? []
-          return ok(works.map(work => {
+          return ok(await Promise.all(works.map(async work => {
             const { workId, roomId, botId, status, activeDeliveryKey, activeTurn, error, meta, pauseReason, resultSummary, resultRef, revision } = work
             const { goal, acceptanceCriteria, callerName, calleeName } = meta.delegation
             const reviewerBotId = meta.callerBotId
+            const pendingAcceptance = status === 'done' && work.apiMeta?.deliveryAcceptance === 'pending'
+            const delivery = pendingAcceptance && !resultSummary && /^G\d+$/.test(resultRef)
+              ? await rt.groupLine(roomId, Number(resultRef.slice(1))) : undefined
+            const result = resultSummary || (delivery?.botId === botId
+              ? delivery.presented?.map(file => basename(file.path)).join(', ') : undefined)
             return {
               workId, roomId, botId, callerBotId: reviewerBotId, callerName, calleeName, goal, acceptanceCriteria,
               status: status === 'running' && activeDeliveryKey == null && activeTurn == null ? 'queued' : status,
               waitingForResult: coord.listWaits({ targetWorkId: workId, kind: 'call', status: 'open', limit: 1 }).length > 0,
-              ...(status === 'done' && resultSummary ? { result: resultSummary } : {}),
-              ...(status === 'done' && work.apiMeta?.deliveryAcceptance === 'pending' ? {
+              ...(status === 'done' && result ? { result } : {}),
+              ...(pendingAcceptance ? {
                 acceptance: { status: 'pending', reviewerBotId, reviewerName: rt.botOf(reviewerBotId)?.name ?? callerName ?? reviewerBotId, resultRef, revision },
               } : {}),
               ...(error?.code === ROOM_DELEGATION_NOT_DELIVERED ? { notDelivered: true } : {}),
@@ -1076,7 +1082,7 @@ export function install(rt) {
               ...(status === 'needs_verification' && pauseReason === ROOM_DELEGATION_SESSION_UNREADABLE
                 ? { groupSessionReadFailed: true, canContinue: readOnly === undefined && rt.canContinueRoomDelegation(room, work) } : {}),
             }
-          }))
+          })))
         }
         // The task board's two panel actions. A note the user adds is kept on the task
         // and posted into the group as the user's own message that calls its owner, so
