@@ -40,6 +40,7 @@ export const ROOM_REPLY_TIMEOUT_MS = 240_000
 export const ROOM_STEP_GAP_MS = 30_000
 export const SOURCE_KIND = 'bot'
 export const ROOM_DELEGATION_NOT_DELIVERED = 'room/delegation-not-delivered'
+export const ROOM_DELEGATION_RELAY_DISCARDED = 'room/delegation-relay-discarded'
 export const ROOM_DELEGATION_SESSION_UNREADABLE = 'room/delegation-session-unreadable'
 export const ROOM_DELEGATION_DELIVERY_UNVERIFIED = 'room/delegation-delivery-unverified'
 // The fixed reply that opens a fresh conversation part; it is never shown or sent on.

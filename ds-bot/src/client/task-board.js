@@ -113,6 +113,7 @@ function DelegationRow({ work, bot, actions }) {
       h('span', { className: 'bt-task-name' }, t('{caller} assigned {assignee}', { caller: work.callerName, assignee: work.calleeName }))),
     h('div', { className: 'bt-task-progress' }, t('Work ID: {id}', { id: work.workId })),
     status ? h('div', { className: 'bt-task-progress' }, t(status)) : null,
+    work.relayDiscarded ? h('div', { className: 'bt-task-reason' }, t('The group relay was discarded before delivery.')) : null,
     work.groupSessionReadFailed ? h('div', { className: 'bt-task-reason' }, t('Could not read the group session after several tries')) : null,
     h('div', { className: 'bt-task-progress' }, work.waitingForResult ? t('Waiting for the result') : t('Wait ended')),
     h('div', { className: 'bt-task-goal' }, t('Goal: {goal}', { goal: work.goal })),

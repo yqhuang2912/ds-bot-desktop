@@ -2051,6 +2051,7 @@ export function install(rt) {
       if (ev?.type === 'turn/end') claimed?.clear()
       if (ev?.type === 'user/message') {
         if (ev.data?.id !== undefined) found.add(ev.data.id)
+        if (ev.data?.messageId !== undefined) found.add(ev.data.messageId)
         if (ev.data?.message?.id !== undefined) found.add(ev.data.message.id)
         if (ev.data?.source?.rpcId !== undefined) found.add(ev.data.source.rpcId)
       } else if (ev?.type === 'agent/inbox/spliced' && ev.data) {
@@ -3707,7 +3708,9 @@ export function install(rt) {
   ctx.on('agent/inbox/discarded', ({ agent, message } = {}) => {
     const src = message?.source
     if (src?.kind === SOURCE_KIND && src.role === 'post') {
-      rt.roomRelayDiscarded?.(src, agent?.id ?? agent?.session?.id)
+      const isRetained = src.delegationWorkId === undefined ? undefined : () =>
+        hasSessionAdmission(agent, message.id) || handoffInputClaimed(agent, message.id)
+      rt.roomRelayDiscarded?.(src, agent?.id ?? agent?.session?.id, message.id, isRetained)
       return
     }
     if (src?.kind !== 'user' || movingHandoffInputs.has(message.id)

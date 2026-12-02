@@ -1579,6 +1579,7 @@ export const DE = {
   'Delegations': 'Delegierte Aufgaben',
   'Waiting to deliver': 'Wartet auf Zustellung',
   'Not delivered before restart': 'Vor dem Neustart nicht zugestellt',
+  'The group relay was discarded before delivery.': 'Die Gruppenweiterleitung wurde vor der Zustellung verworfen.',
   'Needs verification': 'Muss überprüft werden',
   'Could not read the group session after several tries': 'Die Gruppensitzung konnte auch nach mehreren Versuchen nicht gelesen werden',
   'Waiting for the result': 'Wartet auf das Ergebnis',

@@ -8,7 +8,7 @@ import { handoffReply, questionReply, viewReply } from './parts.js'
 import { threadCurrentOfPart, threadOfPart } from './threads.js'
 import { validateViewAnswer } from 'deep-view/core'
 import { validateOnePasswordConfig } from './secret-providers/onepassword.js'
-import { BACKGROUND_AFTER_MAX_SEC, COLORS, EXTRA_COLORS, ROOM_DELEGATION_NOT_DELIVERED, ROOM_DELEGATION_SESSION_UNREADABLE, ROUTE } from './constants.js'
+import { BACKGROUND_AFTER_MAX_SEC, COLORS, EXTRA_COLORS, ROOM_DELEGATION_NOT_DELIVERED, ROOM_DELEGATION_RELAY_DISCARDED, ROOM_DELEGATION_SESSION_UNREADABLE, ROUTE } from './constants.js'
 import { presentedFileName } from '../shared/group-replies.js'
 import { COMPUTER_APPEARANCE_FIELDS } from '../shared/appearance.js'
 
@@ -1066,6 +1066,7 @@ export function install(rt) {
               status: status === 'running' && activeDeliveryKey == null && activeTurn == null ? 'queued' : status,
               waitingForResult: coord.listWaits({ targetWorkId: workId, kind: 'call', status: 'open', limit: 1 }).length > 0,
               ...(error?.code === ROOM_DELEGATION_NOT_DELIVERED ? { notDelivered: true } : {}),
+              ...(error?.code === ROOM_DELEGATION_RELAY_DISCARDED ? { relayDiscarded: true } : {}),
               ...(status === 'needs_verification' && pauseReason === ROOM_DELEGATION_SESSION_UNREADABLE
                 ? { groupSessionReadFailed: true, canContinue: readOnly === undefined && rt.canContinueRoomDelegation(room, work) } : {}),
             }

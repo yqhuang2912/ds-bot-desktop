@@ -1579,6 +1579,7 @@ export const KO = {
   'Delegations': '위임된 작업',
   'Waiting to deliver': '전달 대기 중',
   'Not delivered before restart': '재시작 전 전달되지 않음',
+  'The group relay was discarded before delivery.': '그룹 전달 메시지가 전송 전에 삭제되었습니다.',
   'Needs verification': '확인 필요',
   'Could not read the group session after several tries': '여러 번 시도했지만 그룹 세션을 읽지 못했습니다',
   'Waiting for the result': '결과 대기 중',

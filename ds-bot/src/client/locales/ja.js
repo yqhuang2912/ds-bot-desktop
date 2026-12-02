@@ -1553,6 +1553,7 @@ export const JA = {
   "Delegations": "委任したタスク",
   "Waiting to deliver": "送信待ち",
   "Not delivered before restart": "再起動前に未送信",
+  "The group relay was discarded before delivery.": "配信前にグループの転送が破棄されました。",
   "Needs verification": "要確認",
   "Could not read the group session after several tries": "再試行してもグループセッションを読み込めませんでした",
   "Waiting for the result": "結果待ち",

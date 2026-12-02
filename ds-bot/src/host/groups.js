@@ -26,6 +26,7 @@ import {
   INSTANT_WORK_TOOLS,
   ROOM_DELEGATION_DELIVERY_UNVERIFIED,
   ROOM_DELEGATION_NOT_DELIVERED,
+  ROOM_DELEGATION_RELAY_DISCARDED,
   ROOM_DELEGATION_SESSION_UNREADABLE,
   ROOM_REPLY_TIMEOUT_MS,
   ROOM_STEP_GAP_MS,
@@ -1583,6 +1584,7 @@ export function install(rt) {
 
   const roomReports = createRoomReports(rt, {
     hasActiveRoomCalls,
+    discardRoomDelegation,
     exitMemberRoomCalls: (room, botId) => exitMemberRoomCalls(room, botId),
     activeInRoom,
     runningRound: roomId => runningRound(roomId),
@@ -1958,6 +1960,20 @@ export function install(rt) {
     && post.route.to?.length === 1 && post.route.to[0] === work.botId && !isStoppedRelay(post)
   const originalDelegationMessage = (room, work, source) => source?.kind === SOURCE_KIND
     && source.role === 'post' && source.roomId === room.id && originalDelegationPost(work, source)
+
+  async function discardRoomDelegation(room, source, messageId) {
+    if (disposed || !writes() || rt.roomOf(room.id) !== room) return
+    const work = getRoomWork(source.delegationWorkId)
+    if (!awaitingDelegationDelivery(work) || work.roomId !== room.id || !originalDelegationMessage(room, work, source)) return
+    const relay = work.apiMeta?.delegationRelay
+    if (relay === undefined || !matchesDelegationRelay(relay, messageId, source.exchangeId)) return
+    const message = 'The group relay was discarded before delivery.'
+    await settleRoomCallWork(room, work.workId, 'stopped', {
+      text: message,
+      error: { code: ROOM_DELEGATION_RELAY_DISCARDED, message },
+    })
+    await rt.save()
+  }
 
   function storedDelegationRelay(room, work, events) {
     const expected = work.apiMeta?.delegationRelay

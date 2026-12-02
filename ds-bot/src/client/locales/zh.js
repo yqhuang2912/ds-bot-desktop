@@ -1658,6 +1658,7 @@ export const ZH = {
   'Delegations': '委派记录',
   'Waiting to deliver': '待投递',
   'Not delivered before restart': '重启前未投递',
+  'The group relay was discarded before delivery.': '群转发已丢弃，派工未投递。',
   'Needs verification': '待核实',
   'Could not read the group session after several tries': '群会话持续读取失败',
   'Waiting for the result': '等待交回',

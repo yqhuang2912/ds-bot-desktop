@@ -4394,6 +4394,70 @@ test('concurrent post_to_group posts do not leak the second opening post as a re
   assert.doesNotMatch(report, /第二个并发任务/, 'second opening post must not appear as a reply to the first report')
 })
 
+test('runtime group relay discard settles only the original undelivered formal assignment', async (t) => {
+  const host = await start(t, { taskGroup: true })
+  const round = host.round('manager', host.say('Assign the release check.'))
+  await settle(() => host.agentOf('ga').calls.length === 1)
+  const manager = host.begin('ga')
+  rt.roomWaiters.get(manager.source.exchangeId).resolve({ working: true })
+  await settle(() => round() !== undefined)
+  for (const target of ['Writer', 'Tester']) {
+    assert.match(await host.tool('delegate_work', { to: target, goal: 'Check the release', acceptance_criteria: 'Report the version' }, 'ga'), /^Called /)
+  }
+  const [original, other] = [host.takePost(), host.takePost()]
+  const { delegationWorkId: workId } = original.source
+  const { delegationWorkId: otherId } = other.source
+  const [call] = rt.coordDb.listCalls({ childWorkId: workId })
+  const [originalWait] = rt.coordDb.listWaits({ targetId: call.callId })
+  const agent = host.agentOf('r1')
+  const fireDiscarded = (message, target = agent) => {
+    for (const listener of host.ctx.listeners.get('agent/inbox/discarded') ?? []) listener({ agent: target, message })
+  }
+  assert.equal(originalWait.status, 'open')
+  assert.equal(agent.inbox.remove(original.id), true)
+  fireDiscarded(original)
+  agent.followup(original)
+  await loopTurn()
+  assert.equal(rt.coordDb.getWork(workId).status, 'running', 'a synchronous queue move retains the assignment')
+  assert.equal(agent.inbox.remove(original.id), true)
+  fireDiscarded({ ...original, id: other.id })
+  fireDiscarded(original, host.agentOf('old-group-part'))
+  await loopTurn()
+  assert.equal(rt.coordDb.getWork(workId).status, 'running', 'a different message or group part cannot cancel the original')
+
+  fireDiscarded(original)
+  fireDiscarded(original)
+  await loopTurn()
+  const [resolved] = rt.coordDb.listWaits({ targetId: call.callId })
+  assert.equal(rt.coordDb.getWork(workId).status, 'stopped')
+  assert.equal(resolved.waitId, originalWait.waitId)
+  assert.equal(resolved.status, 'resolved')
+  assert.ok(Number.isFinite(resolved.resolvedAt))
+  assert.equal(rt.coordDb.listCalls({ childWorkId: workId })[0].status, 'stopped')
+  const canceledResults = () => rt.coordDb.listInbox(call.parentWorkId).filter(row => row.kind === 'result' && row.callId === call.callId)
+  assert.equal(canceledResults().length, 1)
+  assert.equal(host.agentOf('gb').calls.length, 0)
+  assert.equal(rt.coordDb.getWork(otherId).status, 'running')
+  assert.ok(agent.inbox.nextTurn.some(message => message.id === other.id))
+  const detail = (await host.call('room-delegations', { roomId: 'r1' })).value.find(row => row.workId === workId)
+  assert.equal(detail.relayDiscarded, true)
+  assert.equal(detail.waitingForResult, false)
+
+  assert.equal(agent.inbox.remove(other.id), true)
+  host.round('relay', other)
+  await settle(() => host.agentOf('gc').calls.length === 1)
+  host.begin('gc')
+  assert.ok(rt.coordDb.getWork(otherId).activeDeliveryKey)
+  fireDiscarded(other)
+  await loopTurn()
+  assert.equal(rt.coordDb.getWork(otherId).status, 'running', 'a delivered assignment remains active')
+  host.finish('ga', '[PASS]')
+  host.finish('gc', 'The release is ready.')
+  await settle(() => rt.coordDb.getWork(otherId).status === 'done')
+  assert.deepEqual(rt.coordDb.listWaits({ targetId: call.callId }), [resolved])
+  assert.equal(canceledResults().length, 1)
+})
+
 test('roomRelayDiscarded ignores part-switch inbox moves and only settles genuine discards on the current room Session (#1894)', async (t) => {
   const host = await start(t)
   const room = rt.roomOf('r1')

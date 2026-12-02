@@ -22,6 +22,7 @@ const isPrivateBot = bot => bot?.private === true || bot?.privacy === true
 export function createRoomReports(rt, deps) {
   const {
     hasActiveRoomCalls,
+    discardRoomDelegation,
     exitMemberRoomCalls,
     activeInRoom,
     runningRound,
@@ -968,13 +969,20 @@ export function createRoomReports(rt, deps) {
   const beginWithdrawingRelay = (exchangeId) => { if (typeof exchangeId === 'string' && exchangeId !== '') withdrawingRelays.add(exchangeId) }
   const endWithdrawingRelay = (exchangeId) => { withdrawingRelays.delete(exchangeId) }
 
-  function roomRelayDiscarded(source, sessionId) {
+  function roomRelayDiscarded(source, sessionId, messageId, isRetained) {
     if (typeof source?.roomId !== 'string') return
     if (typeof source.exchangeId === 'string' && withdrawingRelays.has(source.exchangeId)) return
     const room = rt.roomOf(source.roomId)
     if (sessionId !== undefined && room !== undefined && sessionId !== rt.sessionOfRoom(room)) return
     if (Object.values(rt.state.switching ?? {}).some(entry => entry?.roomId === source.roomId && entry.botId === undefined)) return
     if ([...(rt.switchJobs?.() ?? [])].some(job => job.roomId === source.roomId && job.botId === undefined)) return
+    if (room !== undefined && sessionId === rt.sessionOfRoom(room) && source.delegationWorkId !== undefined) {
+      queueMicrotask(() => {
+        if (sessionId !== rt.sessionOfRoom(room) || isRetained?.()) return
+        void discardRoomDelegation(room, source, messageId)
+          .catch(error => rt.warn('ds-bot: settling delegation after discarded relay failed: %s', error))
+      })
+    }
     roomRelayTaken(source.roomId, source.exchangeId)
     if (typeof source.reportId === 'string') {
       const report = getReportById(source.reportId)
