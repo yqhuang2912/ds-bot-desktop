@@ -70,6 +70,7 @@ const CALLER_WORK_KIND = 'room_caller'
 const CALL_WORK_KIND = 'room_call'
 const CHAIN_WORK_KIND = 'room_chain'
 const REPORT_WORK_KIND = 'room_report'
+const ROOM_CHILD_RELAY_DISCARDED = 'room/child-relay-discarded'
 const TERMINAL_STATUSES = new Set(['done', 'failed', 'stopped'])
 const isPrivateBot = bot => bot?.private === true || bot?.privacy === true
 const roomChainWorkId = roomId => `rw_chain:${roomId}`
@@ -1036,7 +1037,7 @@ export function install(rt) {
     })
   }
 
-  const recordParentResult = (parentWorkId, { botId, name, seq, worked = false }) => {
+  const recordParentResult = (parentWorkId, { botId, name, seq, worked = false, blocked = false }) => {
     const handle = writableDb()
     if (handle === null || !parentWorkId) return
     const work = handle.getWork(parentWorkId)
@@ -1045,10 +1046,10 @@ export function install(rt) {
       const done = Array.isArray(prev.done) ? [...prev.done] : []
       const doneIds = Array.isArray(prev.doneIds) ? [...prev.doneIds] : []
       const results = Array.isArray(prev.results) ? [...prev.results] : []
-      if (name && !done.includes(name)) done.push(name)
-      if (botId && !doneIds.includes(botId)) doneIds.push(botId)
+      if (!blocked && name && !done.includes(name)) done.push(name)
+      if (!blocked && botId && !doneIds.includes(botId)) doneIds.push(botId)
       if (Number.isInteger(seq) && !results.some(item => item.seq === seq)) {
-        results.push({ name: name ?? rt.botOf(botId)?.name ?? 'Bot', botId, seq })
+        results.push({ name: name ?? rt.botOf(botId)?.name ?? 'Bot', botId, seq, ...(blocked ? { blocked: true } : {}) })
       }
       return {
         ...prev,
@@ -1153,23 +1154,29 @@ export function install(rt) {
 
   // Queued out-of-round child `delegate_work` relays whose `callIn()` has not opened a SQLite
   // child work yet; prevents `lateRoomReply` from settling the parent work prematurely.
-  /** @type {Map<string, Set<string>>} parentWorkId -> Set<exchangeId> */
+  /** @type {Map<string, Map<string, string>>} parentWorkId -> exchangeId -> messageId */
   const pendingQueuedChildRelays = new Map()
-  const notePendingChildRelay = (parentWorkId, exchangeId) => {
-    if (!parentWorkId || !exchangeId) return
-    let set = pendingQueuedChildRelays.get(parentWorkId)
-    if (set === undefined) pendingQueuedChildRelays.set(parentWorkId, set = new Set())
-    set.add(exchangeId)
+  const notePendingChildRelay = (parentWorkId, exchangeId, messageId) => {
+    let relays = pendingQueuedChildRelays.get(parentWorkId)
+    if (relays === undefined) pendingQueuedChildRelays.set(parentWorkId, relays = new Map())
+    relays.set(exchangeId, messageId)
   }
   const clearPendingChildRelay = (parentWorkId, exchangeId) => {
-    if (!parentWorkId) return
-    const set = pendingQueuedChildRelays.get(parentWorkId)
-    if (set === undefined) return
-    if (exchangeId === undefined) pendingQueuedChildRelays.delete(parentWorkId)
-    else {
-      set.delete(exchangeId)
-      if (set.size === 0) pendingQueuedChildRelays.delete(parentWorkId)
+    const relays = pendingQueuedChildRelays.get(parentWorkId)
+    if (relays?.delete(exchangeId) && relays.size === 0) pendingQueuedChildRelays.delete(parentWorkId)
+  }
+  async function discardQueuedChildRelay(room, source, messageId) {
+    const { parentWorkId, exchangeId, callerExchangeId, senderSessionId, returnAddress } = source
+    if (disposed || rt.roomOf(room.id) !== room || !isCallRoute(source.route) || !messageId
+      || pendingQueuedChildRelays.get(parentWorkId)?.get(exchangeId) !== messageId) return
+    const handle = writableDb()
+    const work = handle?.getWork(parentWorkId)
+    if (work?.roomId !== room.id || work.botId !== senderSessionId || work.logicalAddress !== returnAddress
+      || work.meta?.delegation === undefined || work.meta.callerBotId !== room.admin) return
+    if (work.status === 'running' && typeof callerExchangeId === 'string' && callerExchangeId !== '') {
+      handle.updateApiMeta(parentWorkId, prev => ({ ...prev, discardedChildRelay: { messageId, exchangeId, callerExchangeId } }))
     }
+    clearPendingChildRelay(parentWorkId, exchangeId)
   }
   // Bounded dedup set of delivered top-level `roomResult` parentWorkIds so replaying a queued
   // result relay after the batch closed cannot wake its caller a second time.
@@ -1237,7 +1244,7 @@ export function install(rt) {
           worked: slot.finished.worked === true || wake.worked === true,
         }
       }
-      if (slot.finished.names.length > 0) slot.note = finishedNote(slot.finished.names)
+      if (slot.finished.names.length > 0 || slot.finished.results.length > 0) slot.note = resultNote(slot.finished)
     }
     if (Number.isInteger(throughSeq) && throughSeq > (slot.throughSeq ?? 0)) {
       slot.throughSeq = throughSeq
@@ -1280,10 +1287,12 @@ export function install(rt) {
         const remainingDoneUnread = remainingUnread.filter(r => r.payload?.outcome === 'done')
         const consumedSeqs = new Set((consumedFinished?.results ?? []).map(r => r.seq).filter(Number.isInteger))
         const remainingDoneBotIds = new Set(remainingDoneUnread.map(r => r.senderBotId).filter(Boolean))
+        const remainingBlockedBotIds = new Set(remainingUnread.filter(r => r.payload?.error?.code === ROOM_CHILD_RELAY_DISCARDED).map(r => r.senderBotId))
         handle.updateApiMeta(workId, (prev) => {
           const prevResults = Array.isArray(prev.results) ? prev.results : []
-          const keptResults = prevResults.filter(r => !consumedSeqs.has(r.seq) && remainingDoneBotIds.has(r.botId))
-          const keptIds = [...new Set([...remainingDoneBotIds, ...keptResults.map(r => r.botId).filter(Boolean)])]
+          const keptResults = prevResults.filter(r => !consumedSeqs.has(r.seq)
+            && (r.blocked ? remainingBlockedBotIds : remainingDoneBotIds).has(r.botId))
+          const keptIds = [...new Set([...remainingDoneBotIds, ...keptResults.filter(r => !r.blocked).map(r => r.botId).filter(Boolean)])]
           const keptNames = [...new Set(keptIds.map(id => rt.botOf(id)?.name).filter(Boolean))]
           return {
             ...prev,
@@ -1334,7 +1343,7 @@ export function install(rt) {
     if (latest.status === 'queued') handle.claimReady({ workId: latest.workId, owner: 'groups:round' })
     const activeRound = (round !== undefined && !round.closed) ? round : runningRound(room.id)
     if (activeRound !== undefined && !activeRound.closed) {
-      callIn(activeRound, [member], finishedNote(wake.names), undefined, {
+      callIn(activeRound, [member], resultNote(wake), undefined, {
         resumeWorkId: latest.workId,
         resumeBy: latest.meta?.callerBotId,
       })
@@ -1344,7 +1353,7 @@ export function install(rt) {
     const carrier = rt.botOf(wake.results.at(-1)?.botId ?? unreadResults.at(-1)?.senderBotId) ?? member
     await postToRoom(room, carrier, '', {
       late: true,
-      done: true,
+      ...(wake.names.length > 0 ? { done: true } : {}),
       askedBy: member.id,
       batch: latest.workId,
       route: roomResult(member.id, latest.workId),
@@ -1425,12 +1434,14 @@ export function install(rt) {
     }
     const parentWorkId = work.parentWorkId ?? work.meta?.parentWorkId
     const callerBotId = work.meta?.callerBotId
-    if (outcome === 'done' && parentWorkId) {
+    const blockedReport = error?.code === ROOM_CHILD_RELAY_DISCARDED && Number.isInteger(seq)
+    if (parentWorkId && (outcome === 'done' || blockedReport)) {
       recordParentResult(parentWorkId, {
         botId: member?.id ?? work.botId,
         name: member?.name ?? rt.botOf(work.botId)?.name,
         seq,
         worked,
+        blocked: blockedReport,
       })
     }
     const res = handle.settleWork({
@@ -1484,7 +1495,7 @@ export function install(rt) {
           }
         }
         expandScopedReports(room.id, member?.id ?? work.botId, [caller])
-        callIn(round, [caller], finishedNote(wake.names), undefined, isNestedUpstream
+        callIn(round, [caller], resultNote(wake), undefined, isNestedUpstream
           ? { resumeWorkId: parentWorkId, resumeBy: parentWork.meta?.callerBotId }
           : { resultOnly: true })
         giveResults(round, caller.id, wake, isNestedUpstream ? parentWorkId : undefined, wakeSeq)
@@ -1512,7 +1523,7 @@ export function install(rt) {
         outcome: 'done',
         force: true,
         ...(lastSeq !== undefined ? { ackThroughSeq: lastSeq } : {}),
-        summary: `Collected ${wake.names.join(', ')}`,
+        summary: `Collected ${[...new Set([...wake.names, ...wake.results.map(result => result.name)])].join(', ')}`,
       })
     } else {
       // Consume the SQLite `ready` token for the nested `room_work` since the group round
@@ -1530,7 +1541,7 @@ export function install(rt) {
 
     if (inRound) {
       expandScopedReports(room.id, member?.id ?? work.botId, [caller])
-      callIn(round, [caller], finishedNote(wake.names), undefined, isNestedUpstream
+      callIn(round, [caller], resultNote(wake), undefined, isNestedUpstream
         ? { resumeWorkId: parentWorkId, resumeBy: parentWork.meta?.callerBotId }
         : { resultOnly: true })
       giveResults(round, caller.id, wake, isNestedUpstream ? parentWorkId : undefined, wakeSeq)
@@ -1547,7 +1558,7 @@ export function install(rt) {
     }
     const body = custom?.text ?? ''
     const extra = {
-      ...(custom?.extra ?? { late: true, done: true }),
+      ...(custom?.extra ?? { late: true, ...(wake.names.length > 0 ? { done: true } : {}) }),
       askedBy: caller.id,
       batch: parentWorkId,
       route: roomResult(caller.id, parentWorkId),
@@ -1585,6 +1596,7 @@ export function install(rt) {
   const roomReports = createRoomReports(rt, {
     hasActiveRoomCalls,
     discardRoomDelegation,
+    discardQueuedChildRelay,
     exitMemberRoomCalls: (room, botId) => exitMemberRoomCalls(room, botId),
     activeInRoom,
     runningRound: roomId => runningRound(roomId),
@@ -2346,7 +2358,13 @@ export function install(rt) {
     }
   }
 
-  const finishedNote = names => `${names.join(' and ')} finished the work you asked for`
+  const resultNote = ({ names, results }) => {
+    const blocked = [...new Set(results.filter(result => result.blocked).map(result => result.name))]
+    return [
+      ...(names.length > 0 ? [`${names.join(' and ')} finished the work you asked for`] : []),
+      ...(blocked.length > 0 ? [`${blocked.join(' and ')} reported a blocker for the work you asked for`] : []),
+    ].join('; ')
+  }
   const giveResults = (round, botId, wake, workId, throughSeq = 0) => {
     const slot = (workId !== undefined
       ? round.slots.findLast(other => other.id === botId && other.status === 'waiting' && other.workId === workId)
@@ -3267,7 +3285,7 @@ export function install(rt) {
       const resumeWorkId = extra.resumeWorkId ?? (isNested ? resultWorkId : undefined)
       const resumeBy = extra.resumeBy ?? (isNested ? resultWork?.meta?.callerBotId : undefined)
       const wake = extra.wakeSnapshot ?? wakeSnapshotOfParent(resultWorkId)
-      const note = wake ? finishedNote(wake.names) : (extra.done ? `${sender.name} finished the work you asked for` : undefined)
+      const note = wake ? resultNote(wake) : (extra.done ? `${sender.name} finished the work you asked for` : undefined)
       for (const peer of speakers) {
         callIn(round, [peer], note, undefined, resumeWorkId !== undefined
           ? { ordered, resumeWorkId, resumeBy }
@@ -3602,7 +3620,7 @@ export function install(rt) {
           const resumeWorkId = post.resumeWorkId ?? (isNested ? resultWorkId : undefined)
           const resumeBy = post.resumeBy ?? (isNested ? resultWork?.meta?.callerBotId : undefined)
           const wake = post.wakeSnapshot ?? wakeSnapshotOfParent(resultWorkId)
-          const note = wake ? finishedNote(wake.names) : postNote
+          const note = wake ? resultNote(wake) : postNote
           for (const member of speakers) {
             callIn(round, [member], note, undefined, resumeWorkId !== undefined
               ? { ordered, resumeWorkId, resumeBy }
@@ -4032,15 +4050,16 @@ export function install(rt) {
       registerQueuedReport(room, sender, postExtra, { imOrigin, tainted: imOrigin !== undefined && originUpdate.tainted })
     }
     const tracksChildParent = typeof postExtra.parentWorkId === 'string' && postExtra.parentWorkId !== '' && isCallRoute(postExtra.route)
-    if (tracksChildParent) notePendingChildRelay(postExtra.parentWorkId, exchangeId)
     if (tracksRelay) noteRoomRelayQueued(room.id, exchangeId, postExtra.reportId)
     let enqueued = false
     try {
-      const msg = createUserMessage({
+      const message = createUserMessage({
         content: [{ type: 'text', text: `[Group post from ${sender.name}]\n${text}` }, ...files.map(attachment => ({ type: 'file', attachment }))],
         source: { kind: SOURCE_KIND, form: 'relay', role: 'post', exchangeId, senderName: sender.name, senderSessionId: sender.id, roomId: room.id, ...(openingBotPost ? { openingPost: true } : {}), ...postExtra },
       })
-      agent.followup(delegationRelay === undefined ? msg : { ...msg, id: delegationRelay.messageId })
+      const msg = delegationRelay === undefined ? message : { ...message, id: delegationRelay.messageId }
+      if (tracksChildParent) notePendingChildRelay(postExtra.parentWorkId, exchangeId, msg.id)
+      agent.followup(msg)
       enqueued = true
       await ctx.sessions.flush(agent.session)
     } catch (error) {
@@ -4209,7 +4228,11 @@ export function install(rt) {
             return
           }
         }
-        const outcome = (!isPass(text) || shown || hasFiles || changes !== undefined) ? 'done' : 'stopped'
+        const discarded = work.apiMeta?.discardedChildRelay
+        const error = discarded !== undefined && discarded.callerExchangeId === info.exchangeId && Number.isInteger(postedSeq)
+          ? { code: ROOM_CHILD_RELAY_DISCARDED, message: 'A downstream group relay was discarded before delivery.', ...discarded }
+          : undefined
+        const outcome = error !== undefined ? 'failed' : (!isPass(text) || shown || hasFiles || changes !== undefined) ? 'done' : 'stopped'
         // No `await` has occurred since re-reading `work` above; `settleRoomCallWork` commits SQLite
         // synchronously before its first `await`.
         await settleRoomCallWork(room, workId, outcome, {
@@ -4217,6 +4240,7 @@ export function install(rt) {
           text: isPass(text) ? '' : text,
           seq: postedSeq,
           worked: toolCount > 0,
+          error,
         })
         if (postedSeq !== undefined) await rt.save()
       } else if (!isPass(text) || hasFiles) {

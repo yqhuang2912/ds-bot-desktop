@@ -3708,7 +3708,7 @@ export function install(rt) {
   ctx.on('agent/inbox/discarded', ({ agent, message } = {}) => {
     const src = message?.source
     if (src?.kind === SOURCE_KIND && src.role === 'post') {
-      const isRetained = src.delegationWorkId === undefined ? undefined : () =>
+      const isRetained = () =>
         hasSessionAdmission(agent, message.id) || handoffInputClaimed(agent, message.id)
       rt.roomRelayDiscarded?.(src, agent?.id ?? agent?.session?.id, message.id, isRetained)
       return

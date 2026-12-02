@@ -23,6 +23,7 @@ export function createRoomReports(rt, deps) {
   const {
     hasActiveRoomCalls,
     discardRoomDelegation,
+    discardQueuedChildRelay,
     exitMemberRoomCalls,
     activeInRoom,
     runningRound,
@@ -976,10 +977,12 @@ export function createRoomReports(rt, deps) {
     if (sessionId !== undefined && room !== undefined && sessionId !== rt.sessionOfRoom(room)) return
     if (Object.values(rt.state.switching ?? {}).some(entry => entry?.roomId === source.roomId && entry.botId === undefined)) return
     if ([...(rt.switchJobs?.() ?? [])].some(job => job.roomId === source.roomId && job.botId === undefined)) return
-    if (room !== undefined && sessionId === rt.sessionOfRoom(room) && source.delegationWorkId !== undefined) {
+    if (room !== undefined && sessionId === rt.sessionOfRoom(room)
+      && (source.delegationWorkId !== undefined || (source.explicitDelegate === true && source.parentWorkId !== undefined))) {
       queueMicrotask(() => {
         if (sessionId !== rt.sessionOfRoom(room) || isRetained?.()) return
-        void discardRoomDelegation(room, source, messageId)
+        const discard = source.delegationWorkId !== undefined ? discardRoomDelegation : discardQueuedChildRelay
+        void discard(room, source, messageId)
           .catch(error => rt.warn('ds-bot: settling delegation after discarded relay failed: %s', error))
       })
     }
