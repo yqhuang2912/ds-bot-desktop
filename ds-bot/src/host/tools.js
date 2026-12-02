@@ -934,6 +934,30 @@ export function install(rt) {
   }))
 
   rt.teamTools.push(defineTool({
+    name: 'accept_delivery',
+    description: 'Explicitly accept a completed formal delivery you originally assigned in this task group. Use only for an explicit decision to accept this exact delivery. Receiving, reporting, or acknowledging a result does not accept it.',
+    parameters: {
+      work_id: { type: 'string', required: true, description: 'Work ID on the original delegation card' },
+      result_ref: { type: 'string', required: true, description: 'Exact result reference on the card, for example G12' },
+      revision: { type: 'integer', required: true, description: 'Delivery version on the card' },
+    },
+    output,
+    async execute(args, exec) {
+      await rt.load()
+      const workId = String(args.work_id ?? '').trim()
+      const resultRef = String(args.result_ref ?? '').trim()
+      const revision = args.revision
+      if (!workId || !/^G\d+$/.test(resultRef) || !Number.isSafeInteger(revision) || revision < 1) {
+        refuse('Specify the work ID, result reference and version from the original delegation card.')
+      }
+      const outcome = rt.acceptRoomDelivery(exec.agent?.id, { workId, resultRef, revision })
+      if (outcome.error !== undefined) refuse(outcome.error)
+      if (outcome.alreadyAccepted) return `Delivery ${resultRef} version ${revision} on work ${workId} was already accepted.`
+      return `Accepted delivery ${resultRef} version ${revision} on work ${workId}.`
+    },
+  }))
+
+  rt.teamTools.push(defineTool({
     name: 'cancel_work',
     description: 'Silently cancel an open, waiting, or paused work you delegated (#W… or Bot name). Aborts in-flight execution and records the reason in the Bot\'s context WITHOUT waking it to reply.',
     parameters: {
@@ -1750,6 +1774,7 @@ export function install(rt) {
 
   // --- Tool Scoping & Masking ---
 
+  const taskGroupSession = id => rt.roomOf(rt.groupOwners.get(id)?.roomId)?.taskGroup === true
   const scopeOf = id => rt.toolScopeForTurn?.(id) ?? {
     main: rt.isMain(rt.selfOf(id)),
     hasRooms: Object.keys(state.rooms ?? {}).length > 0,
@@ -1763,7 +1788,7 @@ export function install(rt) {
   const scopeKeyOf = (id) => {
     const s = scopeOf(id)
     const hideTaskTools = s.isTask && !s.preserveTaskPrefix
-    return `${s.main ? 1 : 0}:${s.hasRooms ? 1 : 0}:${s.inRoom ? 1 : 0}:${(s.isGroup || s.hasTaskRoom) ? 1 : 0}:${hideTaskTools ? 1 : 0}:${hideTaskTools && s.hasTaskRoom ? 1 : 0}:${s.hasPacks ? 1 : 0}`
+    return `${s.main ? 1 : 0}:${s.hasRooms ? 1 : 0}:${s.inRoom ? 1 : 0}:${(s.isGroup || s.hasTaskRoom) ? 1 : 0}:${hideTaskTools ? 1 : 0}:${hideTaskTools && s.hasTaskRoom ? 1 : 0}:${s.hasPacks ? 1 : 0}:${taskGroupSession(id) ? 1 : 0}`
   }
 
   const hiddenTeamToolsFor = (id) => {
@@ -1771,6 +1796,7 @@ export function install(rt) {
     if (!rt.isBotSession(id)) return hidden
     const s = scopeOf(id)
     hidden.add(RELAY_ONLY_TOOL)
+    if (!taskGroupSession(id)) hidden.add('accept_delivery')
     if (!s.main) {
       for (const name of MAIN_ONLY_TOOLS) hidden.add(name)
       if (!s.inRoom) {

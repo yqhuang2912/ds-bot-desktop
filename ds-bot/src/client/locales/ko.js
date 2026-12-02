@@ -1593,6 +1593,7 @@ export const KO = {
   'Goal: {goal}': '목표: {goal}',
   'Acceptance criteria: {criteria}': '수락 기준: {criteria}',
   'Awaiting acceptance · Reviewer: {name}': '검수 대기 · 검수 담당자: {name}',
+  'Accepted · Reviewer: {name}': '검수 완료 · 검수 담당자: {name}',
   'In progress': '진행 중',
   'Awaiting review': '검토 대기',
   Blocked: '막힘',

@@ -1567,6 +1567,7 @@ export const FR = {
   "Goal: {goal}": "Objectif : {goal}",
   "Acceptance criteria: {criteria}": "Critères d’acceptation : {criteria}",
   "Awaiting acceptance · Reviewer: {name}": "En attente de validation · Responsable : {name}",
+  "Accepted · Reviewer: {name}": "Validé · Responsable : {name}",
   "In progress": "En cours",
   "Awaiting review": "En attente de relecture",
   "Blocked": "Bloquée",

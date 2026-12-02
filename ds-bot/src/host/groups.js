@@ -419,6 +419,41 @@ export function install(rt) {
   }
   const saveSoon = () => void rt.save().catch(() => {})
 
+  rt.acceptRoomDelivery = (sessionId, { workId, resultRef, revision }) => {
+    const owner = rt.groupOwners.get(sessionId)
+    const room = rt.roomOf(owner?.roomId)
+    if (!owner || room?.taskGroup !== true || room.sessions?.[owner.botId] !== sessionId || !room.members.includes(owner.botId)) {
+      return { error: 'Accept a delivery from your task-group session.' }
+    }
+    const handle = existingWritableDb()
+    if (handle === null) return { error: 'This window cannot save a delivery acceptance.' }
+    const outcome = handle.transaction(() => {
+      const work = handle.getWork(workId)
+      const acceptance = work?.apiMeta?.deliveryAcceptance
+      if (work?.roomId !== room.id || work.kind !== 'room_work' || work.meta?.kind !== CALL_WORK_KIND || !work.meta.delegation
+        || work.status !== 'done' || (acceptance !== 'pending' && acceptance !== 'accepted')) {
+        return { error: 'This work has no delivery to accept in this task group.' }
+      }
+      if (work.meta.callerBotId !== owner.botId) return { error: 'Only the original assigner can accept this delivery.' }
+      if (work.resultRef !== resultRef || work.revision !== revision) {
+        return { error: 'The result reference and revision must match the current delivery.' }
+      }
+      const [call, other] = handle.listCalls({ childWorkId: workId, limit: 2 })
+      if (!call || other || call.roomId !== room.id || call.callerBotId !== owner.botId || call.calleeBotId !== work.botId
+        || call.status !== 'done' || call.resultRef !== resultRef || call.targetRevision !== revision) {
+        return { error: 'The original call does not confirm this delivery.' }
+      }
+      if (acceptance === 'accepted') return { alreadyAccepted: true }
+      handle.updateApiMeta(workId, {
+        deliveryAcceptance: 'accepted',
+        acceptedDelivery: { reviewerBotId: owner.botId, reviewerSessionId: sessionId, resultRef, revision, acceptedAt: Date.now() },
+      })
+      return { accepted: true }
+    })
+    if (outcome.accepted) saveSoon()
+    return outcome
+  }
+
   const oldLogName = id => (/^[\w-]{1,128}$/.test(id) ? id : createHash('sha256').update(String(id)).digest('hex').slice(0, 32))
   rt.ledger.importer('group-', (book) => {
     const roomId = book.slice('group-'.length)

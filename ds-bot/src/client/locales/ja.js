@@ -1567,6 +1567,7 @@ export const JA = {
   "Goal: {goal}": "目標：{goal}",
   "Acceptance criteria: {criteria}": "受け入れ基準：{criteria}",
   "Awaiting acceptance · Reviewer: {name}": "検収待ち · 検収担当：{name}",
+  "Accepted · Reviewer: {name}": "検収済み · 検収担当：{name}",
   "In progress": "進行中",
   "Awaiting review": "レビュー待ち",
   "Blocked": "ブロック中",

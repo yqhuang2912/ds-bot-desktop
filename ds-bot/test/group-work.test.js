@@ -271,7 +271,9 @@ test('a task-group manager delegates a goal and acceptance criteria, and the pan
 })
 
 test('a formal delivery awaits acceptance by the original supervisor after the room relationship changes', async (t) => {
-  const host = await start(t, { taskGroup: true, memberSupervisors: { c: 'b' } })
+  const host = await start(t, { taskGroup: true, memberSupervisors: { c: 'b' } }, undefined, {
+    other: { id: 'other', name: 'Other task group', taskGroup: true, admin: 'a', members: ['a', 'b'], sessions: { b: 'other-b' } },
+  })
   await host.tool('delegate_work', { to: 'Tester', goal: 'Verify the component', acceptance_criteria: 'Return its exact version' }, 'gb')
   const relay = host.takePost()
   const workId = relay.source.delegationWorkId
@@ -311,6 +313,48 @@ test('a formal delivery awaits acceptance by the original supervisor after the r
   assert.deepEqual(rt.coordDb.listWaits({ targetId: call.callId }), [resolved])
   assert.deepEqual(rt.coordDb.listInbox(call.parentWorkId).filter(message => message.callId === call.callId), [result])
   assert.deepEqual([reopened.agentOf('gb').calls, reopened.agentOf('gc').calls], [[], []])
+
+  assert.ok(rt.teamTools.some(tool => tool.name === 'accept_delivery'))
+  const args = { work_id: workId, result_ref: result.bodyRef, revision: result.targetRevision }
+  const pending = rt.coordDb.getWork(workId)
+  const settledCall = rt.coordDb.listCalls({ childWorkId: workId })
+  await assert.rejects(reopened.tool('accept_delivery', args, 'ga'), /Only the original assigner/)
+  await assert.rejects(reopened.tool('accept_delivery', args, 'b'), /from your task-group session/)
+  await assert.rejects(reopened.tool('accept_delivery', args, 'other-b'), /no delivery to accept in this task group/)
+  await assert.rejects(reopened.tool('accept_delivery', { ...args, result_ref: 'G999' }, 'gb'), /match the current delivery/)
+  await assert.rejects(reopened.tool('accept_delivery', { ...args, revision: args.revision + 1 }, 'gb'), /match the current delivery/)
+  assert.deepEqual(rt.coordDb.getWork(workId), pending)
+  assert.deepEqual((await reopened.call('room-delegations', { roomId: 'r1' })).value, [record])
+
+  const [accepted, repeated] = await Promise.all([
+    reopened.tool('accept_delivery', args, 'gb'),
+    reopened.tool('accept_delivery', args, 'gb'),
+  ])
+  assert.match(accepted, /^Accepted delivery/)
+  assert.match(repeated, /^Delivery .* already accepted/)
+  const saved = rt.coordDb.getWork(workId)
+  const evidence = saved.apiMeta.acceptedDelivery
+  assert.ok(Number.isFinite(evidence.acceptedAt))
+  assert.deepEqual(evidence, {
+    reviewerBotId: 'b', reviewerSessionId: 'gb', resultRef: result.bodyRef, revision: result.targetRevision,
+    acceptedAt: evidence.acceptedAt,
+  })
+  assert.deepEqual(saved, {
+    ...pending,
+    updatedAt: saved.updatedAt,
+    apiMeta: { ...pending.apiMeta, deliveryAcceptance: 'accepted', acceptedDelivery: evidence },
+  })
+  const acceptedRecord = { ...record, acceptance: { ...record.acceptance, status: 'accepted', acceptedAt: evidence.acceptedAt } }
+  assert.deepEqual((await reopened.call('room-delegations', { roomId: 'r1' })).value, [acceptedRecord])
+  await reopened.ctx.dispose()
+  const restored = await start(t, undefined, undefined, undefined, undefined, undefined, undefined, {}, host.home)
+  assert.deepEqual((await restored.call('room-delegations', { roomId: 'r1' })).value, [acceptedRecord])
+  assert.match(await restored.tool('accept_delivery', args, 'gb'), /^Delivery .* already accepted/)
+  assert.deepEqual(rt.coordDb.getWork(workId), saved)
+  assert.deepEqual(rt.coordDb.listCalls({ childWorkId: workId }), settledCall)
+  assert.deepEqual(rt.coordDb.listWaits({ targetId: call.callId }), [resolved])
+  assert.deepEqual(rt.coordDb.listInbox(call.parentWorkId).filter(message => message.callId === call.callId), [result])
+  assert.deepEqual([restored.agentOf('gb').calls, restored.agentOf('gc').calls], [[], []])
 })
 
 for (const reply of ['[PASS]', 'See the attached artifact.']) {

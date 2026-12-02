@@ -1593,6 +1593,7 @@ export const DE = {
   'Goal: {goal}': 'Ziel: {goal}',
   'Acceptance criteria: {criteria}': 'Abnahmekriterien: {criteria}',
   'Awaiting acceptance · Reviewer: {name}': 'Abnahme ausstehend · Zuständig: {name}',
+  'Accepted · Reviewer: {name}': 'Abgenommen · Abnahme durch: {name}',
   'In progress': 'In Arbeit',
   'Awaiting review': 'Wartet auf Prüfung',
   Blocked: 'Blockiert',

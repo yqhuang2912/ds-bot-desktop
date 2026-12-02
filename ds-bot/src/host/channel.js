@@ -1064,8 +1064,15 @@ export function install(rt) {
             const { workId, roomId, botId, status, activeDeliveryKey, activeTurn, error, meta, pauseReason, resultSummary, resultRef, revision } = work
             const { goal, acceptanceCriteria, callerName, calleeName } = meta.delegation
             const reviewerBotId = meta.callerBotId
-            const pendingAcceptance = status === 'done' && work.apiMeta?.deliveryAcceptance === 'pending'
-            const delivery = pendingAcceptance && !resultSummary && /^G\d+$/.test(resultRef)
+            const accepted = work.apiMeta?.acceptedDelivery
+            const acceptanceStatus = status === 'done' && work.apiMeta?.deliveryAcceptance
+            let acceptance
+            if (acceptanceStatus === 'pending') acceptance = { status: 'pending' }
+            if (acceptanceStatus === 'accepted' && accepted?.reviewerBotId === reviewerBotId && accepted?.resultRef === resultRef
+              && accepted?.revision === revision && Number.isFinite(accepted?.acceptedAt)) {
+              acceptance = { status: 'accepted', acceptedAt: accepted.acceptedAt }
+            }
+            const delivery = acceptance && !resultSummary && /^G\d+$/.test(resultRef)
               ? await rt.groupLine(roomId, Number(resultRef.slice(1))) : undefined
             const result = resultSummary || (delivery?.botId === botId
               ? delivery.presented?.map(file => basename(file.path)).join(', ') : undefined)
@@ -1074,8 +1081,8 @@ export function install(rt) {
               status: status === 'running' && activeDeliveryKey == null && activeTurn == null ? 'queued' : status,
               waitingForResult: coord.listWaits({ targetWorkId: workId, kind: 'call', status: 'open', limit: 1 }).length > 0,
               ...(status === 'done' && result ? { result } : {}),
-              ...(pendingAcceptance ? {
-                acceptance: { status: 'pending', reviewerBotId, reviewerName: rt.botOf(reviewerBotId)?.name ?? callerName ?? reviewerBotId, resultRef, revision },
+              ...(acceptance ? {
+                acceptance: { ...acceptance, reviewerBotId, reviewerName: rt.botOf(reviewerBotId)?.name ?? callerName ?? reviewerBotId, resultRef, revision },
               } : {}),
               ...(error?.code === ROOM_DELEGATION_NOT_DELIVERED ? { notDelivered: true } : {}),
               ...(error?.code === ROOM_DELEGATION_RELAY_DISCARDED ? { relayDiscarded: true } : {}),

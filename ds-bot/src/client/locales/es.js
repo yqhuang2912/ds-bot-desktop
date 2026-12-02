@@ -1593,6 +1593,7 @@ export const ES = {
   'Goal: {goal}': 'Objetivo: {goal}',
   'Acceptance criteria: {criteria}': 'Criterios de aceptación: {criteria}',
   'Awaiting acceptance · Reviewer: {name}': 'Pendiente de aceptación · Responsable: {name}',
+  'Accepted · Reviewer: {name}': 'Aceptado · Responsable: {name}',
   'In progress': 'En curso',
   'Awaiting review': 'Pendiente de revisión',
   Blocked: 'Bloqueada',
