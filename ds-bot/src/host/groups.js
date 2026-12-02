@@ -3947,7 +3947,7 @@ export function install(rt) {
   rt.canDelegateRoomWork = canDelegateRoomWork
 
   const reportsToAnotherRoomMember = (room, senderId, targetId) => {
-    if (room?.taskGroup !== true || room.admin === senderId
+    if (room?.taskGroup !== true
       || !room.members.includes(senderId) || !room.members.includes(targetId)) return false
     const supervisorId = room.memberSupervisors?.[targetId]
     return typeof supervisorId === 'string' && supervisorId !== senderId && room.members.includes(supervisorId)

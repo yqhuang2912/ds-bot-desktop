@@ -638,7 +638,7 @@ export function install(rt) {
     parameters: {
       to: { type: 'string', required: true, description: 'Exact Bot name from list_bots' },
       goal: { type: 'string', required: true, description: 'Self-contained task to execute or specific question to answer; the other Bot cannot see this conversation' },
-      acceptance_criteria: { type: 'string', description: 'Required when assigning work as a task-group admin or to your direct report in the current task group. A task-group member cannot assign work with acceptance criteria to another member’s direct report unless the sender is the group admin. State what the result must meet and preserve exact user requirements.' },
+      acceptance_criteria: { type: 'string', description: 'Required when assigning work as a task-group admin or to your direct report in the current task group. A task-group assignment with acceptance criteria cannot target a member who explicitly reports to someone else. Members with no assigned supervisor report to the group admin. State what the result must meet and preserve exact user requirements.' },
       follow_up_to: { type: 'string', description: 'For a distinct task prompted by a completed result, cite the reference in this turn (e.g. W7 in chat, G12 in a group). Acknowledgements are not follow-ups.' },
       deliver_to: {
         type: 'string',

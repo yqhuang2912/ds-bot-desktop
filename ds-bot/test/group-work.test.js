@@ -267,6 +267,33 @@ test('a task-group manager delegates a goal and acceptance criteria, and the pan
   assert.equal(rt.coordDb.listCalls().length, 1)
 })
 
+test('a task-group manager can delegate only to its direct reports when giving acceptance criteria', async (t) => {
+  const host = await start(t, { taskGroup: true, memberSupervisors: { c: 'b' } })
+  const args = { goal: 'Check the component', acceptance_criteria: 'Report the version' }
+  await assert.rejects(host.tool('delegate_work', { to: 'Tester', goal: args.goal }, 'ga'), /Specify acceptance_criteria/)
+  await assert.rejects(host.tool('delegate_work', { to: 'Tester', ...args, request_id: 'check-component' }, 'ga'),
+    /Tester is not your direct report in "Ops"/)
+  assert.equal(host.agentOf('r1').calls.length, 0)
+  assert.equal(host.agentOf('gc').calls.length, 0)
+  assert.deepEqual(rt.coordDb.listWorks(), [])
+  assert.deepEqual(rt.coordDb.listCalls(), [])
+  assert.deepEqual(rt.coordDb.listWaits(), [])
+
+  assert.match(await host.tool('delegate_work', { to: 'Writer', ...args }, 'ga'), /^Called Writer/)
+  const { delegationWorkId } = host.takePost().source
+  assert.ok(delegationWorkId)
+  assert.equal(rt.coordDb.getWork(delegationWorkId).botId, 'b')
+  assert.equal(rt.coordDb.listCalls({ childWorkId: delegationWorkId })[0].returnAddress, 'room:r1:a')
+
+  assert.equal((await host.call('update-room', {
+    id: 'r1', memberSupervisor: { memberId: 'c', supervisorId: 'a' },
+  })).ok, true)
+  assert.match(await host.tool('delegate_work', { to: 'Tester', ...args, request_id: 'check-component' }, 'ga'), /^Called Tester/)
+  const explicit = host.takePost().source.delegationWorkId
+  assert.ok(explicit)
+  assert.equal(rt.coordDb.getWork(explicit).botId, 'c')
+})
+
 test('task-group assignments reject an overlong group message and deliver the full criteria at the limit', async (t) => {
   const host = await start(t, { taskGroup: true })
   const round = host.round('length', host.say('Give Writer the full acceptance criteria.'))
@@ -4585,6 +4612,37 @@ test('a conditional group delegation is refused if another supervisor is assigne
   assert.match(await host.tool('delegate_work', args, 'gb'), /^Called Tester/)
   assert.equal(host.agentOf('r1').calls.length, 1)
   assert.ok(host.agentOf('r1').calls[0].source.delegationWorkId)
+})
+
+test('a queued manager delegation cannot open if the target gains another supervisor during session resolution', async (t) => {
+  const host = await start(t, { taskGroup: true })
+  const entered = Promise.withResolvers()
+  const release = Promise.withResolvers()
+  const resolveAgent = rt.resolveAgent
+  t.mock.method(rt, 'resolveAgent', async sessionId => {
+    if (sessionId === 'r1') {
+      entered.resolve()
+      await release.promise
+    }
+    return resolveAgent(sessionId)
+  })
+  const sending = host.tool('delegate_work', {
+    to: 'Tester', goal: 'Check the component', acceptance_criteria: 'Report the version', request_id: 'manager-check',
+  }, 'ga')
+  try {
+    await entered.promise
+    assert.equal((await host.call('update-room', {
+      id: 'r1', memberSupervisor: { memberId: 'c', supervisorId: 'b' },
+    })).ok, true)
+  } finally {
+    release.resolve()
+  }
+  assert.match(await sending, /^Not sent: Tester is not your direct report/)
+  assert.equal(host.agentOf('r1').calls.length, 0)
+  assert.equal(host.agentOf('gc').calls.length, 0)
+  assert.deepEqual(rt.coordDb.listWorks({ roomId: 'r1' }), [])
+  assert.deepEqual(rt.coordDb.listCalls(), [])
+  assert.deepEqual(rt.coordDb.listWaits(), [])
 })
 
 test('a queued formal child cannot open after the group supervisor changes during session resolution', async (t) => {
