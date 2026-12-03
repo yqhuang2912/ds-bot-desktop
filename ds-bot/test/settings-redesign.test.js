@@ -563,6 +563,57 @@ test('Group settings add a Bot by ID and label its manager in the current task g
   })
 })
 
+test('Task group shows the correct supervisors when a background task has no current Session', async () => {
+  const code = await loadBundle(`
+    export { DetailsDrawer } from './src/client/details-drawer.js'
+    export { indexRoster } from './src/client/sources.js'
+  `)
+  await withGlobals(() => {
+    const harness = makeMountAwareReact()
+    const mod = { exports: {} }
+    new Function('module', 'exports', 'require', code)(mod, mod.exports, id => (
+      id === '@deepseek-ai/dsh-client-ui-primitives' ? primitivesStub : id === 'react-dom' ? { createPortal: el => el } : harness.React
+    ))
+    const { DetailsDrawer, indexRoster } = mod.exports
+    const [chief, writer] = baseRoster.bots
+    const lead = { id: 'lead', name: 'Lead', sessionId: 'lead-current' }
+    const reviewer = { id: 'reviewer', name: 'Reviewer', sessionId: 'reviewer-current' }
+    const completed = { id: 'k_finished', title: 'Completed task', roomId: 'r1', status: 'completed', parts: ['task-earlier'] }
+    const employee = {
+      ...writer, sessionId: 'writer-current', parts: ['writer-earlier'],
+      tasks: [{ id: 'k_running', sessionId: 'task-current' }, { id: 'k_null', sessionId: null }, { id: 'k_empty', sessionId: '' }, completed],
+    }
+    const room = {
+      ...baseRoster.roomsById.r1, taskGroup: true, members: [chief.id, lead.id, reviewer.id, employee.id],
+      sessionId: 'room-current', ownParts: ['room-earlier'], memberSupervisors: { [reviewer.id]: lead.id },
+    }
+    const roster = indexRoster({ ...baseRoster, bots: [chief, lead, reviewer, employee], rooms: [room] })
+    const empty = select => select({})
+    const render = () => harness.render(harness.React.createElement(DetailsDrawer, {
+      sessionId: room.sessionId, roster, actions: { roomDelegations: async () => [] },
+      useSessions: select => select({ byId: {} }), useSessionStatus: select => select(new Map()),
+      useActivity: empty, useWork: empty, useComputer: empty, useBrowserHolds: empty,
+    }))
+    try {
+      const details = render()
+      assert.match(textOf(details), /WriterReports to Chief/)
+      assert.match(textOf(details), /ReviewerDirect supervisor · Lead/)
+      findAll(details, node => node.props['aria-label'] === 'Group settings')[0].props.onClick()
+      const settings = render()
+      assert.match(textOf(settings), /Writer.*Reports to Chief/)
+      assert.match(textOf(settings), /Reviewer.*Direct supervisor · Lead/)
+      for (const alias of [employee.id, employee.sessionId, 'writer-earlier', 'task-current', 'task-earlier']) {
+        assert.equal(roster.byId[alias], employee)
+      }
+      assert.equal(roster.byId['task-earlier'].tasks.find(task => task.id === completed.id), completed)
+      for (const emptyId of [undefined, null, '']) assert.equal(roster.byId[emptyId], undefined)
+      for (const alias of [room.id, room.sessionId, 'room-earlier']) assert.equal(roster.roomsById[alias], room)
+    } finally {
+      harness.unmount()
+    }
+  })
+})
+
 test('Group settings save the selected direct supervisor using the current group and member IDs', async () => {
   const code = await loadBundle("export { DetailsDrawer } from './src/client/details-drawer.js'")
   await withGlobals(async () => {

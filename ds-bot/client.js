@@ -23679,7 +23679,9 @@ function indexRoster(value) {
   const byId = {};
   for (const bot of value.bots ?? []) {
     const tasks = (bot.tasks ?? []).flatMap((task) => [task.sessionId, ...task.parts ?? []]);
-    for (const id of [...bot.parts ?? [], ...tasks, bot.sessionId ?? bot.id, bot.id]) byId[id] = bot;
+    for (const id of [...bot.parts ?? [], ...tasks, bot.sessionId ?? bot.id, bot.id]) {
+      if (typeof id === "string" && id !== "") byId[id] = bot;
+    }
   }
   const roomsById = {};
   for (const room2 of value.rooms ?? []) {
