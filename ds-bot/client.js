@@ -566,6 +566,7 @@ var init_zh = __esm({
       "Couldn’t delete the queued message — it may have started already.": "删除失败：这条消息可能已经开始发送。",
       "Couldn’t steer the queued message. Try again.": "插话发送失败，请重试。",
       "View conversation details": "查看对话详情",
+      "Group collaboration": "群协作",
       "1 new message": "1 条新消息",
       "{count} new messages": "{count} 条新消息",
       "New messages": "新消息",
@@ -3455,6 +3456,7 @@ var JA, HOST_ERRORS_JA, DSH_JA;
 var init_ja = __esm({
   "src/client/locales/ja.js"() {
     JA = {
+      "Group collaboration": "グループでの共同作業",
       "Enter while running": "実行中の Enter",
       "Queue": "キュー",
       "Steer": "割り込み",
@@ -7336,6 +7338,7 @@ var KO, HOST_ERRORS_KO, DSH_KO;
 var init_ko = __esm({
   "src/client/locales/ko.js"() {
     KO = {
+      "Group collaboration": "그룹 협업",
       "Enter while running": "실행 중 Enter",
       "Queue": "대기열",
       "Steer": "즉시 개입",
@@ -11262,6 +11265,7 @@ var ES, HOST_ERRORS_ES, DSH_ES;
 var init_es = __esm({
   "src/client/locales/es.js"() {
     ES = {
+      "Group collaboration": "Colaboración del grupo",
       "Enter while running": "Enter al ejecutar",
       "Queue": "En cola",
       "Steer": "Intervenir",
@@ -15188,6 +15192,7 @@ var FR, HOST_ERRORS_FR, DSH_FR;
 var init_fr = __esm({
   "src/client/locales/fr.js"() {
     FR = {
+      "Group collaboration": "Collaboration du groupe",
       "Enter while running": "Entrée en cours d’exécution",
       "Queue": "File d’attente",
       "Steer": "Intervenir",
@@ -19069,6 +19074,7 @@ var DE, HOST_ERRORS_DE, DSH_DE;
 var init_de = __esm({
   "src/client/locales/de.js"() {
     DE = {
+      "Group collaboration": "Zusammenarbeit in der Gruppe",
       "Enter while running": "Enter während der Ausführung",
       "Queue": "Warteschlange",
       "Steer": "Eingreifen",
@@ -34538,6 +34544,8 @@ html[data-windows-titlebar] .bt-leftcol,html[data-platform=darwin] .bt-leftcol{b
 .bt-pill-name{white-space:nowrap;overflow:hidden;text-overflow:ellipsis;font-weight:500}
 .bt-pill-group-title{display:flex;flex-direction:column;min-width:0;line-height:16px;text-align:start}
 .bt-pill-manager{overflow:hidden;text-overflow:ellipsis;white-space:nowrap;font-size:12px;line-height:14px;color:var(--bt-ink-2)}
+.bt-pill-collaboration{flex:none;white-space:nowrap;border-inline-start:1px solid var(--bt-line-2);padding-inline-start:8px;font-size:13px;font-weight:600}
+.bt-pill[aria-expanded=true] .bt-pill-collaboration{color:var(--bt-accent)}
 .bt-pill-mem{flex:none;display:inline-flex;width:0;margin-left:-8px;overflow:hidden;transition:${spring(SPRING_SHAPE, "width", "margin-left")}}
 .bt-pill[data-memory=updated] .bt-pill-mem{width:var(--bt-mem-w);margin-left:0;transition:${spring(SPRING_STRETCH, "width", "margin-left")}}
 .bt-pill-mem-in{flex:none;display:inline-flex;align-items:center;gap:5px;white-space:nowrap;color:var(--bt-ink-2);font-size:13px;font-weight:500;opacity:0;filter:blur(6px);transform:translateX(-8px);transition:opacity .14s ease,filter .18s ease,${spring(SPRING_SHAPE, "transform")}}
@@ -75046,7 +75054,7 @@ function MemoryNotice({ shown }) {
     (0, import_react82.createElement)("span", { className: "bt-pill-mem-in", ref: inner }, (0, import_react82.createElement)("span", { className: "bt-pill-mem-ico" }, (0, import_react82.createElement)(MemoryIcon)), label)
   );
 }
-function HeaderPill({ sessionId, useRoster, useSessions, useSessionStatus, useSession, useActivity, useMemoryNews, useTurnClock, useUi, useLive: useLive2, useWork, useBrowserHolds, useComputer, useStore, useConversationViews, selectView, actions, PendingLearning: PendingLearning2, dockOwnsForegroundApprovals = false }) {
+function HeaderPill({ sessionId, useRoster, useSessions, useSessionStatus, useSession, useActivity, useMemoryNews, useTurnClock, useUi, useLive: useLive2, useWork, useBrowserHolds, useComputer, useStore, useConversationViews, selectView, actions, PendingLearning: PendingLearning2, taskGroupCollaboration = false, dockOwnsForegroundApprovals = false }) {
   const roster = useRoster((value) => value);
   const selectedView = useStore?.((state) => state.view);
   const away = useConversationViews?.((views) => views.some((view2) => view2.id === selectedView && view2.id !== "chat")) === true && typeof selectView === "function";
@@ -75103,7 +75111,8 @@ function HeaderPill({ sessionId, useRoster, useSessions, useSessionStatus, useSe
   const view = goal ? goalView(goal, { roster, roomWork }) : null;
   const goalShown = room2 !== void 0 && !away && goal !== void 0;
   const subjectId = bot?.id ?? room2?.id ?? sessionId;
-  const detailsOpen = useUi((state) => Boolean(state.details) && (state.details === sessionId || (roster.byId[state.details]?.id ?? roster.roomsById[state.details]?.id ?? state.details) === subjectId));
+  const collaboration = taskGroupCollaboration && room2?.taskGroup === true && !away;
+  const detailsOpen = useUi((state) => Boolean(state.details) && (!collaboration || state.view === "details") && (state.details === sessionId || (roster.byId[state.details]?.id ?? roster.roomsById[state.details]?.id ?? state.details) === subjectId));
   const name = bot?.name ?? room2?.name ?? "";
   const useNews = useMemoryNews ?? noNews;
   const memoryIds = bot ? [bot.id] : room2 ? [room2.id, ...room2.members] : [];
@@ -75152,6 +75161,7 @@ function HeaderPill({ sessionId, useRoster, useSessions, useSessionStatus, useSe
   }, [podRows]);
   const manager = away ? void 0 : accountManagerOf(room2, roster);
   const managerLabel = manager ? t("Account manager · {name}", { name: manager.name }) : void 0;
+  const memoryLabel = memoryNotice ? t("Memory updated. Open {name}'s memory", { name: roster.byId[changed]?.name ?? name }) : void 0;
   const pillTitle = goalShown ? (0, import_react82.createElement)(
     "span",
     { className: "bt-pill-swap" },
@@ -75164,11 +75174,13 @@ function HeaderPill({ sessionId, useRoster, useSessions, useSessionStatus, useSe
       type: "button",
       className: "bt-pill",
       "aria-expanded": away ? void 0 : detailsOpen,
-      "data-memory": memoryNotice ? "updated" : void 0,
-      "aria-label": away ? t("Back to chat") : memoryNotice ? t("Memory updated. Open {name}'s memory", { name: roster.byId[changed]?.name ?? name }) : t("View conversation details"),
-      "aria-description": managerLabel,
+      "data-memory": memoryNotice && !collaboration ? "updated" : void 0,
+      "data-bt-collaboration": collaboration ? room2.id : void 0,
+      "aria-controls": collaboration && detailsOpen ? "bt-room-collaboration" : void 0,
+      "aria-label": away ? t("Back to chat") : collaboration ? t("Group collaboration") : memoryLabel ?? t("View conversation details"),
+      "aria-description": collaboration ? [name, managerLabel].filter(Boolean).join(" · ") : managerLabel,
       title: away ? name : void 0,
-      onClick: () => away ? selectView("chat") : memoryNotice ? actions.openMemory(changed) : actions.toggleDetails(sessionId)
+      onClick: () => away ? selectView("chat") : collaboration ? detailsOpen ? actions.closePanel() : actions.toggleDetails(sessionId) : memoryNotice ? actions.openMemory(changed) : actions.toggleDetails(sessionId)
     },
     bot ? (0, import_react82.createElement)(BotAvatar, { bot, size: 24, state: botMarkState, badge: false }) : room2 ? (0, import_react82.createElement)(RoomAvatar, { room: room2, roster, size: 24 }) : null,
     managerLabel ? (0, import_react82.createElement)(
@@ -75178,8 +75190,8 @@ function HeaderPill({ sessionId, useRoster, useSessions, useSessionStatus, useSe
       (0, import_react82.createElement)("span", { className: "bt-pill-manager", title: managerLabel }, managerLabel)
     ) : pillTitle,
     goalShown && view?.number !== void 0 ? (0, import_react82.createElement)("span", { className: "bt-pill-count" }, `${view.number}/${view.count}`) : null,
-    (0, import_react82.createElement)(MemoryNotice, { shown: memoryNotice }),
-    (0, import_react82.createElement)("span", { className: "bt-pill-go", "aria-hidden": true }, (0, import_react82.createElement)(GoArrow))
+    collaboration ? (0, import_react82.createElement)("span", { className: "bt-pill-collaboration" }, t("Group collaboration")) : (0, import_react82.createElement)(MemoryNotice, { shown: memoryNotice }),
+    collaboration ? null : (0, import_react82.createElement)("span", { className: "bt-pill-go", "aria-hidden": true }, (0, import_react82.createElement)(GoArrow))
   );
   const approvalPod = showApprovals ? (0, import_react82.createElement)(ApprovalIslandPod, { approvals: standaloneApprovals, open: approvalOpen, room: room2, targetId: approvalTargetId, actions, readOnly: Boolean(roster.readOnly) }) : null;
   const taskPod = showTasks ? (0, import_react82.createElement)(TaskIslandPod, { bot, room: room2, roster, tasks: chatTasks, approvals: taskApprovals, open: taskDeckOpen, focusTaskId: taskDeckState?.taskId ?? null, targetId: approvalTargetId, actions }) : null;
@@ -75203,6 +75215,13 @@ function HeaderPill({ sessionId, useRoster, useSessions, useSessionStatus, useSe
     showIsland ? (0, import_react82.createElement)(GoalIsland, { room: room2, goal, view, open: goalOpen, composing: goalCompose, approvalPod, approvalOpen, approvalsCount: standaloneApprovals.length, taskPod, taskOpen: taskDeckOpen, taskCount: activeTasks.length, taskHoverReveal, taskBadge, roomWork, roster, actions, pill }) : pill,
     !away && PendingLearning2 ? (0, import_react82.createElement)(PendingLearning2, { key: sessionId, sessionId, useRoster, actions }) : null,
     (0, import_react82.createElement)("span", { className: "bt-sr", role: "status" }, memoryNotice ? t("Memory updated") : ""),
+    collaboration && memoryNotice ? (0, import_react82.createElement)("button", {
+      type: "button",
+      className: "bt-icon-btn bt-head-search",
+      "aria-label": memoryLabel,
+      title: memoryLabel,
+      onClick: () => actions.openMemory(changed)
+    }, (0, import_react82.createElement)(MemoryIcon)) : null,
     room2 !== void 0 && !away ? (0, import_react82.createElement)("button", {
       type: "button",
       className: "bt-icon-btn bt-head-search",
@@ -79648,7 +79667,7 @@ function GroupOverview({ room: room2, roster, actions, usage, useWork, useComput
     ) : null
   ];
 }
-function DetailsDrawer({ sessionId, startRenaming, startTab, hasStrip, roster, actions, useSessions, useSessionStatus, useActivity, useWork, useBrowserTabs, useBrowserPages, useBrowserHolds, useComputer }) {
+function DetailsDrawer({ sessionId, startRenaming, startTab, hasStrip, backToChat, roster, actions, useSessions, useSessionStatus, useActivity, useWork, useBrowserTabs, useBrowserPages, useBrowserHolds, useComputer }) {
   const owner = roster.byId[sessionId];
   const part = owner ? currentPart(owner) : sessionId;
   const isMainBot = isMainOf(roster, owner?.id);
@@ -79716,7 +79735,7 @@ function DetailsDrawer({ sessionId, startRenaming, startTab, hasStrip, roster, a
         { key: "head", className: "bt-subhead", "data-move": move, "data-window-drag": !hasStrip || void 0 },
         (0, import_react95.createElement)("button", { type: "button", className: "bt-icon-btn", "aria-label": t("Back to details"), onClick: () => setView("overview") }, (0, import_react95.createElement)(ChevronLeftIcon)),
         (0, import_react95.createElement)("span", { className: "bt-subhead-title" }, bot ? t("Settings") : t("Group settings")),
-        hasStrip ? null : (0, import_react95.createElement)("button", { type: "button", className: "bt-icon-btn", "aria-label": t("Close details"), onClick: close }, (0, import_react95.createElement)(CloseIcon))
+        hasStrip ? null : (0, import_react95.createElement)(PanelClose, { className: "bt-icon-btn", label: t("Close details"), backToChat, onClick: close })
       ),
       (0, import_react95.createElement)(
         "div",
@@ -79738,7 +79757,7 @@ function DetailsDrawer({ sessionId, startRenaming, startTab, hasStrip, roster, a
     { className: "bt-drawer-top", "data-move": side2, "data-window-drag": !hasStrip || void 0 },
     bot || room2 ? (0, import_react95.createElement)("button", { type: "button", className: "bt-round", "aria-label": bot ? t("Edit Bot") : t("Group settings"), title: bot ? t("Edit Bot") : t("Group settings"), "data-info-row": "settings", onClick: () => setView("settings") }, (0, import_react95.createElement)(GearIcon)) : null,
     more.length > 0 ? (0, import_react95.createElement)("span", { "data-info-row": "more" }, (0, import_react95.createElement)(PanelMenu, { items: more, className: "bt-round", "aria-label": t("New tab") })) : null,
-    hasStrip ? null : (0, import_react95.createElement)("button", { type: "button", className: "bt-round", "aria-label": t("Close details"), onClick: close }, (0, import_react95.createElement)(CloseIcon))
+    hasStrip ? null : (0, import_react95.createElement)(PanelClose, { className: "bt-round", label: t("Close details"), backToChat, onClick: close })
   );
   if (!bot && !room2) {
     return [
@@ -80009,7 +80028,10 @@ var measureTabSpot = (box, node, isStickyBot) => {
   const left = isStickyBot ? 0 : node.offsetLeft;
   return { left, right: box.offsetWidth - left - node.offsetWidth, boxWidth: box.offsetWidth };
 };
-function PanelStrip({ bot, roomSubject, subject, browserOwner, view, ids, active, sides, side: side2, task, workspace, hasSubjectDetails = true, canBrowse, reading, onView, actions, useBrowserPages }) {
+function PanelClose({ className, label, backToChat, onClick }) {
+  return backToChat ? (0, import_react96.createElement)("button", { type: "button", className: "bt-soft bt-soft-sm bt-collaboration-back", "data-bt-collaboration-back": "", onClick }, (0, import_react96.createElement)(ChevronLeftIcon), t("Back to chat")) : (0, import_react96.createElement)("button", { type: "button", className, "aria-label": label, title: label, onClick }, (0, import_react96.createElement)(CloseIcon3));
+}
+function PanelStrip({ bot, roomSubject, subject, browserOwner, view, ids, active, sides, side: side2, task, workspace, hasSubjectDetails = true, canBrowse, reading, onView, actions, useBrowserPages, backToChat }) {
   const browserId = browserOwner ?? bot?.id ?? subject;
   const pages = useBrowserPages((map) => map);
   const wsTabs = workspace?.tabs ?? [];
@@ -80323,7 +80345,7 @@ function PanelStrip({ bot, roomSubject, subject, browserOwner, view, ids, active
     ),
     // `+` sits right after the tabs (and pins before Close on overflow); Close stays right-aligned.
     items.length > 0 ? (0, import_react96.createElement)(PanelMenu, { items, className: "bt-ptab-new", "aria-label": t("New tab") }) : null,
-    (0, import_react96.createElement)("button", { type: "button", className: "bt-icon-btn bt-ptab-close", "aria-label": t("Close panel"), title: t("Close panel"), onClick: () => actions.closePanel() }, (0, import_react96.createElement)(CloseIcon3))
+    (0, import_react96.createElement)(PanelClose, { className: "bt-icon-btn bt-ptab-close", label: t("Close panel"), backToChat, onClick: () => actions.closePanel() })
   );
 }
 var OVERLAY_SELECTOR = '[role="dialog"],[role="menu"],[role="listbox"]';
@@ -80629,6 +80651,24 @@ function BotPanel({ pane, leaving, room: room2, overlay, roster, actions, useSes
   const page = useBrowserPages((pages) => (active ? pages[active] : null) ?? EMPTY_PAGE);
   const hold = useBrowserHolds?.((map) => bot ? map[bot.id] ?? null : null) ?? null;
   const root = (0, import_react96.useRef)(null);
+  const collaboration = workspace !== void 0 && roomSubject?.taskGroup === true && view === "details";
+  const backToChat = collaboration && overlay && !leaving;
+  (0, import_react96.useLayoutEffect)(() => {
+    if (!backToChat) return void 0;
+    const panel = root.current;
+    const frame3 = document.querySelector(".dsb-frame");
+    if (!panel || !frame3) return void 0;
+    const wasInert = frame3.inert;
+    panel.querySelector("[data-bt-collaboration-back]")?.focus();
+    frame3.inert = true;
+    return () => {
+      frame3.inert = wasInert;
+      if (panel.contains(document.activeElement) || document.activeElement === document.body) {
+        const opener2 = frame3.querySelector("[data-bt-collaboration]");
+        if (opener2?.dataset.btCollaboration === subjectId) opener2.focus();
+      }
+    };
+  }, [backToChat, subjectId]);
   const [flight] = (0, import_react96.useState)(() => createFlight({ shape: SPRING_SHAPE }));
   const intent = (0, import_react96.useRef)(null);
   const [landed, setLanded] = (0, import_react96.useState)(false);
@@ -80866,12 +80906,14 @@ function BotPanel({ pane, leaving, room: room2, overlay, roster, actions, useSes
     "aside",
     {
       ref: root,
+      id: collaboration ? "bt-room-collaboration" : void 0,
       className: "bt-panel",
       "data-view": view,
-      "aria-label": view === "browser" ? bot ? t("{name}'s browser", { name: bot.name }) : t("Browser") : view === "side" ? t("Side chat") : view === "task" && taskEntry ? taskEntry.title : view === "workspace" ? activeWsTab?.label || t("Workspace") : t("Conversation details"),
+      "aria-label": view === "browser" ? bot ? t("{name}'s browser", { name: bot.name }) : t("Browser") : view === "side" ? t("Side chat") : view === "task" && taskEntry ? taskEntry.title : view === "workspace" ? activeWsTab?.label || t("Workspace") : collaboration ? t("Group collaboration") : t("Conversation details"),
       "data-leaving": leaving || void 0,
       "aria-hidden": leaving || void 0,
       "data-settling": settling || void 0,
+      inert: collaboration && leaving ? true : void 0,
       "data-instant": instant || void 0,
       "data-dragging": dragging || void 0,
       "data-overlay": overlay || void 0,
@@ -80901,7 +80943,8 @@ function BotPanel({ pane, leaving, room: room2, overlay, roster, actions, useSes
       reading,
       onView: switchView,
       actions: panelActions,
-      useBrowserPages
+      useBrowserPages,
+      backToChat
     }) : null,
     hasWs ? (0, import_react96.createElement)(
       "div",
@@ -80916,6 +80959,7 @@ function BotPanel({ pane, leaving, room: room2, overlay, roster, actions, useSes
         startRenaming: pane.renaming,
         startTab: pane.tab,
         hasStrip,
+        backToChat,
         roster,
         actions: panelActions,
         useSessions,
@@ -81166,6 +81210,8 @@ var BROWSER_CSS = `
    and its close controls get a touch-sized target. */
 .bt-panel[data-overlay]{width:100vw}
 .bt-panel[data-overlay] .bt-ptab-close,.bt-panel[data-overlay] .bt-drawer-top .bt-round{width:44px;height:44px}
+.bt-panel .bt-collaboration-back{display:inline-flex;align-items:center;gap:4px;flex:none;margin-inline-start:auto;min-height:34px}
+.bt-collaboration-back svg{width:16px;height:16px}
 /* Touch: the hidden-but-tappable tab and card close buttons stay visible at a
    finger-sized target instead. */
 @media (hover:none){
@@ -81331,7 +81377,10 @@ function Overlays({ useRoster, useUi, useSessions, useSessionStatus, useActivity
     sidebarWidth: frameSnap.sidebarWidth,
     pref,
     drawer: ui.leftDrawer === true,
-    panel: open ? { view: open.view, yielded: ui.panelYield === true } : null
+    panel: open ? {
+      view: open.view,
+      yielded: ui.panelYield === true || workspace !== void 0 && open.view === "details" && roster.roomsById[open.id]?.taskGroup === true
+    } : null
   });
   const shown = open !== null && layout.panel !== "folded" ? open : null;
   const [kept, setKept] = (0, import_react98.useState)(shown);

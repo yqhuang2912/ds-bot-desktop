@@ -1,6 +1,7 @@
 // Korean (ko) localization for DS Bot client and DSH settings namespaces.
 
 export const KO = {
+  'Group collaboration': '그룹 협업',
   'Enter while running': '실행 중 Enter',
   'Queue': '대기열',
   'Steer': '즉시 개입',

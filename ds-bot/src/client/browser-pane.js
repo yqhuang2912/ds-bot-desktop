@@ -16,7 +16,7 @@ import { DetailsDrawer } from './details-drawer.js'
 import { SideChatView } from './side-chat.js'
 import { TaskReaderView } from './bot-tasks.js'
 import { panelHasStrip, sideChatsOf, stripMenuKeys } from './side-model.js'
-import { FolderIcon, SideIcon, TerminalIcon } from './icons.js'
+import { ChevronLeftIcon, FolderIcon, SideIcon, TerminalIcon } from './icons.js'
 import { ImportCard, ImportMenu, PreviewCard, RemoteDebugCard, SafariPermissionCard, orderImportSources, siteMatchesHost, useCookieImportFlow } from './cookie-import-ui.js'
 import { t } from './i18n.js'
 import { rectsOverlap } from './browser-overlap.js'
@@ -175,7 +175,13 @@ const measureTabSpot = (box, node, isStickyBot) => {
   return { left, right: box.offsetWidth - left - node.offsetWidth, boxWidth: box.offsetWidth }
 }
 
-export function PanelStrip({ bot, roomSubject, subject, browserOwner, view, ids, active, sides, side, task, workspace, hasSubjectDetails = true, canBrowse, reading, onView, actions, useBrowserPages }) {
+export function PanelClose({ className, label, backToChat, onClick }) {
+  return backToChat
+    ? h('button', { type: 'button', className: 'bt-soft bt-soft-sm bt-collaboration-back', 'data-bt-collaboration-back': '', onClick }, h(ChevronLeftIcon), t('Back to chat'))
+    : h('button', { type: 'button', className, 'aria-label': label, title: label, onClick }, h(CloseIcon))
+}
+
+export function PanelStrip({ bot, roomSubject, subject, browserOwner, view, ids, active, sides, side, task, workspace, hasSubjectDetails = true, canBrowse, reading, onView, actions, useBrowserPages, backToChat }) {
   const browserId = browserOwner ?? bot?.id ?? subject
   const pages = useBrowserPages(map => map)
   const wsTabs = workspace?.tabs ?? []
@@ -405,7 +411,7 @@ export function PanelStrip({ bot, roomSubject, subject, browserOwner, view, ids,
       h('span', { ref: ind, className: 'bt-ptab-ind', 'aria-hidden': true })),
     // `+` sits right after the tabs (and pins before Close on overflow); Close stays right-aligned.
     items.length > 0 ? h(PanelMenu, { items, className: 'bt-ptab-new', 'aria-label': t('New tab') }) : null,
-    h('button', { type: 'button', className: 'bt-icon-btn bt-ptab-close', 'aria-label': t('Close panel'), title: t('Close panel'), onClick: () => actions.closePanel() }, h(CloseIcon)))
+    h(PanelClose, { className: 'bt-icon-btn bt-ptab-close', label: t('Close panel'), backToChat, onClick: () => actions.closePanel() }))
 }
 
 const OVERLAY_SELECTOR = '[role="dialog"],[role="menu"],[role="listbox"]'
@@ -678,6 +684,24 @@ export function BotPanel({ pane, leaving, room, overlay, roster, actions, useSes
   const page = useBrowserPages(pages => (active ? pages[active] : null) ?? EMPTY_PAGE)
   const hold = useBrowserHolds?.(map => bot ? map[bot.id] ?? null : null) ?? null
   const root = useRef(null)
+  const collaboration = workspace !== undefined && roomSubject?.taskGroup === true && view === 'details'
+  const backToChat = collaboration && overlay && !leaving
+  useLayoutEffect(() => {
+    if (!backToChat) return undefined
+    const panel = root.current
+    const frame = document.querySelector('.dsb-frame')
+    if (!panel || !frame) return undefined
+    const wasInert = frame.inert
+    panel.querySelector('[data-bt-collaboration-back]')?.focus()
+    frame.inert = true
+    return () => {
+      frame.inert = wasInert
+      if (panel.contains(document.activeElement) || document.activeElement === document.body) {
+        const opener = frame.querySelector('[data-bt-collaboration]')
+        if (opener?.dataset.btCollaboration === subjectId) opener.focus()
+      }
+    }
+  }, [backToChat, subjectId])
   // The Bot's mark flying between the drawer and the strip, and the note a switch leaves
   // for the commit that follows it (what to fly, from where).
   const [flight] = useState(() => createFlight({ shape: SPRING_SHAPE }))
@@ -910,13 +934,14 @@ export function BotPanel({ pane, leaving, room, overlay, roster, actions, useSes
   const hasStrip = panelHasStrip(canBrowse, tabState.ids.length, sideChats.length, taskEntry !== undefined, wsTabs.length)
     || (workspace !== undefined && (!hasSubjectDetails || (leaving && (pane.view === 'workspace' || pane.view === 'browser'))))
   return h('aside', {
-    ref: root, className: 'bt-panel', 'data-view': view,
+    ref: root, id: collaboration ? 'bt-room-collaboration' : undefined, className: 'bt-panel', 'data-view': view,
     'aria-label': view === 'browser' ? (bot ? t("{name}'s browser", { name: bot.name }) : t('Browser'))
       : view === 'side' ? t('Side chat')
         : view === 'task' && taskEntry ? taskEntry.title
           : view === 'workspace' ? (activeWsTab?.label || t('Workspace'))
-            : t('Conversation details'),
+            : collaboration ? t('Group collaboration') : t('Conversation details'),
     'data-leaving': leaving || undefined, 'aria-hidden': leaving || undefined, 'data-settling': settling || undefined,
+    inert: collaboration && leaving ? true : undefined,
     'data-instant': instant || undefined, 'data-dragging': dragging || undefined, 'data-overlay': overlay || undefined, style: { '--bt-panel-w': `${panelWidth}px` },
     onAnimationEnd: (event) => { if (event.target === event.currentTarget) setLanded(true) },
   },
@@ -927,7 +952,7 @@ export function BotPanel({ pane, leaving, room, overlay, roster, actions, useSes
     hasStrip ? h(PanelStrip, {
       bot, roomSubject, subject: pane.id, browserOwner, view, ids: tabState.ids, active, sides: sideChats, side: pane.side, task: taskEntry,
       workspace, hasSubjectDetails: hasSubjectDetails || workspace === undefined,
-      canBrowse, reading, onView: switchView, actions: panelActions, useBrowserPages,
+      canBrowse, reading, onView: switchView, actions: panelActions, useBrowserPages, backToChat,
     }) : null,
     hasWs
       ? h('div', { key: 'workspace', className: 'bt-panel-view bt-panel-workspace', hidden: view !== 'workspace' },
@@ -944,7 +969,7 @@ export function BotPanel({ pane, leaving, room, overlay, roster, actions, useSes
             : (hasSubjectDetails || workspace === undefined)
               ? h('div', { key: `details:${subjectId}:${pane.renaming ? 'rename' : ''}:${pane.tab ?? ''}`, className: 'bt-panel-view' },
                   h(DetailsDrawer, {
-                    sessionId: pane.id, startRenaming: pane.renaming, startTab: pane.tab, hasStrip,
+                    sessionId: pane.id, startRenaming: pane.renaming, startTab: pane.tab, hasStrip, backToChat,
                     roster, actions: panelActions, useSessions, useSessionStatus, useActivity, useWork, useBrowserTabs, useBrowserPages, useBrowserHolds, useComputer,
                   }))
               : null)
@@ -1186,6 +1211,8 @@ export const BROWSER_CSS = `
    and its close controls get a touch-sized target. */
 .bt-panel[data-overlay]{width:100vw}
 .bt-panel[data-overlay] .bt-ptab-close,.bt-panel[data-overlay] .bt-drawer-top .bt-round{width:44px;height:44px}
+.bt-panel .bt-collaboration-back{display:inline-flex;align-items:center;gap:4px;flex:none;margin-inline-start:auto;min-height:34px}
+.bt-collaboration-back svg{width:16px;height:16px}
 /* Touch: the hidden-but-tappable tab and card close buttons stay visible at a
    finger-sized target instead. */
 @media (hover:none){

@@ -1,6 +1,7 @@
 // French (fr) localization for DS Bot client and DSH settings namespaces.
 
 export const FR = {
+  'Group collaboration': 'Collaboration du groupe',
   'Enter while running': 'Entrée en cours d’exécution',
   'Queue': 'File d’attente',
   'Steer': 'Intervenir',

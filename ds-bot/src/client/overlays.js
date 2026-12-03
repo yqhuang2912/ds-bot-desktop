@@ -55,7 +55,10 @@ export function Overlays({ useRoster, useUi, useSessions, useSessionStatus, useA
   const layout = frameLayout({
     viewport: frameSnap.viewport, sidebarWidth: frameSnap.sidebarWidth,
     pref, drawer: ui.leftDrawer === true,
-    panel: open ? { view: open.view, yielded: ui.panelYield === true } : null,
+    panel: open ? {
+      view: open.view,
+      yielded: ui.panelYield === true || (workspace !== undefined && open.view === 'details' && roster.roomsById[open.id]?.taskGroup === true),
+    } : null,
   })
   const shown = open !== null && layout.panel !== 'folded' ? open : null
   const [kept, setKept] = useState(shown)

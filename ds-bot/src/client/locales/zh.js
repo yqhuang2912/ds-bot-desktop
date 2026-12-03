@@ -520,6 +520,7 @@ export const ZH = {
   'Couldn’t delete the queued message — it may have started already.': '删除失败：这条消息可能已经开始发送。',
   'Couldn’t steer the queued message. Try again.': '插话发送失败，请重试。',
   'View conversation details': '查看对话详情',
+  'Group collaboration': '群协作',
   '1 new message': '1 条新消息',
   '{count} new messages': '{count} 条新消息',
   'New messages': '新消息',

@@ -1,6 +1,7 @@
 // Japanese (ja) localization for DS Bot client and DSH settings namespaces.
 
 export const JA = {
+  'Group collaboration': 'グループでの共同作業',
   'Enter while running': '実行中の Enter',
   'Queue': 'キュー',
   'Steer': '割り込み',

@@ -1,6 +1,7 @@
 // German (de) localization for DS Bot client and DSH settings namespaces.
 
 export const DE = {
+  'Group collaboration': 'Zusammenarbeit in der Gruppe',
   'Enter while running': 'Enter während der Ausführung',
   'Queue': 'Warteschlange',
   'Steer': 'Eingreifen',

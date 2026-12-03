@@ -1,6 +1,7 @@
 // Spanish (es) localization for DS Bot client and DSH settings namespaces.
 
 export const ES = {
+  'Group collaboration': 'Colaboración del grupo',
   'Enter while running': 'Enter al ejecutar',
   'Queue': 'En cola',
   'Steer': 'Intervenir',

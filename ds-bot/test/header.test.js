@@ -91,6 +91,34 @@ test('a missing View or navigation face keeps the ordinary Bot header', () => {
   assert.equal(header({}).children[0].props['aria-label'], 'View conversation details')
 })
 
+test('the desktop task-group header opens and closes its own collaboration details', () => {
+  const room = { id: 'room', name: 'Study', members: ['a'], taskGroup: true }
+  const roomsById = { room, 'room-part': room }
+  const calls = []
+  const actions = { toggleDetails: id => calls.push(id), closePanel: () => calls.push('close') }
+  const render = (state, taskGroupCollaboration = true) => header(actions, {
+    sessionId: room.id, useRoster: hook({ ...roster, roomsById }),
+    useUi: hook(state), taskGroupCollaboration,
+  }).children[0]
+  const closed = render({})
+  assert.equal(closed.props['aria-label'], 'Group collaboration')
+  assert.equal(closed.props['aria-expanded'], false)
+  assert.ok(closed.children.some(child => child?.children?.includes('Group collaboration')))
+  closed.props.onClick()
+  const open = render({ details: 'room-part', view: 'details' })
+  assert.equal(open.props['aria-expanded'], true)
+  assert.equal(open.props['aria-controls'], 'bt-room-collaboration')
+  open.props.onClick()
+  for (const state of [{ details: room.id, view: 'workspace' }, { details: 'another-room', view: 'details' }]) {
+    const current = render(state)
+    assert.equal(current.props['aria-expanded'], false)
+    current.props.onClick()
+  }
+  assert.deepEqual(calls, ['room', 'close', 'room', 'room'])
+  assert.equal(render({}, false).props['aria-label'], 'View conversation details')
+  assert.equal(header(actions, { taskGroupCollaboration: true }).children[0].props['aria-label'], 'View conversation details')
+})
+
 test('the replacement header shares DSH\'s store and navigation injection without declaring its children again', () => {
   const store = {}
   const views = { getSnapshot: () => [{ id: 'chat' }] }
