@@ -860,6 +860,7 @@ export function App() {
             h(SidebarFooterActions, { wide: true, className: 'dsb-sidebar-footer-actions' }))))
     : h(TeamSidebar, {
       ...views,
+      autoSelect: false,
       useUi: useTeamUi,
       actions: teamSidebarActions,
       useFrame: useOwnFrame,
@@ -897,7 +898,7 @@ export function App() {
       h(Chat, { key: chatKey, sessionId: shown, team, classic: Boolean(shownAgent), onViewingSubagentChange: setViewingSubagent }))
       : (inClassicMode
         ? h('div', { className: 'dsb-classic-none' }, h(AgentEmptyHero, { actions, readOnly, noSession: true }))
-        : (rosterReady ? h('div', { className: 'bt-empty' }, t('Setting up your Main Bot…')) : null)))),
+        : (rosterReady ? h('div', { className: 'bt-empty' }, t('Choose a Bot or a group')) : null)))),
   h(Contain, { onError: closeOverlays },
     h(Overlays, { ...views, useFrame: useOwnFrame, useSidebarPref: useOwnSidebarPref, workspace, dsh: dshBridge }),
     h(DeepSeekSignIn, views),

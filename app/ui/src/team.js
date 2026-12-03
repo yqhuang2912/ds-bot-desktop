@@ -242,8 +242,6 @@ export function createTeam() {
         void refreshClassicSessions()
       }
       // Follow a Bot or group chat onto its new segment when context rolls over or moves to background.
-      // On first load in Bot mode, land on the Main Bot in the same tick as `roster.set` so the
-      // team window paints the chat immediately instead of sitting 400 ms on a blank main area.
       const open = shown.getSnapshot()
       if (open) {
         const target = indexed.byId[open] ?? indexed.roomsById[open]
@@ -253,9 +251,6 @@ export function createTeam() {
         const firstAgent = (indexed.agents ?? [])[0]
         const latest = firstAgent ? (latestAgentSession(firstAgent.id) ?? firstAgent.sessions?.[0]) : undefined
         if (latest) show(latest)
-      } else {
-        const target = indexed.mainBotId ?? indexed.bots?.[0]?.id
-        if (target) show(partFor(target))
       }
       pruneSessions(indexed)
     },
@@ -548,10 +543,9 @@ export function createTeam() {
         }
         return
       }
-      const targetTeam = lastTeamSession && (snap.byId?.[lastTeamSession] !== undefined || snap.roomsById?.[lastTeamSession] !== undefined)
-        ? lastTeamSession
-        : (snap.mainBotId ?? snap.bots?.[0]?.id)
-      if (targetTeam) actions.openSession(targetTeam)
+      if (lastTeamSession && (snap.byId?.[lastTeamSession] !== undefined || snap.roomsById?.[lastTeamSession] !== undefined)) {
+        actions.openSession(lastTeamSession)
+      }
     },
     openSession: (id, message) => {
       if (isAgentSessionId(id)) {
@@ -673,9 +667,7 @@ export function createTeam() {
         const snap = roster.getSnapshot()
         const rest = snap.agentsById?.[agentId]?.sessions ?? []
         if (rest.length > 0) actions.openAgent(agentId)
-        else if (surface.getSnapshot().mode === 'agent') shown.set(null)
-        else if (snap.mainBotId) actions.openSession(snap.mainBotId)
-        else shown.set(null)
+        else clearShown()
       }
       void refreshClassicSessions()
     },
@@ -695,10 +687,7 @@ export function createTeam() {
       if (owned.includes(lastAgentSession)) lastAgentSession = null
       const currentShown = shown.getSnapshot()
       if (currentShown !== null && owned.includes(currentShown)) {
-        const snap = roster.getSnapshot()
-        if (surface.getSnapshot().mode === 'agent') shown.set(null)
-        else if (snap.mainBotId) actions.openSession(snap.mainBotId)
-        else shown.set(null)
+        clearShown()
       }
       return result
     },

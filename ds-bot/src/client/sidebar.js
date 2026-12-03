@@ -104,7 +104,6 @@ const BotRow = memo(function BotRow({ bot, roster, actions, useSessions, useBotC
   const finished = completionUnread && !active
   useMarkedUnread(id, active, marked, actions)
   const main = isMainOf(roster, id)
-  const tile = roster.mainBotId === id
   // What stops this chat (an approval, a card, a hand-off) overrides what it is doing;
   // a background task's approval, a proposal or a fix shows only while it is idle.
   const asks = waitsOf(roster, { botId: id })
@@ -141,25 +140,15 @@ const BotRow = memo(function BotRow({ bot, roster, actions, useSessions, useBotC
     event.preventDefault()
     actions.openMenu({ kind: 'bot', id, x: event.clientX, y: event.clientY })
   }
-  const pinned = bot.pinned === true && !tile
+  const pinned = bot.pinned === true
+  const draggable = wide && roster.mainBotId !== id && onDragStart !== undefined
   const openTasks = () => { actions.openSession(id); actions.openTaskDeck?.(id) }
   const label = [bot.name, main ? t('Main Bot') : '', pinned ? t('Pinned') : '', running || away ? t('Working') : '', taskCounts.active > 0 ? t('{count} background tasks running', { count: taskCounts.active }) : '', waitsFor, waitLine || deferredWaitLine || '', unread ? t('Unread activity') : ''].filter(Boolean).join(', ')
-  if (tile && wide) {
-    return h('div', { className: 'bt-tile-wrap' }, h('button', {
-      type: 'button', className: 'bt-tile', 'aria-label': label, 'aria-current': active ? 'page' : undefined,
-      'data-bot-id': id, title: waitLine || deferredWaitLine || preview || bot.name, onClick: () => actions.openSession(id), onContextMenu,
-    },
-    h(BotAvatar, { bot, size: 60, state, main: true }),
-    alert && !active && state !== 'alert' ? h('span', { className: 'bt-dot bt-dot-wait', 'aria-hidden': true }) : null,
-    h('span', { className: 'bt-tile-name' }, bot.name),
-    bot.role ? h('span', { className: 'bt-chip' }, bot.role) : null,
-    h(SidebarTaskPill, { active: taskCounts.active, waitingApproval: taskCounts.waitingApproval, onClick: openTasks })))
-  }
   return h('button', {
     type: 'button', className: 'bt-row', 'aria-label': label, 'aria-current': active ? 'page' : undefined,
     'data-bot-id': id, title: wide ? undefined : bot.name,
-    draggable: wide && !tile && onDragStart ? true : undefined,
-    onDragStart: wide && !tile && onDragStart ? event => onDragStart(event, id) : undefined,
+    draggable: draggable || undefined,
+    onDragStart: draggable ? event => onDragStart(event, id) : undefined,
     onMouseEnter: wide ? nameIfCut : undefined, onClick: () => actions.openSession(id), onContextMenu,
   },
   h(BotAvatar, { bot, size: wide ? 36 : 44, state, main }),
@@ -622,7 +611,7 @@ export function TeamSidebar(props) {
   const order = useMemo(() => {
     const stamps = JSON.parse(updated)
     const entries = [
-      ...roster.bots.filter(bot => bot.id !== roster.mainBotId).map(bot => ({ kind: 'bot', item: bot, at: stamps[currentPart(bot)] ?? bot.createdAt })),
+      ...roster.bots.map(bot => ({ kind: 'bot', item: bot, at: stamps[currentPart(bot)] ?? bot.createdAt })),
       ...roster.rooms.map(room => ({ kind: 'room', item: room, at: stamps[currentPart(room)] ?? room.createdAt })),
       // The Agent sorts by its most recent Session, falling back to when it was added.
       ...(roster.agents ?? []).map(agent => ({ kind: 'agent', item: agent, at: Math.max(0, ...agent.sessions.map(id => stamps[id] ?? 0)) || agent.createdAt })),
@@ -641,13 +630,12 @@ export function TeamSidebar(props) {
     () => order.filter(entry => !entry.item.sectionId || !sectionSet.has(entry.item.sectionId)),
     [order, sectionSet],
   )
-  const main = roster.byId[roster.mainBotId]
   const glideKey = useMemo(
     () => `${sections.map(s => `${s.id}:${s.collapsed ? 1 : 0}`).join(',')}|${order.map(entry => `${entry.item.id}:${entry.item.sectionId ?? ''}`).join(',')}`,
     [sections, order],
   )
   useListGlide(listRef, wideContent, glideKey)
-  useLandOnMainBot(roster, useSessions, actions)
+  useConversationLanding(roster, useSessions, actions, props.autoSelect)
   useReportReady(roster.ready, roster)
   const [dragId, setDragId] = useState(null)
   const [dropTarget, setDropTarget] = useState(null)
@@ -1128,7 +1116,6 @@ export function TeamSidebar(props) {
     : h('div', { className: 'bt-rail-top' },
         h(UpdateButton, { useUpdate: props.useUpdate, actions }),
         h('button', { type: 'button', className: 'bt-round bt-side-collapse', 'aria-label': t('Collapse sidebar'), title: t('Collapse sidebar'), onClick: onToggle }, h(SidebarIcon)),
-        main ? h(BotRow, { ...rowProps, bot: main, marked: markedUnread[main.id] === true }) : roster.ready ? null : bootFailed ? h(BootFailed, { actions }) : h('div', { className: 'bt-hint' }, t('Setting up your Main Bot…')),
         h('span', { className: 'bt-rail-sep', 'aria-hidden': true }))
   // The foot stands in for the shell's hidden footer: the account avatar, and on
   // the rail the inbox and new-chat buttons above it.
@@ -1149,7 +1136,7 @@ export function TeamSidebar(props) {
       onDragLeave: (event) => { if (!event.currentTarget.contains(event.relatedTarget)) setDropTarget(null) },
     },
       props.renderPluginRows?.(wideContent),
-      wideContent ? (main ? h(BotRow, { ...rowProps, bot: main, marked: markedUnread[main.id] === true }) : roster.ready ? null : bootFailed ? h(BootFailed, { actions }) : h('div', { className: 'bt-hint' }, t('Setting up your Main Bot…'))) : null,
+      roster.ready ? null : bootFailed ? h(BootFailed, { actions }) : h('div', { className: 'bt-hint' }, t('Setting up your Main Bot…')),
       sections.length > 0 && wideContent
         ? h('div', {
             className: 'bt-sec-ungrouped',
@@ -1514,9 +1501,9 @@ function glideOnto(mark, from) {
 }
 
 // Decides how the main view follows part switches and recovers from an empty/blank
-// view. Returning a primitive key lets `useLandOnMainBot` depend on the actual landing
+// view. Returning a primitive key lets `useConversationLanding` depend on the actual landing
 // target instead of re-firing on every unrelated roster poll.
-export function landingPlan({ mainView, roster, isAgentSession, last }) {
+export function landingPlan({ mainView, roster, isAgentSession, last, autoSelect = true }) {
   if (!roster.ready) return { kind: 'wait', key: 'wait', nextLast: last }
   const [id, blank] = mainView.split('|')
   const bot = id === '' ? undefined : roster.byId[id]
@@ -1541,8 +1528,8 @@ export function landingPlan({ mainView, roster, isAgentSession, last }) {
   }
   const lastOwner = last?.kind === 'room' ? roster.roomsById[last.id] : last ? roster.byId[last.botId ?? last.id] : undefined
   const lastTarget = lastOwner === undefined ? '' : (last.kind === 'room' ? (lastOwner.sessionId ?? lastOwner.id) : currentPart(lastOwner))
-  const homeId = roster.mainBotId ?? roster.bots?.[0]?.id
-  if (homeId === undefined) return { kind: 'wait', key: 'wait', nextLast: last }
+  const homeId = autoSelect ? (roster.mainBotId ?? roster.bots?.[0]?.id) : lastOwner?.id
+  if (!homeId) return { kind: 'wait', key: 'wait', nextLast: last }
   return {
     kind: 'home',
     id: homeId,
@@ -1553,16 +1540,15 @@ export function landingPlan({ mainView, roster, isAgentSession, last }) {
   }
 }
 
-// Opens a Bot whenever the main view needs a team conversation, preferring the Main Bot.
 // When a Bot's chat moves on to a fresh part, the shell clears the view of the part
 // it archived; the chat then goes on in the Bot's current part instead.
-function useLandOnMainBot(roster, useSessions, actions) {
+function useConversationLanding(roster, useSessions, actions, autoSelect) {
   const mainView = useSessions((list) => {
     const row = Object.values(list.byId).find(session => (session?.retainedBy?.mainView ?? 0) > 0)
     return row ? `${row.id}|${row.blank ? 1 : 0}` : ''
   })
   const lastChat = useRef(null)
-  const plan = landingPlan({ mainView, roster, isAgentSession: actions.isAgentSession, last: lastChat.current })
+  const plan = landingPlan({ mainView, roster, isAgentSession: actions.isAgentSession, last: lastChat.current, autoSelect })
   const planRef = useRef(plan)
   planRef.current = plan
   useEffect(() => {

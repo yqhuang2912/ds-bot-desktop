@@ -754,7 +754,7 @@ export function visibleSidebarTargets(roster, sessionsById = {}, activeId = null
   }
 
   const ordered = [
-    ...(roster.bots ?? []).filter(bot => bot.id !== roster.mainBotId).map(bot => ({ kind: 'bot', id: bot.id, item: bot, at: stampOf(bot, 'bot') })),
+    ...(roster.bots ?? []).map(bot => ({ kind: 'bot', id: bot.id, item: bot, at: stampOf(bot, 'bot') })),
     ...(roster.rooms ?? []).map(room => ({ kind: 'room', id: room.id, item: room, at: stampOf(room, 'room') })),
     ...(roster.agents ?? []).map(agent => ({ kind: 'agent', id: agent.id, item: agent, at: stampOf(agent, 'agent') })),
   ]
@@ -765,10 +765,6 @@ export function visibleSidebarTargets(roster, sessionsById = {}, activeId = null
   const sectionSet = new Set(sections.map(sec => sec.id))
   const targets = []
 
-  const main = roster.mainBotId ? roster.byId?.[roster.mainBotId] : null
-  if (main && isVisible(main, 'bot')) {
-    targets.push({ kind: 'bot', id: main.id, name: main.name })
-  }
   for (const entry of ordered) {
     if (!entry.item.sectionId || !sectionSet.has(entry.item.sectionId)) {
       targets.push({ kind: entry.kind, id: entry.id, name: entry.item.name ?? 'DSH Agent' })

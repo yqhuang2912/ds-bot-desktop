@@ -647,41 +647,35 @@ test('browser_handoff and computer_handoff holds surface alert state on BotRow a
   assert.equal(textOf(walk(qhRow, node => classes(node).includes('bt-row-preview-wait'))[0]), 'Waiting for your answer')
 })
 
-test('Main Bot tile shows an amber wait dot when busy with a non-blocking approval and hides it when active or idle-alert', () => {
+test('Main Bot conversation shows its approval and activity in a regular row', () => {
   const chief = { id: 'chief', name: 'Chief', role: 'Lead', createdAt: 1 }
   const learning = { mainBotId: 'chief', ...waiting(['learning', 'p1', { botId: 'chief' }]) }
 
-  // Busy + non-blocking learning proposal + inactive: working avatar + amber .bt-dot-wait on tile.
-  const busyTile = renderSidebar({
+  const chiefRow = tree => walk(tree, node => node.props?.['data-bot-id'] === chief.id)[0]
+  const busyRow = chiefRow(renderSidebar({
     bots: [chief],
     rosterExtra: learning,
     activity: { chief: 'working' },
     statusMap: new Map([['chief', { running: true }]]),
-  })
-  const [tileBtn] = walk(busyTile, node => classes(node).includes('bt-tile'))
-  assert.ok(tileBtn !== undefined)
-  assert.equal(walk(tileBtn, node => classes(node).includes('bt-badge-working')).length, 1)
-  assert.equal(walk(tileBtn, node => classes(node).includes('bt-dot-wait')).length, 1)
+  }))
+  assert.ok(classes(busyRow).includes('bt-row'))
+  assert.equal(walk(busyRow, node => classes(node).includes('bt-badge-working')).length, 1)
+  assert.equal(walk(busyRow, node => classes(node).includes('bt-unread-wait')).length, 1)
 
-  // Active: hides the amber tile dot.
-  const activeTile = renderSidebar({
+  const activeRow = chiefRow(renderSidebar({
     bots: [chief],
     rosterExtra: learning,
     activity: { chief: 'working' },
     statusMap: new Map([['chief', { running: true }]]),
     activeSession: 'chief',
-  })
-  const [activeTileBtn] = walk(activeTile, node => classes(node).includes('bt-tile'))
-  assert.equal(walk(activeTileBtn, node => classes(node).includes('bt-dot-wait')).length, 0)
+  }))
+  assert.equal(walk(activeRow, node => classes(node).includes('bt-unread-wait')).length, 0)
 
-  // Idle with approval: avatar wears '?' badge, no redundant corner dot.
-  const idleTile = renderSidebar({
+  const idleRow = chiefRow(renderSidebar({
     bots: [chief],
     rosterExtra: learning,
-  })
-  const [idleTileBtn] = walk(idleTile, node => classes(node).includes('bt-tile'))
-  assert.equal(walk(idleTileBtn, node => classes(node).includes('bt-badge-alert')).length, 1)
-  assert.equal(walk(idleTileBtn, node => classes(node).includes('bt-dot-wait')).length, 0)
+  }))
+  assert.equal(walk(idleRow, node => classes(node).includes('bt-badge-alert')).length, 1)
 })
 
 test('collapsed SectionBlock ignores running and unread state of inactive hidden Bots, while keeping active hidden Bots', () => {

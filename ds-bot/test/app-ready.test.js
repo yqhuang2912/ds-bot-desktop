@@ -79,6 +79,36 @@ const returnProps = (mode, roster) => ({ wide: true, actions: {}, useSurface: pi
 const drawsSide = node => node !== null && typeof node === 'object'
   && (node.props?.className === 'bt-side' || (node.props?.children ?? []).flat().some(drawsSide))
 
+test('the Chief is listed with other conversations in both sidebar widths', () => {
+  const { TeamSidebar } = page()
+  const peer = { id: 'peer', name: 'Peer', createdAt: 2 }
+  const roster = { ...TEAM, bots: [main, peer], byId: { main, peer } }
+  const find = (node, predicate) => [
+    ...(node?.props && predicate(node.props) ? [node] : []),
+    ...(node?.props?.children ?? []).flat(Infinity).flatMap(child => find(child, predicate)),
+  ]
+  for (const pref of ['open', 'rail']) {
+    const tree = mount(TeamSidebar)({ ...sidebarProps(roster), useSidebarPref: pick => pick(pref) })
+    const [list] = find(tree, props => props.className === 'bt-list')
+    assert.deepEqual(find(list, props => props.bot).map(row => row.props.bot.id), ['peer', 'main'])
+    assert.equal(find(tree, props => props.bot === main).length, 1)
+  }
+})
+
+test('desktop landing waits for a choice and follows valid explicit selections', () => {
+  const { landingPlan } = page()
+  const room = { id: 'room', sessionId: 'room-current' }
+  const roster = { ...TEAM, roomsById: { room, 'room-current': room } }
+  const plan = (mainView, last = null) => landingPlan({ mainView, roster, last, autoSelect: false })
+  assert.equal(plan('').kind, 'wait')
+  assert.equal(plan('', { kind: 'room', id: 'gone', sessionId: 'gone' }).kind, 'wait')
+  assert.equal(plan('gone|1').kind, 'wait')
+  assert.equal(plan('main|0').kind, 'stay')
+  assert.equal(plan('room|0').kind, 'follow-room')
+  assert.equal(plan('room-current|0').kind, 'stay')
+  assert.equal(plan('', { kind: 'room', id: 'room', sessionId: 'room' }).id, 'room')
+})
+
 function readyCalls() {
   const calls = []
   return { calls, app: { ready: (...args) => { calls.push(args) } } }

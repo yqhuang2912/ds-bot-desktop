@@ -239,7 +239,7 @@ test('createShortcutStore persists per platform, checks conflicts on set and res
   unsub()
 })
 
-test('visibleSidebarTargets mirrors sidebar.js order (Main -> ungrouped -> expanded sections) and visibleClassicSessions matches ClassicSidebar', () => {
+test('visibleSidebarTargets sorts the Main Bot with the other ungrouped rows and follows expanded sections', () => {
   const roster = {
     mainBotId: 'bot-main',
     mainBotIds: ['bot-main'],
@@ -273,12 +273,11 @@ test('visibleSidebarTargets mirrors sidebar.js order (Main -> ungrouped -> expan
     s1: { updatedAt: 120 },
   })
 
-  // Exact sidebar.js order: Main Bot -> ungrouped (pinned then newest) -> expanded sections (pinned then newest).
   assert.deepEqual(targets.map(item => item.id), [
-    'bot-main',
     'room-1', // ungrouped, 200
     'bot-ungrouped', // ungrouped, 150
     'agent-1', // ungrouped agent, 120
+    'bot-main', // ungrouped, 10
     'bot-sec-b', // pinned inside expanded section
     'bot-sec-a', // unpinned inside expanded section
   ])
@@ -441,5 +440,5 @@ test('visibleSidebarTargets keeps a Bot in place when its open row has no time y
     'bot-new': { retainedBy: { mainView: 1 } },
     'bot-old': { updatedAt: 200 },
   })
-  assert.deepEqual(targets.map(item => item.id), ['bot-main', 'bot-new', 'bot-old'])
+  assert.deepEqual(targets.map(item => item.id), ['bot-new', 'bot-old', 'bot-main'])
 })

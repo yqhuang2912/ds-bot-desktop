@@ -706,6 +706,36 @@ test('behavior lock: out-of-order pull responses never overwrite newer revision 
   }
 })
 
+test('desktop team hydration leaves the choice to the user and preserves an explicit group or Chief', async () => {
+  for (const hasChief of [true, false]) {
+    let revision = 1
+    const d = await bootDesktop({
+      callHandler: async endpoint => {
+        if (endpoint !== 'state') return {}
+        const state = makeRealHostState({ revision })
+        if (!hasChief) { state.mainBotId = null; state.mainBotIds = [] }
+        return state
+      },
+    })
+    const stop = d.team.start()
+    try {
+      await tick()
+      assert.equal(d.team.snapshots.roster().ready, true)
+      assert.equal(d.team.snapshots.shown(), null)
+      d.team.actions.openSession('room-1')
+      revision += 1
+      await d.team.actions.refreshLocale()
+      assert.equal(d.team.snapshots.shown(), 'room-1-p2')
+      d.team.actions.openSession('bot-a')
+      revision += 1
+      await d.team.actions.refreshLocale()
+      assert.equal(d.team.snapshots.shown(), 'bot-a-p2')
+    } finally {
+      stop()
+    }
+  }
+})
+
 test('behavior lock: landOn and recoverOpening honor navSeq and follow part rollovers on both hosts', async () => {
   let botAPart = 'bot-a-p2'
   const callHandler = async (endpoint) => {
@@ -730,6 +760,7 @@ test('behavior lock: landOn and recoverOpening honor navSeq and follow part roll
   try {
     await tick()
     await tick()
+    d.team.actions.openSession('bot-a')
     assert.equal(d.team.snapshots.shown(), 'bot-a-p2')
     const staleSeq = d.team.actions.navSeq()
     d.team.actions.openSession('bot-b')
@@ -764,6 +795,7 @@ test('behavior lock: desktop ui defaults, cross-window storage sync, and setChat
     }
 
     // setChatCovered updates ui.chatCovered on both hosts and keeps covered replies unread on desktop.
+    d.team.actions.openSession('bot-a')
     d.team.actions.setChatCovered(true)
     assert.equal(d.team.snapshots.ui().chatCovered, true)
     d.emitFeed('message', { sessionId: 'bot-a-p2', item: { kind: 'bot', text: 'while covered', seq: 5, turn: 0, time: 100 } })

@@ -55943,7 +55943,6 @@ var BotRow = memo(function BotRow2({ bot, roster, actions, useSessions, useBotCo
   const finished = completionUnread && !active;
   useMarkedUnread(id, active, marked2, actions);
   const main = isMainOf(roster, id);
-  const tile = roster.mainBotId === id;
   const asks = waitsOf(roster, { botId: id });
   const alert = asks.any;
   const doing = useActivity((map) => map[id]);
@@ -55971,32 +55970,13 @@ var BotRow = memo(function BotRow2({ bot, roster, actions, useSessions, useBotCo
     event.preventDefault();
     actions.openMenu({ kind: "bot", id, x: event.clientX, y: event.clientY });
   };
-  const pinned = bot.pinned === true && !tile;
+  const pinned = bot.pinned === true;
+  const draggable = wide && roster.mainBotId !== id && onDragStart !== void 0;
   const openTasks = () => {
     actions.openSession(id);
     actions.openTaskDeck?.(id);
   };
   const label = [bot.name, main ? t("Main Bot") : "", pinned ? t("Pinned") : "", running || away ? t("Working") : "", taskCounts.active > 0 ? t("{count} background tasks running", { count: taskCounts.active }) : "", waitsFor, waitLine || deferredWaitLine || "", unread ? t("Unread activity") : ""].filter(Boolean).join(", ");
-  if (tile && wide) {
-    return (0, import_react47.createElement)("div", { className: "bt-tile-wrap" }, (0, import_react47.createElement)(
-      "button",
-      {
-        type: "button",
-        className: "bt-tile",
-        "aria-label": label,
-        "aria-current": active ? "page" : void 0,
-        "data-bot-id": id,
-        title: waitLine || deferredWaitLine || preview || bot.name,
-        onClick: () => actions.openSession(id),
-        onContextMenu
-      },
-      (0, import_react47.createElement)(BotAvatar, { bot, size: 60, state, main: true }),
-      alert && !active && state !== "alert" ? (0, import_react47.createElement)("span", { className: "bt-dot bt-dot-wait", "aria-hidden": true }) : null,
-      (0, import_react47.createElement)("span", { className: "bt-tile-name" }, bot.name),
-      bot.role ? (0, import_react47.createElement)("span", { className: "bt-chip" }, bot.role) : null,
-      (0, import_react47.createElement)(SidebarTaskPill, { active: taskCounts.active, waitingApproval: taskCounts.waitingApproval, onClick: openTasks })
-    ));
-  }
   return (0, import_react47.createElement)(
     "button",
     {
@@ -56006,8 +55986,8 @@ var BotRow = memo(function BotRow2({ bot, roster, actions, useSessions, useBotCo
       "aria-current": active ? "page" : void 0,
       "data-bot-id": id,
       title: wide ? void 0 : bot.name,
-      draggable: wide && !tile && onDragStart ? true : void 0,
-      onDragStart: wide && !tile && onDragStart ? (event) => onDragStart(event, id) : void 0,
+      draggable: draggable || void 0,
+      onDragStart: draggable ? (event) => onDragStart(event, id) : void 0,
       onMouseEnter: wide ? nameIfCut : void 0,
       onClick: () => actions.openSession(id),
       onContextMenu
@@ -56536,7 +56516,7 @@ function TeamSidebar(props) {
   const order = (0, import_react47.useMemo)(() => {
     const stamps = JSON.parse(updated);
     const entries2 = [
-      ...roster.bots.filter((bot) => bot.id !== roster.mainBotId).map((bot) => ({ kind: "bot", item: bot, at: stamps[currentPart(bot)] ?? bot.createdAt })),
+      ...roster.bots.map((bot) => ({ kind: "bot", item: bot, at: stamps[currentPart(bot)] ?? bot.createdAt })),
       ...roster.rooms.map((room2) => ({ kind: "room", item: room2, at: stamps[currentPart(room2)] ?? room2.createdAt })),
       // The Agent sorts by its most recent Session, falling back to when it was added.
       ...(roster.agents ?? []).map((agent) => ({ kind: "agent", item: agent, at: Math.max(0, ...agent.sessions.map((id) => stamps[id] ?? 0)) || agent.createdAt }))
@@ -56555,13 +56535,12 @@ function TeamSidebar(props) {
     () => order.filter((entry) => !entry.item.sectionId || !sectionSet.has(entry.item.sectionId)),
     [order, sectionSet]
   );
-  const main = roster.byId[roster.mainBotId];
   const glideKey = (0, import_react47.useMemo)(
     () => `${sections.map((s) => `${s.id}:${s.collapsed ? 1 : 0}`).join(",")}|${order.map((entry) => `${entry.item.id}:${entry.item.sectionId ?? ""}`).join(",")}`,
     [sections, order]
   );
   useListGlide(listRef, wideContent, glideKey);
-  useLandOnMainBot(roster, useSessions, actions);
+  useConversationLanding(roster, useSessions, actions, props.autoSelect);
   useReportReady(roster.ready, roster);
   const [dragId, setDragId] = (0, import_react47.useState)(null);
   const [dropTarget, setDropTarget] = (0, import_react47.useState)(null);
@@ -57008,7 +56987,6 @@ function TeamSidebar(props) {
     { className: "bt-rail-top" },
     (0, import_react47.createElement)(UpdateButton, { useUpdate: props.useUpdate, actions }),
     (0, import_react47.createElement)("button", { type: "button", className: "bt-round bt-side-collapse", "aria-label": t("Collapse sidebar"), title: t("Collapse sidebar"), onClick: onToggle }, (0, import_react47.createElement)(SidebarIcon)),
-    main ? (0, import_react47.createElement)(BotRow, { ...rowProps, bot: main, marked: markedUnread[main.id] === true }) : roster.ready ? null : bootFailed ? (0, import_react47.createElement)(BootFailed, { actions }) : (0, import_react47.createElement)("div", { className: "bt-hint" }, t("Setting up your Main Bot…")),
     (0, import_react47.createElement)("span", { className: "bt-rail-sep", "aria-hidden": true })
   );
   const foot = wideContent ? (0, import_react47.createElement)("div", { className: "bt-leftcol-foot" }, (0, import_react47.createElement)(AccountLauncher, { seat: false, actions }), (0, import_react47.createElement)(PluginsButton, { actions }), props.renderFooterActions?.(wideContent)) : (0, import_react47.createElement)(
@@ -57041,7 +57019,7 @@ function TeamSidebar(props) {
         }
       },
       props.renderPluginRows?.(wideContent),
-      wideContent ? main ? (0, import_react47.createElement)(BotRow, { ...rowProps, bot: main, marked: markedUnread[main.id] === true }) : roster.ready ? null : bootFailed ? (0, import_react47.createElement)(BootFailed, { actions }) : (0, import_react47.createElement)("div", { className: "bt-hint" }, t("Setting up your Main Bot…")) : null,
+      roster.ready ? null : bootFailed ? (0, import_react47.createElement)(BootFailed, { actions }) : (0, import_react47.createElement)("div", { className: "bt-hint" }, t("Setting up your Main Bot…")),
       sections.length > 0 && wideContent ? (0, import_react47.createElement)("div", {
         className: "bt-sec-ungrouped",
         "data-dragging": dragId ? "true" : void 0,
@@ -57430,7 +57408,7 @@ function glideOnto(mark2, from) {
   glide2.finished.then(land, land);
   setTimeout(land, timing.delay + GLIDE_MS + 500);
 }
-function landingPlan({ mainView, roster, isAgentSession: isAgentSession2, last }) {
+function landingPlan({ mainView, roster, isAgentSession: isAgentSession2, last, autoSelect = true }) {
   if (!roster.ready) return { kind: "wait", key: "wait", nextLast: last };
   const [id, blank3] = mainView.split("|");
   const bot = id === "" ? void 0 : roster.byId[id];
@@ -57450,8 +57428,8 @@ function landingPlan({ mainView, roster, isAgentSession: isAgentSession2, last }
   }
   const lastOwner = last?.kind === "room" ? roster.roomsById[last.id] : last ? roster.byId[last.botId ?? last.id] : void 0;
   const lastTarget = lastOwner === void 0 ? "" : last.kind === "room" ? lastOwner.sessionId ?? lastOwner.id : currentPart(lastOwner);
-  const homeId = roster.mainBotId ?? roster.bots?.[0]?.id;
-  if (homeId === void 0) return { kind: "wait", key: "wait", nextLast: last };
+  const homeId = autoSelect ? roster.mainBotId ?? roster.bots?.[0]?.id : lastOwner?.id;
+  if (!homeId) return { kind: "wait", key: "wait", nextLast: last };
   return {
     kind: "home",
     id: homeId,
@@ -57461,13 +57439,13 @@ function landingPlan({ mainView, roster, isAgentSession: isAgentSession2, last }
     nextLast: last
   };
 }
-function useLandOnMainBot(roster, useSessions, actions) {
+function useConversationLanding(roster, useSessions, actions, autoSelect) {
   const mainView = useSessions((list) => {
     const row = Object.values(list.byId).find((session) => (session?.retainedBy?.mainView ?? 0) > 0);
     return row ? `${row.id}|${row.blank ? 1 : 0}` : "";
   });
   const lastChat = (0, import_react47.useRef)(null);
-  const plan = landingPlan({ mainView, roster, isAgentSession: actions.isAgentSession, last: lastChat.current });
+  const plan = landingPlan({ mainView, roster, isAgentSession: actions.isAgentSession, last: lastChat.current, autoSelect });
   const planRef = (0, import_react47.useRef)(plan);
   planRef.current = plan;
   (0, import_react47.useEffect)(() => {
@@ -59245,17 +59223,13 @@ function visibleSidebarTargets(roster, sessionsById = {}, activeId = null, secti
     return activeId === item.id || activeId === currentPart(item);
   };
   const ordered = [
-    ...(roster.bots ?? []).filter((bot) => bot.id !== roster.mainBotId).map((bot) => ({ kind: "bot", id: bot.id, item: bot, at: stampOf2(bot, "bot") })),
+    ...(roster.bots ?? []).map((bot) => ({ kind: "bot", id: bot.id, item: bot, at: stampOf2(bot, "bot") })),
     ...(roster.rooms ?? []).map((room2) => ({ kind: "room", id: room2.id, item: room2, at: stampOf2(room2, "room") })),
     ...(roster.agents ?? []).map((agent) => ({ kind: "agent", id: agent.id, item: agent, at: stampOf2(agent, "agent") }))
   ].filter((entry) => isVisible(entry.item, entry.kind)).sort((a, b2) => Number(Boolean(b2.item.pinned)) - Number(Boolean(a.item.pinned)) || b2.at - a.at);
   const sections = roster.sections ?? [];
   const sectionSet = new Set(sections.map((sec) => sec.id));
   const targets = [];
-  const main = roster.mainBotId ? roster.byId?.[roster.mainBotId] : null;
-  if (main && isVisible(main, "bot")) {
-    targets.push({ kind: "bot", id: main.id, name: main.name });
-  }
   for (const entry of ordered) {
     if (!entry.item.sectionId || !sectionSet.has(entry.item.sectionId)) {
       targets.push({ kind: entry.kind, id: entry.id, name: entry.item.name ?? "DSH Agent" });
