@@ -1589,6 +1589,7 @@ export function install(rt) {
       const current = rt.currentReleaseVersion?.()
       if (current) state.lastSeenVersion = current
     }
+    if (process.env.DS_BOT_APP === '1') return
     // Only the team's first Main Bot is stored as the DeepSeek whale; other Bots get a
     // look from their id, and a Bot made Main Bot later keeps its own.
     bootstrapping = createBot({ name: defaults.mainName, role: defaults.mainRole, main: true, color: 'deepseek', avatar: { shape: 'whale' }, pickModel: true })

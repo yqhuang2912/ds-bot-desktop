@@ -1271,6 +1271,66 @@ test('creating a Bot before the first poll bootstraps only a fresh team', async 
   }
 })
 
+test('a fresh desktop team stays empty until the user creates its first ordinary Bot', async (t) => {
+  const previous = process.env.DS_BOT_APP
+  process.env.DS_BOT_APP = '1'
+  t.after(() => {
+    if (previous === undefined) delete process.env.DS_BOT_APP
+    else process.env.DS_BOT_APP = previous
+  })
+  const home = mkdtempSync(join(tmpdir(), 'ds-bot-desktop-empty-'))
+  t.after(() => rmSync(home, { recursive: true, force: true, maxRetries: 5 }))
+
+  const open = () => start(undefined, { home, keepHome: true })
+  const assertRoster = async (response, ids) => {
+    const result = await response
+    assert.equal(result.ok, true)
+    assert.deepEqual(result.value.bots.map(bot => bot.id), ids)
+    assert.deepEqual(result.value.mainBotIds, [])
+    assert.equal(result.value.mainBotId, null)
+  }
+
+  const first = open()
+  const createSession = t.mock.method(first.ctx.sessionController, 'create')
+  try {
+    for (const response of await Promise.all([first.call('state', {}), first.call('state', {})])) {
+      await assertRoster(response, [])
+    }
+    await assertRoster(first.call('state', {}), [])
+    assert.equal(createSession.mock.callCount(), 0)
+    assert.deepEqual(first.sent, [])
+    assert.deepEqual(first.injected, [])
+  } finally {
+    await first.stop()
+  }
+
+  const second = open()
+  let memberId
+  try {
+    await assertRoster(second.call('state', {}), [])
+    const added = await second.call('create-bot', { name: 'Writer' })
+    assert.equal(added.ok, true)
+    memberId = added.value.id
+    assert.equal(memberId, 's1')
+    await assertRoster(second.call('state', {}), [memberId])
+    const saved = JSON.parse(readFileSync(join(home, 'state.json'), 'utf8'))
+    assert.deepEqual(Object.keys(saved.bots), [memberId])
+    assert.deepEqual(saved.mainBotIds, [])
+    assert.notEqual(saved.bots[memberId].kickoff?.main, true)
+  } finally {
+    await second.stop()
+  }
+
+  const third = open()
+  try {
+    await assertRoster(third.call('state', {}), [memberId])
+    assert.deepEqual(third.sent, [])
+    assert.deepEqual(third.injected, [])
+  } finally {
+    await third.stop()
+  }
+})
+
 test('legacy empty teams keep their roster empty across restarts and allow manual creation', async (t) => {
   for (const workspaceId of [undefined, '']) {
     for (const evidence of ['the old opt-out', 'a private archive']) {
