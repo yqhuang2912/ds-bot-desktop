@@ -53,6 +53,8 @@ export function install(rt) {
   // go on when its record is not on disk.
   /** @type {Map<string, Promise<unknown>>} */
   const lastWrite = new Map()
+  /** @type {WeakMap<object, Promise<unknown>>} */
+  const recoverableWrites = new WeakMap()
   /** @type {Map<string, number>} */
   const dropGen = new Map()
   /** @type {Map<string, Set<object[]>>} */
@@ -239,8 +241,27 @@ export function install(rt) {
     return entry
   }
 
+  function completeAppendSize(book, before, line) {
+    let fd
+    try {
+      fd = openSync(pathOf(book), 'r')
+      const stat = fstatSync(fd)
+      if (before !== undefined && (stat.ino !== before.ino || stat.dev !== before.dev)) return undefined
+      const start = before?.size ?? 0
+      const expected = Buffer.from(line, 'utf8')
+      const length = stat.size - start
+      if (length !== expected.length && length !== expected.length - 1) return undefined
+      const tail = Buffer.alloc(length)
+      if (readSync(fd, tail, 0, length, start) === length && tail.equals(expected.subarray(0, length))) return stat.size
+    } catch {
+      return undefined
+    } finally {
+      if (fd !== undefined) try { closeSync(fd) } catch {}
+    }
+  }
+
   // Appends a record: in memory at once, on disk in order.
-  function append(book, record) {
+  function append(book, record, { recoverComplete = false } = {}) {
     const entry = open(book)
     entry.records.push(record)
     const merging = activeMerges.get(book)
@@ -251,6 +272,8 @@ export function install(rt) {
     if (entry.view !== undefined) note(entry.view, record, entry.records.length - 1)
     if (!writes()) return record
     let addedBytes = 0
+    let attemptedLine
+    let before
     const run = (writing.get(book) ?? Promise.resolve()).then(async () => {
       // Construct the line inside the serialized queue so if a prior write failed
       // and set `entry.torn = true`, this write prepends `\n` instead of fusing lines.
@@ -261,13 +284,24 @@ export function install(rt) {
       entry.bytes += addedBytes
       if (books.get(book) === entry) totalBytes += addedBytes
       await mkdir(dir, { recursive: true })
+      if (recoverComplete) {
+        before = statOf(book)
+        attemptedLine = line
+      }
       await appendFile(pathOf(book), line, 'utf8')
     })
     const current = run.catch((error) => {
-      rt.warn('ds-bot: a record of %s was not written: %s', book, error?.message ?? error)
+      rt.warn('ds-bot: an append to %s failed: %s', book, error?.message ?? error)
+      if (books.get(book) !== entry) return
+      const completeSize = attemptedLine === undefined ? undefined : completeAppendSize(book, before, attemptedLine)
+      if (completeSize !== undefined) {
+        totalBytes += completeSize - entry.bytes
+        entry.bytes = entry.size = completeSize
+        entry.torn = completeSize - (before?.size ?? 0) !== addedBytes
+        return
+      }
       // Memory holds only what the disk has, so a record that did not land is written again
       // when it is sent again. Part of its line may have landed: the next one starts anew.
-      if (books.get(book) !== entry) return
       // Replace the array reference on rollback so incremental readers (`delivery.js`) can
       // detect mutations in O(1) via reference identity.
       entry.records = entry.records.filter(item => item !== record)
@@ -286,6 +320,7 @@ export function install(rt) {
       }
       if (lastWrite.get(book) === run) lastWrite.delete(book)
     })
+    if (recoverComplete) recoverableWrites.set(record, run)
     lastWrite.set(book, run)
     writing.set(book, current)
     evict(book)
@@ -515,8 +550,8 @@ export function install(rt) {
     prepend,
     mergeRecords,
     flush,
-    // Rejects when the last record of the book did not reach the disk.
-    written: book => lastWrite.get(book) ?? Promise.resolve(),
+    // Reports errors even when an append left a complete record for a later retry to reuse.
+    written: (book, record) => (record === undefined ? lastWrite.get(book) : recoverableWrites.get(record)) ?? Promise.resolve(),
     drop,
     records: book => open(book).records,
     record: (book, seq) => open(book).bySeq.get(seq),

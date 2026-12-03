@@ -79229,6 +79229,7 @@ function useRoomDelegations({ id: roomId, seq: roomSeq, taskGroup }, actions, re
 function DelegationRow({ work, bot, actions }) {
   const [busy, setBusy] = (0, import_react94.useState)(false);
   const status = work.notDelivered ? "Not delivered before restart" : DELEGATION_STATUS_KEY[work.status];
+  const previous = work.previousDelivery;
   const continueWork = async () => {
     setBusy(true);
     try {
@@ -79264,6 +79265,21 @@ function DelegationRow({ work, bot, actions }) {
       work.acceptance.resultRef,
       " · ",
       t("Version {version}", { version: work.acceptance.revision })
+    ) : null,
+    previous && work.acceptance ? (0, import_react94.createElement)(
+      "details",
+      { className: "bt-task-progress" },
+      (0, import_react94.createElement)(
+        "summary",
+        null,
+        t("Accepted · Reviewer: {name}", { name: work.acceptance.reviewerName }),
+        " · ",
+        previous.resultRef,
+        " · ",
+        t("Version {version}", { version: previous.revision })
+      ),
+      (0, import_react94.createElement)("time", { dateTime: new Date(previous.acceptedAt).toISOString() }, new Date(previous.acceptedAt).toLocaleString()),
+      (0, import_react94.createElement)("div", { className: "bt-task-result" }, (0, import_react94.createElement)("strong", null, t("Result")), " ", previous.result)
     ) : null,
     work.canContinue ? (0, import_react94.createElement)(
       "div",

@@ -15,7 +15,7 @@
 import { createHash, randomUUID } from 'node:crypto'
 import { readFileSync } from 'node:fs'
 import { rm } from 'node:fs/promises'
-import { join } from 'node:path'
+import { basename, join } from 'node:path'
 import { createUserMessage } from '@deepseek-ai/dsh-llm'
 import { defineTool } from '@deepseek-ai/dsh-tools'
 import { claimsFor } from './claims.js'
@@ -528,7 +528,7 @@ export function install(rt) {
           fromId: owner.botId, toId: work.botId, sessionId: workerSessionId, roomId: room.id,
           role: 'delivery-revision', exchangeId: requestId, idempotencyKey: requestId,
           work: workId, resultRef, deliveryRevision: revision, recordExchange: false,
-          text: `Original work ${workId}; accepted delivery ${resultRef}, version ${revision}. Use read_group_chat with seq ${resultRef.slice(1)} to read the original result.\n\nRequested modification:\n${feedback}`,
+          text: `Original work ${workId}; accepted delivery ${resultRef}, version ${revision}. Revision request ID: ${requestId}. Use read_group_chat with seq ${resultRef.slice(1)} to read the original result. When ready, use submit_delivery_revision from this group to submit the full revised result.\n\nRequested modification:\n${feedback}`,
           canEnqueue: stillRoutable, requireSaved: true,
         })
         if (sent !== requestId) return unavailable
@@ -544,6 +544,78 @@ export function install(rt) {
       return await delivery
     } finally {
       revisionDeliveries.delete(requestId)
+    }
+  }
+
+  const revisionSubmissions = new Set()
+  rt.submitRoomDeliveryRevision = async (sessionId, { workId, requestId, resultRef, revision, result }) => {
+    const owner = rt.groupOwners.get(sessionId)
+    const room = rt.roomOf(owner?.roomId)
+    const stillInRoom = () => !disposed && room?.taskGroup === true && rt.roomOf(room.id) === room
+      && room.sessions?.[owner.botId] === sessionId && room.members.includes(owner.botId)
+    if (!owner || !stillInRoom()) return { error: 'Submit the revision from your task-group session.' }
+    const handle = existingWritableDb()
+    if (handle === null) return { error: 'This window cannot save a revised delivery.' }
+    if (isPass(result.trim())) return { error: 'Provide the full revised result.' }
+    const work = handle.getWork(workId)
+    if (work?.roomId !== room.id || work.kind !== 'room_work' || !isCallWork(work)
+      || !work.meta?.delegation || work.status !== 'done') return { error: 'This work has no formal delivery in this task group.' }
+    if (work.botId !== owner.botId) return { error: 'Only the original worker can submit this revision.' }
+    const belongsToWorker = id => typeof id === 'string' && (id === sessionId
+      || room.segments?.[owner.botId]?.some(part => part.sessionId === id))
+    const request = work.apiMeta?.deliveryRevisionRequests?.[requestId]
+    if (request?.requestId !== requestId || request.resultRef !== resultRef || request.revision !== revision
+      || request.workerBotId !== owner.botId || request.requesterBotId !== work.meta.callerBotId
+      || !belongsToWorker(request.workerSessionId) || !Number.isFinite(request.queuedAt)
+      || work.logicalAddress !== `room:${room.id}:${owner.botId}` || !belongsToWorker(work.sessionId)) {
+      return { error: 'The work, old result and version must match a delivered revision request for this worker.' }
+    }
+    const [call, other] = handle.listCalls({ childWorkId: workId, limit: 2 })
+    if (!call || other || call.callId !== request.callId || call.roomId !== room.id || call.callerBotId !== request.requesterBotId
+      || call.calleeBotId !== owner.botId || call.status !== 'done') return { error: 'The original call does not confirm this revision request.' }
+    const existing = work.apiMeta.deliveryRevisionSubmissions?.[requestId]
+    if (existing) return existing.result === result ? { ...existing, alreadySubmitted: true }
+      : { error: 'A different revised result was already submitted for this request.' }
+    const accepted = work.apiMeta.acceptedDelivery
+    if (work.apiMeta.deliveryAcceptance !== 'accepted' || accepted?.reviewerBotId !== call.callerBotId
+      || accepted.resultRef !== resultRef || accepted.revision !== revision || !Number.isFinite(accepted.acceptedAt)
+      || work.resultRef !== resultRef || work.revision !== revision || call.resultRef !== resultRef
+      || call.targetRevision !== revision) return { error: 'The original accepted delivery is no longer the current version of this work.' }
+    if (revisionSubmissions.has(workId)) return { error: 'A revision is being saved for this work. Retry the same submission.' }
+
+    revisionSubmissions.add(workId)
+    try {
+      const book = bookOf(room.id)
+      const oldLine = rt.ledger.record(book, Number(resultRef.slice(1)))
+      const previousDelivery = { ...accepted, result: work.resultSummary || oldLine?.presented?.map(file => basename(file.path)).join(', ') }
+      const staged = rt.ledger.records(book).findLast(line => line.revisedWorkId === workId && line.replacesResultRef === resultRef)
+      if (staged && (staged.revisionRequestId !== requestId || staged.text !== result || staged.botId !== owner.botId)) {
+        return { error: 'A different revision is already recorded for this delivery.' }
+      }
+      const line = staged ?? say(room, {
+        botId: owner.botId, who: rt.botOf(owner.botId)?.name, text: result,
+        revisedWorkId: workId, revisionRequestId: requestId, replacesResultRef: resultRef,
+      }, { recoverComplete: true })
+      if (!staged) {
+        try { await rt.ledger.written(book, line) } catch {
+          return { error: 'The revised result could not be saved. Retry the same submission.' }
+        }
+      }
+      await rt.ledger.flush(book)
+      if (rt.ledger.record(book, line.seq)?.revisionRequestId !== requestId) {
+        return { error: 'The revised result could not be saved. Retry the same submission.' }
+      }
+      const submission = {
+        requestId, resultRef: `G${line.seq}`, revision: revision + 1, result, previousDelivery,
+        workerBotId: owner.botId, workerSessionId: sessionId, submittedAt: line.time,
+      }
+      if (!stillInRoom() || !handle.saveRoomDeliveryRevision(workId, call.callId, submission)) {
+        return { error: 'The original delivery changed before the revision was saved.' }
+      }
+      saveSoon()
+      return submission
+    } finally {
+      revisionSubmissions.delete(workId)
     }
   }
 
@@ -709,11 +781,11 @@ export function install(rt) {
   // so `room.seq` advances monotonically. `host/mobile.js` relies on `room.seq` to invalidate
   // `room-chat` incremental fast-path tips whenever a visible row lands (including zero-wake
   // posts, notices, and `rt.logRoom` cards).
-  const say = (room, line) => {
+  const say = (room, line, appendOptions) => {
     ensureRoomLog(room)
     room.seq += 1
     const record = { ...line, seq: room.seq, time: line.time ?? Date.now() }
-    rt.ledger.append(bookOf(room.id), record)
+    rt.ledger.append(bookOf(room.id), record, appendOptions)
     rt.roomLineAdded?.(room, record)
     if (!memberLine(record)) return record
     room.log = [...room.log, cutLine(record)].slice(-ROOM_LOG_MAX)

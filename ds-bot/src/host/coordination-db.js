@@ -1114,6 +1114,30 @@ export function openCoordinationDb({
     })
   }
 
+  function saveRoomDeliveryRevision(workId, callId, submission) {
+    const { requestId, resultRef, revision, result, previousDelivery } = submission
+    return transaction(() => {
+      const work = stmt.getWork.get(workId)
+      const call = stmt.getCall.get(callId)
+      const meta = fromJson(work?.api_meta_json)
+      if (work?.status !== 'done' || call?.status !== 'done' || call.child_work_id !== workId
+        || meta?.deliveryAcceptance !== 'accepted' || work.result_ref !== previousDelivery.resultRef
+        || work.revision !== previousDelivery.revision || call.result_ref !== previousDelivery.resultRef
+        || call.target_revision !== previousDelivery.revision) return false
+      const updatedAt = now()
+      const next = {
+        ...meta,
+        deliveryAcceptance: 'pending',
+        deliveryRevisionSubmissions: { ...meta.deliveryRevisionSubmissions, [requestId]: submission },
+      }
+      db.prepare('UPDATE works SET result_ref = ?, revision = ?, result_summary = ?, api_meta_json = ?, updated_at = ? WHERE work_id = ?')
+        .run(resultRef, revision, result, toJson(next), updatedAt, workId)
+      db.prepare('UPDATE calls SET result_ref = ?, target_revision = ?, result_summary = ?, updated_at = ? WHERE call_id = ?')
+        .run(resultRef, revision, result, updatedAt, callId)
+      return true
+    })
+  }
+
   function receiveMessage({
     workId,
     kind,
@@ -3412,6 +3436,7 @@ export function openCoordinationDb({
     createWork,
     rebindSession,
     updateApiMeta,
+    saveRoomDeliveryRevision,
     receiveMessage,
     addWait,
     createCall,

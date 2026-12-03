@@ -986,6 +986,36 @@ export function install(rt) {
   }))
 
   rt.teamTools.push(defineTool({
+    name: 'submit_delivery_revision',
+    description: 'Submit the full revised result as the original worker in the original task-group session, after receiving a formal revision request. Use its exact work ID, revision request ID, prior result reference and version. The same work card will await acceptance by the original assigner.',
+    parameters: {
+      work_id: { type: 'string', required: true, description: 'Original work ID from the revision request' },
+      request_id: { type: 'string', required: true, description: 'Exact delivery-revision request ID from the received request' },
+      result_ref: { type: 'string', required: true, description: 'Prior accepted result reference, for example G8' },
+      revision: { type: 'integer', required: true, description: 'Prior accepted delivery version' },
+      result: { type: 'string', required: true, description: 'Full revised result including the original text to keep' },
+    },
+    output,
+    async execute(args, exec) {
+      await rt.load()
+      const workId = String(args.work_id ?? '').trim()
+      const requestId = String(args.request_id ?? '').trim()
+      const resultRef = String(args.result_ref ?? '').trim()
+      const { revision, result } = args
+      if (!workId || !requestId || !/^G\d+$/.test(resultRef) || !Number.isSafeInteger(revision) || revision < 1) {
+        refuse('Specify the original work ID, revision request ID, result reference and version.')
+      }
+      if (typeof result !== 'string' || !result.trim() || result.length > MESSAGE_INLINE_MAX) {
+        refuse(`Provide the full revised result in 1 to ${MESSAGE_INLINE_MAX} characters.`)
+      }
+      const outcome = await rt.submitRoomDeliveryRevision(exec.agent?.id, { workId, requestId, resultRef, revision, result })
+      if (outcome.error !== undefined) refuse(outcome.error)
+      const delivery = `Revised delivery ${outcome.resultRef} version ${outcome.revision} on work ${workId}`
+      return outcome.alreadySubmitted ? `${delivery} was already submitted.` : `${delivery} is awaiting acceptance by the original assigner.`
+    },
+  }))
+
+  rt.teamTools.push(defineTool({
     name: 'cancel_work',
     description: 'Silently cancel an open, waiting, or paused work you delegated (#W… or Bot name). Aborts in-flight execution and records the reason in the Bot\'s context WITHOUT waking it to reply.',
     parameters: {
@@ -1827,6 +1857,7 @@ export function install(rt) {
     if (!taskGroupSession(id)) {
       hidden.add('accept_delivery')
       hidden.add('request_delivery_revision')
+      hidden.add('submit_delivery_revision')
     }
     if (!s.main) {
       for (const name of MAIN_ONLY_TOOLS) hidden.add(name)

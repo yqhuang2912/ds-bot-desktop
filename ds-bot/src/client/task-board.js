@@ -97,6 +97,7 @@ export function useRoomDelegations({ id: roomId, seq: roomSeq, taskGroup }, acti
 function DelegationRow({ work, bot, actions }) {
   const [busy, setBusy] = useState(false)
   const status = work.notDelivered ? 'Not delivered before restart' : DELEGATION_STATUS_KEY[work.status]
+  const previous = work.previousDelivery
   const continueWork = async () => {
     setBusy(true)
     try {
@@ -122,6 +123,11 @@ function DelegationRow({ work, bot, actions }) {
     work.acceptance ? h('div', { className: 'bt-task-progress' },
       t(work.acceptance.status === 'accepted' ? 'Accepted · Reviewer: {name}' : 'Awaiting acceptance · Reviewer: {name}', { name: work.acceptance.reviewerName }),
       ' · ', work.acceptance.resultRef, ' · ', t('Version {version}', { version: work.acceptance.revision })) : null,
+    previous && work.acceptance ? h('details', { className: 'bt-task-progress' },
+      h('summary', null, t('Accepted · Reviewer: {name}', { name: work.acceptance.reviewerName }),
+        ' · ', previous.resultRef, ' · ', t('Version {version}', { version: previous.revision })),
+      h('time', { dateTime: new Date(previous.acceptedAt).toISOString() }, new Date(previous.acceptedAt).toLocaleString()),
+      h('div', { className: 'bt-task-result' }, h('strong', null, t('Result')), ' ', previous.result)) : null,
     work.canContinue ? h('div', { className: 'bt-task-actions' },
       h('button', { type: 'button', className: 'bt-soft bt-soft-sm', disabled: busy, onClick: continueWork }, t('Continue'))) : null)
 }

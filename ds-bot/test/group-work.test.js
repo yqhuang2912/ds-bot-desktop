@@ -1,5 +1,7 @@
 import assert from 'node:assert/strict'
 import { mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from 'node:fs'
+import filesystem from 'node:fs/promises'
+import { syncBuiltinESMExports } from 'node:module'
 import { tmpdir } from 'node:os'
 import { join } from 'node:path'
 import { test } from 'node:test'
@@ -435,6 +437,135 @@ test('an accepted delivery revision goes to the original worker session only onc
   assert.match(await restored.tool('request_delivery_revision', args, 'gb'), /already queued/)
   assert.deepEqual(restored.agentOf('gc-next').calls, [])
   assert.deepEqual(rt.coordDb.getWork(workId), saved)
+})
+
+test('the original worker submits a requested revision on the same accepted delegation', async (t) => {
+  const host = await start(t, { taskGroup: true, members: ['a', 'b', 'c', 'd'], sessions: { a: 'ga', b: 'gb', c: 'gc', d: 'gd' }, memberSupervisors: { c: 'b' } },
+    undefined, undefined, { d: { name: 'Control', role: 'Test' } })
+  await host.tool('delegate_work', { to: 'Tester', goal: 'Verify the component', acceptance_criteria: 'Return its exact version' }, 'gb')
+  const relay = host.takePost()
+  const workId = relay.source.delegationWorkId
+  const round = host.round('assignment', relay)
+  await settle(() => host.agentOf('gc').calls.length === 1)
+  host.begin('gc')
+  const firstText = 'Version 1.2.3.'
+  host.finish('gc', firstText)
+  await settle(() => host.agentOf('gb').calls.length === 1)
+  host.begin('gb')
+  host.finish('gb', '[PASS]')
+  await settle(() => round() !== undefined)
+  const readCard = async host => (await host.call('room-delegations', { roomId: 'r1' })).value[0]
+  const first = await readCard(host)
+  const identity = { work_id: workId, result_ref: first.acceptance.resultRef, revision: first.acceptance.revision }
+  await host.tool('accept_delivery', identity, 'gb')
+  const original = rt.coordDb.getWork(workId)
+  const [call] = rt.coordDb.listCalls({ childWorkId: workId })
+  const waits = rt.coordDb.listWaits({ targetId: call.callId })
+  const originalInbox = rt.coordDb.listInbox(call.parentWorkId)
+  host.ctx.sessions.flush = async () => true
+  await host.tool('request_delivery_revision', { ...identity, feedback: 'Add the supported platform.' }, 'gb')
+  const feedback = host.begin('gc')
+  const requestId = feedback.source.idempotencyKey
+  const result = `${firstText}\nPlatform: macOS`
+  const args = { ...identity, request_id: requestId, result }
+  const submit = (session, changes) => host.tool('submit_delivery_revision', { ...args, ...changes }, session)
+  assert.ok(rt.teamTools.some(tool => tool.name === 'submit_delivery_revision'))
+  await assert.rejects(submit('gd'), /Only the original worker/)
+  await assert.rejects(submit('ga'), /Only the original worker/)
+  await assert.rejects(submit('c'), /task-group session/)
+  await assert.rejects(submit('gc', { request_id: 'wrong-request' }), /revision request/)
+  await assert.rejects(submit('gc', { revision: identity.revision + 1 }), /revision request/)
+  assert.match(await submit('gc'), /awaiting acceptance/)
+  assert.match(await submit('gc'), /already submitted/)
+  await assert.rejects(submit('gc', { result: 'Different body' }), /already submitted/)
+  host.finish('gc', '[PASS]')
+  const revised = await readCard(host)
+  assert.equal(revised.workId, workId)
+  assert.equal(revised.result, result)
+  assert.equal(revised.acceptance.status, 'pending')
+  assert.equal(revised.acceptance.reviewerBotId, 'b')
+  assert.equal(revised.acceptance.revision, identity.revision + 1)
+  assert.notEqual(revised.acceptance.resultRef, identity.result_ref)
+  assert.equal(revised.previousDelivery.result, firstText)
+  assert.equal(revised.previousDelivery.resultRef, identity.result_ref)
+  assert.equal(revised.previousDelivery.acceptedAt, original.apiMeta.acceptedDelivery.acceptedAt)
+  assert.match(await host.tool('read_group_chat', { group: 'Ops', seq: Number(identity.result_ref.slice(1)) }, 'gb'), /Version 1\.2\.3\./)
+  assert.match(await host.tool('read_group_chat', { group: 'Ops', seq: Number(revised.acceptance.resultRef.slice(1)) }, 'gb'), /Version 1\.2\.3\.\nPlatform: macOS/)
+  assert.deepEqual(rt.coordDb.listWaits({ targetId: call.callId }), waits)
+  assert.deepEqual(rt.coordDb.listInbox(call.parentWorkId), originalInbox)
+  assert.deepEqual(['ga', 'gb', 'gc', 'gd'].map(id => host.agentOf(id).calls.length), [0, 1, 2, 0])
+  await host.ctx.dispose()
+  const restored = await start(t, undefined, undefined, undefined, undefined, undefined, undefined, {}, host.home)
+  assert.deepEqual(await readCard(restored), revised)
+  assert.match(await restored.tool('submit_delivery_revision', args, 'gc'), /already submitted/)
+  assert.deepEqual(['ga', 'gb', 'gc', 'gd'].map(id => restored.agentOf(id).calls.length), [0, 0, 0, 0])
+})
+
+test('a revision retry reuses the complete ledger record left by a failed append', async (t) => {
+  const host = await start(t, { taskGroup: true, memberSupervisors: { c: 'b' } })
+  await host.tool('delegate_work', { to: 'Tester', goal: 'Return the release marker', acceptance_criteria: 'Return its exact text' }, 'gb')
+  const relay = host.takePost()
+  const workId = relay.source.delegationWorkId
+  const round = host.round('assignment', relay)
+  await settle(() => host.agentOf('gc').calls.length === 1)
+  host.begin('gc')
+  host.finish('gc', 'DELIVERY-RESULT-47')
+  await settle(() => host.agentOf('gb').calls.length === 1)
+  host.begin('gb')
+  host.finish('gb', '[PASS]')
+  await settle(() => round() !== undefined)
+  const cardOf = async host => (await host.call('room-delegations', { roomId: 'r1' })).value[0]
+  const first = await cardOf(host)
+  const identity = { work_id: workId, result_ref: first.acceptance.resultRef, revision: first.acceptance.revision }
+  await host.tool('accept_delivery', identity, 'gb')
+  const accepted = await cardOf(host)
+  host.ctx.sessions.flush = async () => true
+  await host.tool('request_delivery_revision', { ...identity, feedback: 'Add the supported platform.' }, 'gb')
+  const requestId = host.begin('gc').source.idempotencyKey
+  const result = 'DELIVERY-RESULT-47\n适用平台：macOS'
+  const args = { ...identity, request_id: requestId, result }
+  const ledger = join(host.home, 'ledger', 'group-r1.jsonl')
+  const originalBytes = readFileSync(ledger, 'utf8')
+  const readRecords = () => readFileSync(ledger, 'utf8').trim().split('\n').map(JSON.parse)
+  const appendFile = filesystem.appendFile
+  let interrupted
+  filesystem.appendFile = async (file, contents, encoding) => {
+    if (interrupted || file !== ledger || !contents.includes(requestId)) return appendFile(file, contents, encoding)
+    assert.ok(contents.endsWith('\n'))
+    const body = contents.slice(0, -1)
+    await appendFile(file, body, encoding)
+    interrupted = JSON.parse(body)
+    throw Object.assign(new Error('No space after writing the record before its newline'), { code: 'ENOSPC' })
+  }
+  syncBuiltinESMExports()
+  try {
+    await assert.rejects(host.tool('submit_delivery_revision', args, 'gc'), /could not be saved/)
+  } finally {
+    filesystem.appendFile = appendFile
+    syncBuiltinESMExports()
+  }
+  assert.equal(readFileSync(ledger, 'utf8'), originalBytes + JSON.stringify(interrupted))
+  assert.deepEqual(await cardOf(host), accepted)
+  const following = rt.logRoom(rt.roomOf('r1'), { who: 'User', text: 'An unrelated group message' })
+  await rt.ledger.flush('group-r1')
+  assert.match(await host.tool('submit_delivery_revision', args, 'gc'), new RegExp(`G${interrupted.seq} version 2`))
+  const revised = await cardOf(host)
+  assert.deepEqual(revised.acceptance, { status: 'pending', reviewerBotId: 'b', reviewerName: 'Writer',
+    resultRef: `G${interrupted.seq}`, revision: args.revision + 1 })
+  const assertStored = async host => {
+    assert.deepEqual(readRecords().filter(line => line.revisionRequestId === requestId), [interrupted])
+    assert.ok(readFileSync(ledger, 'utf8').startsWith(originalBytes))
+    assert.deepEqual(readRecords().at(-1), following)
+    assert.equal(rt.coordDb.getWork(workId).resultRef, revised.acceptance.resultRef)
+    assert.equal(rt.coordDb.listCalls({ childWorkId: workId })[0].resultRef, revised.acceptance.resultRef)
+    assert.equal(await host.tool('read_group_chat', { group: 'Ops', seq: interrupted.seq }, 'gb'), `Tester: ${result}`)
+    assert.deepEqual(await cardOf(host), revised)
+  }
+  await assertStored(host)
+  await rt.save()
+  await host.ctx.dispose()
+  const restored = await start(t, undefined, undefined, undefined, undefined, undefined, undefined, {}, host.home)
+  await assertStored(restored)
 })
 
 for (const reply of ['[PASS]', 'See the attached artifact.']) {

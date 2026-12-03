@@ -1075,11 +1075,14 @@ export function install(rt) {
               ? await rt.groupLine(roomId, Number(resultRef.slice(1))) : undefined
             const result = resultSummary || (delivery?.botId === botId
               ? delivery.presented?.map(file => basename(file.path)).join(', ') : undefined)
+            const previousDelivery = Object.values(work.apiMeta?.deliveryRevisionSubmissions ?? {})
+              .find(submission => submission.resultRef === resultRef && submission.revision === revision)?.previousDelivery
             return {
               workId, roomId, botId, callerBotId: reviewerBotId, callerName, calleeName, goal, acceptanceCriteria,
               status: status === 'running' && activeDeliveryKey == null && activeTurn == null ? 'queued' : status,
               waitingForResult: coord.listWaits({ targetWorkId: workId, kind: 'call', status: 'open', limit: 1 }).length > 0,
               ...(status === 'done' && result ? { result } : {}),
+              ...(previousDelivery ? { previousDelivery } : {}),
               ...(acceptance ? {
                 acceptance: { ...acceptance, reviewerBotId, reviewerName: rt.botOf(reviewerBotId)?.name ?? callerName ?? reviewerBotId, resultRef, revision },
               } : {}),
