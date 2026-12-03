@@ -34551,14 +34551,19 @@ html[data-windows-titlebar] .bt-leftcol,html[data-platform=darwin] .bt-leftcol{b
 .bt-dot-wait{background:var(--bt-star)}
 
 .bt-head{position:relative;display:flex;justify-content:center;align-items:center;height:40px;flex:none;pointer-events:none}
+.bt-head[data-task-group]{justify-content:flex-start;gap:8px;box-sizing:border-box;padding-inline:var(--dsb-group-head-start,16px) var(--dsb-group-head-end,16px)}
+.bt-head[data-task-group]>.bt-island{min-width:0;width:max-content;max-width:100%}
+.bt-group-identity{display:flex;align-items:center;min-width:0;gap:8px;height:40px;color:var(--bt-ink);pointer-events:auto}
+.bt-island-top>.bt-group-identity{padding-inline:8px}
+.bt-group-identity h1{font:inherit;font-size:14px;font-weight:600;margin:0}
+.bt-group-head-actions{display:flex;align-items:center;gap:4px;flex:none;margin-inline-start:auto;pointer-events:auto}
+.bt-group-collaboration[aria-expanded=true]{color:var(--bt-accent);background:var(--bt-active)}
 .bt-pill{pointer-events:auto;display:inline-flex;align-items:center;gap:8px;min-width:0;height:40px;padding:7.5px 13.5px 7.5px 7.5px;border-radius:999px;background:var(--bt-glass-bg);-webkit-backdrop-filter:blur(20px) saturate(180%);backdrop-filter:blur(20px) saturate(180%);border:.5px solid var(--bt-glass-rim);box-shadow:var(--bt-glass-shadow);color:var(--bt-ink);font-family:inherit;font-size:14px;line-height:20px;cursor:pointer;max-width:70%;box-sizing:border-box;transition:background-color .12s ease,transform ${SPRING_TAP.duration}ms ${SPRING_TAP.easing}}
 .bt-pill:hover{background:color-mix(in srgb,var(--bt-ink) 5%,var(--bt-glass-bg))}
 .bt-pill:active{transform:scale(.965)}
 .bt-pill-name{white-space:nowrap;overflow:hidden;text-overflow:ellipsis;font-weight:500}
 .bt-pill-group-title{display:flex;flex-direction:column;min-width:0;line-height:16px;text-align:start}
 .bt-pill-manager{overflow:hidden;text-overflow:ellipsis;white-space:nowrap;font-size:12px;line-height:14px;color:var(--bt-ink-2)}
-.bt-pill-collaboration{flex:none;white-space:nowrap;border-inline-start:1px solid var(--bt-line-2);padding-inline-start:8px;font-size:13px;font-weight:600}
-.bt-pill[aria-expanded=true] .bt-pill-collaboration{color:var(--bt-accent)}
 .bt-pill-mem{flex:none;display:inline-flex;width:0;margin-left:-8px;overflow:hidden;transition:${spring(SPRING_SHAPE, "width", "margin-left")}}
 .bt-pill[data-memory=updated] .bt-pill-mem{width:var(--bt-mem-w);margin-left:0;transition:${spring(SPRING_STRETCH, "width", "margin-left")}}
 .bt-pill-mem-in{flex:none;display:inline-flex;align-items:center;gap:5px;white-space:nowrap;color:var(--bt-ink-2);font-size:13px;font-weight:500;opacity:0;filter:blur(6px);transform:translateX(-8px);transition:opacity .14s ease,filter .18s ease,${spring(SPRING_SHAPE, "transform")}}
@@ -75190,25 +75195,43 @@ function HeaderPill({ sessionId, useRoster, useSessions, useSessionStatus, useSe
   const manager = away ? void 0 : accountManagerOf(room2, roster);
   const managerLabel = manager ? t("Account manager · {name}", { name: manager.name }) : void 0;
   const memoryLabel = memoryNotice ? t("Memory updated. Open {name}'s memory", { name: roster.byId[changed]?.name ?? name }) : void 0;
+  const groupIdentity = collaboration ? (0, import_react82.createElement)(
+    "div",
+    { className: "bt-group-identity" },
+    (0, import_react82.createElement)(RoomAvatar, { room: room2, roster, size: 24 }),
+    (0, import_react82.createElement)(
+      "div",
+      { className: "bt-pill-group-title" },
+      (0, import_react82.createElement)("h1", { className: "bt-pill-name", title: name }, name),
+      managerLabel ? (0, import_react82.createElement)("span", { className: "bt-pill-manager", title: managerLabel }, managerLabel) : null
+    )
+  ) : null;
+  const collaborationButton = collaboration ? (0, import_react82.createElement)("button", {
+    type: "button",
+    className: "bt-soft bt-soft-sm bt-group-collaboration",
+    "data-bt-collaboration": room2.id,
+    "aria-expanded": detailsOpen,
+    "aria-controls": detailsOpen ? "bt-room-collaboration" : void 0,
+    "aria-description": [name, managerLabel].filter(Boolean).join(" · "),
+    onClick: () => detailsOpen ? actions.closePanel() : actions.toggleDetails(sessionId)
+  }, t("Group collaboration")) : null;
   const pillTitle = goalShown ? (0, import_react82.createElement)(
     "span",
     { className: "bt-pill-swap" },
     (0, import_react82.createElement)("span", { className: "bt-pill-goal" }, (0, import_react82.createElement)("span", { className: "bt-pill-ico", "aria-hidden": true }, (0, import_react82.createElement)(GoalIcon)), (0, import_react82.createElement)("span", { className: "bt-pill-title" }, view.title)),
     (0, import_react82.createElement)("span", { className: "bt-pill-name" }, name)
   ) : (0, import_react82.createElement)("span", { className: "bt-pill-name" }, away ? t("Back to chat") : bot?.name ?? room2?.name ?? (title || t("New chat")), !away && bot?.engine ? (0, import_react82.createElement)(AgentBadge, { engine: bot.engine }) : null);
-  const pill = (0, import_react82.createElement)(
+  const pill = groupIdentity ?? (0, import_react82.createElement)(
     "button",
     {
       type: "button",
       className: "bt-pill",
       "aria-expanded": away ? void 0 : detailsOpen,
-      "data-memory": memoryNotice && !collaboration ? "updated" : void 0,
-      "data-bt-collaboration": collaboration ? room2.id : void 0,
-      "aria-controls": collaboration && detailsOpen ? "bt-room-collaboration" : void 0,
-      "aria-label": away ? t("Back to chat") : collaboration ? t("Group collaboration") : memoryLabel ?? t("View conversation details"),
-      "aria-description": collaboration ? [name, managerLabel].filter(Boolean).join(" · ") : managerLabel,
+      "data-memory": memoryNotice ? "updated" : void 0,
+      "aria-label": away ? t("Back to chat") : memoryLabel ?? t("View conversation details"),
+      "aria-description": managerLabel,
       title: away ? name : void 0,
-      onClick: () => away ? selectView("chat") : collaboration ? detailsOpen ? actions.closePanel() : actions.toggleDetails(sessionId) : memoryNotice ? actions.openMemory(changed) : actions.toggleDetails(sessionId)
+      onClick: () => away ? selectView("chat") : memoryNotice ? actions.openMemory(changed) : actions.toggleDetails(sessionId)
     },
     bot ? (0, import_react82.createElement)(BotAvatar, { bot, size: 24, state: botMarkState, badge: false }) : room2 ? (0, import_react82.createElement)(RoomAvatar, { room: room2, roster, size: 24 }) : null,
     managerLabel ? (0, import_react82.createElement)(
@@ -75218,8 +75241,8 @@ function HeaderPill({ sessionId, useRoster, useSessions, useSessionStatus, useSe
       (0, import_react82.createElement)("span", { className: "bt-pill-manager", title: managerLabel }, managerLabel)
     ) : pillTitle,
     goalShown && view?.number !== void 0 ? (0, import_react82.createElement)("span", { className: "bt-pill-count" }, `${view.number}/${view.count}`) : null,
-    collaboration ? (0, import_react82.createElement)("span", { className: "bt-pill-collaboration" }, t("Group collaboration")) : (0, import_react82.createElement)(MemoryNotice, { shown: memoryNotice }),
-    collaboration ? null : (0, import_react82.createElement)("span", { className: "bt-pill-go", "aria-hidden": true }, (0, import_react82.createElement)(GoArrow))
+    (0, import_react82.createElement)(MemoryNotice, { shown: memoryNotice }),
+    (0, import_react82.createElement)("span", { className: "bt-pill-go", "aria-hidden": true }, (0, import_react82.createElement)(GoArrow))
   );
   const approvalPod = showApprovals ? (0, import_react82.createElement)(ApprovalIslandPod, { approvals: standaloneApprovals, open: approvalOpen, room: room2, targetId: approvalTargetId, actions, readOnly: Boolean(roster.readOnly) }) : null;
   const taskPod = showTasks ? (0, import_react82.createElement)(TaskIslandPod, { bot, room: room2, roster, tasks: chatTasks, approvals: taskApprovals, open: taskDeckOpen, focusTaskId: taskDeckState?.taskId ?? null, targetId: approvalTargetId, actions }) : null;
@@ -75237,26 +75260,32 @@ function HeaderPill({ sessionId, useRoster, useSessions, useSessionStatus, useSe
     (0, import_react82.createElement)("span", null, activeTasks.length)
   ) : null;
   const headRef = (0, import_react82.useRef)(null);
+  const groupSearch = room2 !== void 0 && !away ? (0, import_react82.createElement)("button", {
+    type: "button",
+    className: "bt-icon-btn bt-head-search",
+    "aria-label": t("Search this group"),
+    title: t("Search this group"),
+    onClick: () => actions.openGroupSearch(room2.id)
+  }, (0, import_react82.createElement)(SearchIcon)) : null;
   return (0, import_react82.createElement)(
     "div",
-    { ref: headRef, className: "bt-head" },
+    { ref: headRef, className: "bt-head", "data-task-group": collaboration || void 0 },
     showIsland ? (0, import_react82.createElement)(GoalIsland, { room: room2, goal, view, open: goalOpen, composing: goalCompose, approvalPod, approvalOpen, approvalsCount: standaloneApprovals.length, taskPod, taskOpen: taskDeckOpen, taskCount: activeTasks.length, taskHoverReveal, taskBadge, roomWork, roster, actions, pill }) : pill,
     !away && PendingLearning2 ? (0, import_react82.createElement)(PendingLearning2, { key: sessionId, sessionId, useRoster, actions }) : null,
     (0, import_react82.createElement)("span", { className: "bt-sr", role: "status" }, memoryNotice ? t("Memory updated") : ""),
-    collaboration && memoryNotice ? (0, import_react82.createElement)("button", {
-      type: "button",
-      className: "bt-icon-btn bt-head-search",
-      "aria-label": memoryLabel,
-      title: memoryLabel,
-      onClick: () => actions.openMemory(changed)
-    }, (0, import_react82.createElement)(MemoryIcon)) : null,
-    room2 !== void 0 && !away ? (0, import_react82.createElement)("button", {
-      type: "button",
-      className: "bt-icon-btn bt-head-search",
-      "aria-label": t("Search this group"),
-      title: t("Search this group"),
-      onClick: () => actions.openGroupSearch(room2.id)
-    }, (0, import_react82.createElement)(SearchIcon)) : null,
+    collaboration ? (0, import_react82.createElement)(
+      "div",
+      { className: "bt-group-head-actions" },
+      memoryNotice ? (0, import_react82.createElement)("button", {
+        type: "button",
+        className: "bt-icon-btn bt-head-search",
+        "aria-label": memoryLabel,
+        title: memoryLabel,
+        onClick: () => actions.openMemory(changed)
+      }, (0, import_react82.createElement)(MemoryIcon)) : null,
+      groupSearch,
+      collaborationButton
+    ) : groupSearch,
     (0, import_react82.createElement)(NewMessagePills, { key: sessionId, sessionId, headRef, useSessions, useUi, useTurnClock }),
     (0, import_react82.createElement)(ActivityIndicator, { key: `activity:${sessionId}`, sessionId, away, useRoster, useSessionStatus, useSession, useLive: useLive2, useWork, actions })
   );

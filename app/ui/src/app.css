@@ -55,6 +55,8 @@ html[data-windows-titlebar]:not([data-fullscreen]) body[data-bt-os=macos] .bt-le
 .dsb-head{position:absolute;top:0;left:0;right:0;z-index:8;display:flex;justify-content:center;padding:14px 0 0;pointer-events:none}
 .dsb-head::before{content:"";position:absolute;inset:0 0 auto;height:74px;background:linear-gradient(to bottom,var(--bt-main),color-mix(in srgb,var(--bt-main) 0%,transparent));pointer-events:none;z-index:-1}
 .dsb-head .bt-head{flex:1 1 auto;width:100%}
+body:has(.bt-title-toggle[data-left=hidden]) .dsb-head{--dsb-group-head-start:calc(56px + var(--bt-caption-start,0px))}
+html[data-windows-titlebar]:not([data-fullscreen]) body[data-bt-os=windows]:not(:has(.bt-panel:not([data-overlay],[data-leaving]))) .dsb-head{--dsb-group-head-end:max(16px,calc(100vw - env(titlebar-area-width,100vw) + 8px))}
 .dsb-chat{position:relative;display:flex;flex-direction:column;flex:1 1 auto;min-height:0}
 /* A thin gutter kept for the scrollbar, so the column does not move when one appears. */
 .dsb-scroll{flex:1 1 auto;min-height:0;overflow-y:auto;overflow-x:hidden;scrollbar-gutter:stable;margin-right:2px;padding:72px 11px 16px 16px;--bt-composer-inset:0px}
@@ -1009,6 +1011,7 @@ body[data-bt-effects=off] :is(.dsb-conn-banner,.dsb-tool-head,.dsb-tool-action,.
   .dsb-drawer-scrim{display:block;position:fixed;inset:0;z-index:34;background:rgba(0,0,0,.36)}
   .dsb-mobile-menu{display:inline-flex;align-items:center;justify-content:center;position:absolute;left:calc(12px + env(safe-area-inset-left,0px));top:calc(14px + env(safe-area-inset-top,0px));z-index:10;width:36px;height:36px;padding:0;border:.5px solid var(--bt-glass-rim);border-radius:50%;corner-shape:round;background:var(--bt-glass-bg);-webkit-backdrop-filter:blur(20px) saturate(180%);backdrop-filter:blur(20px) saturate(180%);color:var(--bt-ink);cursor:pointer;box-shadow:var(--bt-glass-shadow);box-sizing:border-box;touch-action:manipulation}
   .dsb-mobile-menu:hover{background:color-mix(in srgb,var(--bt-ink) 5%,var(--bt-glass-bg))}
+  .dsb-main:has(>.dsb-mobile-menu) .dsb-head{--dsb-group-head-start:calc(56px + env(safe-area-inset-left,0px) + var(--bt-caption-start,0px))}
   .dsb-mobile-menu:focus-visible{outline:2px solid var(--bt-accent);outline-offset:2px}
   /* Frameless desktop titlebar: sit next to macOS traffic lights in the top drag band without colliding with them or messages. */
   html[data-windows-titlebar] .dsb-mobile-menu{left:calc(12px + var(--bt-caption-start,0px));top:calc((var(--bt-titlebar-h,var(--dsb-band)) - 28px) / 2);width:28px;height:28px;border:0;border-radius:6px;corner-shape:auto;background:transparent;-webkit-backdrop-filter:none;backdrop-filter:none;box-shadow:none;color:var(--bt-ink)}

@@ -188,32 +188,40 @@ export function HeaderPill({ sessionId, useRoster, useSessions, useSessionStatus
   const manager = away ? undefined : accountManagerOf(room, roster)
   const managerLabel = manager ? t('Account manager · {name}', { name: manager.name }) : undefined
   const memoryLabel = memoryNotice ? t('Memory updated. Open {name}\'s memory', { name: roster.byId[changed]?.name ?? name }) : undefined
+  const groupIdentity = collaboration ? h('div', { className: 'bt-group-identity' },
+    h(RoomAvatar, { room, roster, size: 24 }),
+    h('div', { className: 'bt-pill-group-title' },
+      h('h1', { className: 'bt-pill-name', title: name }, name),
+      managerLabel ? h('span', { className: 'bt-pill-manager', title: managerLabel }, managerLabel) : null)) : null
+  const collaborationButton = collaboration ? h('button', {
+    type: 'button', className: 'bt-soft bt-soft-sm bt-group-collaboration',
+    'data-bt-collaboration': room.id,
+    'aria-expanded': detailsOpen,
+    'aria-controls': detailsOpen ? 'bt-room-collaboration' : undefined,
+    'aria-description': [name, managerLabel].filter(Boolean).join(' · '),
+    onClick: () => (detailsOpen ? actions.closePanel() : actions.toggleDetails(sessionId)),
+  }, t('Group collaboration')) : null
   const pillTitle = goalShown
     ? h('span', { className: 'bt-pill-swap' },
       h('span', { className: 'bt-pill-goal' }, h('span', { className: 'bt-pill-ico', 'aria-hidden': true }, h(GoalIcon)), h('span', { className: 'bt-pill-title' }, view.title)),
       h('span', { className: 'bt-pill-name' }, name))
     : h('span', { className: 'bt-pill-name' }, away ? t('Back to chat') : bot?.name ?? room?.name ?? (title || t('New chat')), !away && bot?.engine ? h(AgentBadge, { engine: bot.engine }) : null)
-  const pill = h('button', {
+  const pill = groupIdentity ?? h('button', {
     type: 'button', className: 'bt-pill', 'aria-expanded': away ? undefined : detailsOpen,
-    'data-memory': memoryNotice && !collaboration ? 'updated' : undefined,
-    'data-bt-collaboration': collaboration ? room.id : undefined,
-    'aria-controls': collaboration && detailsOpen ? 'bt-room-collaboration' : undefined,
-    'aria-label': away ? t('Back to chat') : collaboration ? t('Group collaboration') : memoryLabel ?? t('View conversation details'),
-    'aria-description': collaboration ? [name, managerLabel].filter(Boolean).join(' · ') : managerLabel,
+    'data-memory': memoryNotice ? 'updated' : undefined,
+    'aria-label': away ? t('Back to chat') : memoryLabel ?? t('View conversation details'),
+    'aria-description': managerLabel,
     title: away ? name : undefined,
     onClick: () => (away ? selectView('chat')
-      : collaboration ? (detailsOpen ? actions.closePanel() : actions.toggleDetails(sessionId))
-        : memoryNotice ? actions.openMemory(changed) : actions.toggleDetails(sessionId)),
+      : memoryNotice ? actions.openMemory(changed) : actions.toggleDetails(sessionId)),
   },
     bot ? h(BotAvatar, { bot, size: 24, state: botMarkState, badge: false })
       : room ? h(RoomAvatar, { room, roster, size: 24 }) : null,
     managerLabel ? h('span', { className: 'bt-pill-group-title' }, pillTitle,
       h('span', { className: 'bt-pill-manager', title: managerLabel }, managerLabel)) : pillTitle,
     goalShown && view?.number !== undefined ? h('span', { className: 'bt-pill-count' }, `${view.number}/${view.count}`) : null,
-    collaboration
-      ? h('span', { className: 'bt-pill-collaboration' }, t('Group collaboration'))
-      : h(MemoryNotice, { shown: memoryNotice }),
-    collaboration ? null : h('span', { className: 'bt-pill-go', 'aria-hidden': true }, h(GoArrow)))
+    h(MemoryNotice, { shown: memoryNotice }),
+    h('span', { className: 'bt-pill-go', 'aria-hidden': true }, h(GoArrow)))
   const approvalPod = showApprovals ? h(ApprovalIslandPod, { approvals: standaloneApprovals, open: approvalOpen, room, targetId: approvalTargetId, actions, readOnly: Boolean(roster.readOnly) }) : null
   const taskPod = showTasks ? h(TaskIslandPod, { bot, room, roster, tasks: chatTasks, approvals: taskApprovals, open: taskDeckOpen, focusTaskId: taskDeckState?.taskId ?? null, targetId: approvalTargetId, actions }) : null
   const taskWaiting = Math.max(activeTasks.filter(item => item.status === 'waiting_approval').length, taskApprovals.length)
@@ -231,20 +239,20 @@ export function HeaderPill({ sessionId, useRoster, useSessions, useSessionStatus
       h('span', null, activeTasks.length))
     : null
   const headRef = useRef(null)
-  return h('div', { ref: headRef, className: 'bt-head' },
+  const groupSearch = room !== undefined && !away ? h('button', {
+    type: 'button', className: 'bt-icon-btn bt-head-search', 'aria-label': t('Search this group'), title: t('Search this group'),
+    onClick: () => actions.openGroupSearch(room.id),
+  }, h(SearchIcon)) : null
+  return h('div', { ref: headRef, className: 'bt-head', 'data-task-group': collaboration || undefined },
     showIsland ? h(GoalIsland, { room, goal, view, open: goalOpen, composing: goalCompose, approvalPod, approvalOpen, approvalsCount: standaloneApprovals.length, taskPod, taskOpen: taskDeckOpen, taskCount: activeTasks.length, taskHoverReveal, taskBadge, roomWork, roster, actions, pill }) : pill,
     !away && PendingLearning ? h(PendingLearning, { key: sessionId, sessionId, useRoster, actions }) : null,
     h('span', { className: 'bt-sr', role: 'status' }, memoryNotice ? t('Memory updated') : ''),
-    collaboration && memoryNotice ? h('button', {
-      type: 'button', className: 'bt-icon-btn bt-head-search', 'aria-label': memoryLabel, title: memoryLabel,
-      onClick: () => actions.openMemory(changed),
-    }, h(MemoryIcon)) : null,
-    room !== undefined && !away
-      ? h('button', {
-        type: 'button', className: 'bt-icon-btn bt-head-search', 'aria-label': t('Search this group'), title: t('Search this group'),
-        onClick: () => actions.openGroupSearch(room.id),
-      }, h(SearchIcon))
-      : null,
+    collaboration ? h('div', { className: 'bt-group-head-actions' },
+      memoryNotice ? h('button', {
+        type: 'button', className: 'bt-icon-btn bt-head-search', 'aria-label': memoryLabel, title: memoryLabel,
+        onClick: () => actions.openMemory(changed),
+      }, h(MemoryIcon)) : null,
+      groupSearch, collaborationButton) : groupSearch,
     h(NewMessagePills, { key: sessionId, sessionId, headRef, useSessions, useUi, useTurnClock }),
     h(ActivityIndicator, { key: `activity:${sessionId}`, sessionId, away, useRoster, useSessionStatus, useSession, useLive, useWork, actions }))
 }

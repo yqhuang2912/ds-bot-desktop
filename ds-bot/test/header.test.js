@@ -92,30 +92,46 @@ test('a missing View or navigation face keeps the ordinary Bot header', () => {
 })
 
 test('the desktop task-group header opens and closes its own collaboration details', () => {
-  const room = { id: 'room', name: 'Study', members: ['a'], taskGroup: true }
+  const room = { id: 'room', name: 'Study', admin: 'manager', members: ['manager', 'supervisor', 'worker'], memberSupervisors: { worker: 'supervisor' }, taskGroup: true }
   const roomsById = { room, 'room-part': room }
+  const byId = { ...roster.byId, manager: { id: 'manager', name: 'Manager' }, supervisor: { id: 'supervisor', name: 'Supervisor' } }
   const calls = []
-  const actions = { toggleDetails: id => calls.push(id), closePanel: () => calls.push('close') }
+  const actions = { toggleDetails: id => calls.push(id), closePanel: () => calls.push('close'), openGroupSearch: id => calls.push(`search:${id}`) }
   const render = (state, taskGroupCollaboration = true) => header(actions, {
-    sessionId: room.id, useRoster: hook({ ...roster, roomsById }),
+    sessionId: room.id, useRoster: hook({ ...roster, byId, roomsById }),
     useUi: hook(state), taskGroupCollaboration,
-  }).children[0]
-  const closed = render({})
-  assert.equal(closed.props['aria-label'], 'Group collaboration')
+  })
+  const controls = tree => tree.children.find(child => child?.props?.className === 'bt-group-head-actions').children.filter(Boolean)
+  const openButton = tree => controls(tree).find(child => child.props['data-bt-collaboration'] === room.id)
+  const closedHeader = render({})
+  const identity = closedHeader.children[0]
+  assert.equal(identity.props.className, 'bt-group-identity')
+  assert.equal(identity.props.onClick, undefined)
+  const [avatar, labels] = identity.children
+  assert.equal(avatar.props.room, room)
+  const [name, manager] = labels.children
+  assert.equal(name.type, 'h1')
+  assert.equal(name.props.title, room.name)
+  assert.equal(name.children[0], room.name)
+  assert.equal(manager.children[0], 'Account manager · Manager')
+  const closed = openButton(closedHeader)
+  assert.equal(closed.type, 'button')
+  assert.equal(closed.children.join(''), 'Group collaboration')
   assert.equal(closed.props['aria-expanded'], false)
-  assert.ok(closed.children.some(child => child?.children?.includes('Group collaboration')))
+  assert.equal(controls(closedHeader).filter(child => child.children.includes('Group collaboration')).length, 1)
   closed.props.onClick()
-  const open = render({ details: 'room-part', view: 'details' })
+  const open = openButton(render({ details: 'room-part', view: 'details' }))
   assert.equal(open.props['aria-expanded'], true)
   assert.equal(open.props['aria-controls'], 'bt-room-collaboration')
   open.props.onClick()
   for (const state of [{ details: room.id, view: 'workspace' }, { details: 'another-room', view: 'details' }]) {
-    const current = render(state)
+    const current = openButton(render(state))
     assert.equal(current.props['aria-expanded'], false)
     current.props.onClick()
   }
-  assert.deepEqual(calls, ['room', 'close', 'room', 'room'])
-  assert.equal(render({}, false).props['aria-label'], 'View conversation details')
+  controls(closedHeader).find(child => child.props['aria-label'] === 'Search this group').props.onClick()
+  assert.deepEqual(calls, ['room', 'close', 'room', 'room', 'search:room'])
+  assert.equal(render({}, false).children[0].props['aria-label'], 'View conversation details')
   assert.equal(header(actions, { taskGroupCollaboration: true }).children[0].props['aria-label'], 'View conversation details')
 })
 
