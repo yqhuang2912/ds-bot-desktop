@@ -241,6 +241,7 @@ export const FR = {
   "Not read yet": "Non lu",
   "Search": "Rechercher",
   "New chat": "Nouvelle discussion",
+  "New conversation": "Nouvelle discussion",
   "Back to chat": "Retour à la discussion",
   "Back to bottom": "Aller en bas",
   "New…": "Nouveau…",

@@ -128,6 +128,7 @@ export const ZH = {
   'Not read yet': '未读',
   Search: '搜索',
   'New chat': '新对话',
+  'New conversation': '新建对话',
   'Back to chat': '返回对话',
   'Back to bottom': '回到底部',
   'New…': '新建',

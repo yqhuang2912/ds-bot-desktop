@@ -242,6 +242,7 @@ export const DE = {
   'Not read yet': 'Ungelesen',
   Search: 'Suchen',
   'New chat': 'Neuer Chat',
+  'New conversation': 'Neuer Chat',
   'Back to chat': 'Zurück zum Chat',
   'Back to bottom': 'Nach unten scrollen',
   'New…': 'Neu…',

@@ -1105,31 +1105,34 @@ export function TeamSidebar(props) {
     document.addEventListener('keydown', onKey, true)
     return () => document.removeEventListener('keydown', onKey, true)
   }, [])
+  const newConversationLabel = t('New conversation')
+  const searchLabel = t('Search')
   const top = wideContent
     ? h('div', { className: 'bt-side-top' },
         h('span', { className: 'bt-brand' }, h(BrandName)),
         h(UpdateButton, { useUpdate: props.useUpdate, actions }),
-        h('button', { type: 'button', className: 'bt-round', 'aria-label': t('Search'), title: t('Search'), onClick: () => actions.openPalette() }, h(SearchIcon)),
         h(InboxEntry, { roster, open: inboxOpen, actions: rowActions }),
-        h('button', { type: 'button', className: 'bt-round', 'aria-label': t('New…'), title: t('New…'), onClick: () => actions.openNewChat('new') }, h(PlusIcon)),
         h('button', { type: 'button', className: 'bt-round bt-side-collapse', 'aria-label': t('Collapse sidebar'), title: t('Collapse sidebar'), onClick: onToggle }, h(SidebarIcon)))
     : h('div', { className: 'bt-rail-top' },
         h(UpdateButton, { useUpdate: props.useUpdate, actions }),
         h('button', { type: 'button', className: 'bt-round bt-side-collapse', 'aria-label': t('Collapse sidebar'), title: t('Collapse sidebar'), onClick: onToggle }, h(SidebarIcon)),
         h('span', { className: 'bt-rail-sep', 'aria-hidden': true }))
-  // The foot stands in for the shell's hidden footer: the account avatar, and on
-  // the rail the inbox and new-chat buttons above it.
+  // The foot stands in for the shell's hidden footer and also holds the rail inbox.
   const foot = wideContent
     ? h('div', { className: 'bt-leftcol-foot' }, h(AccountLauncher, { seat: false, actions }), h(PluginsButton, { actions }), props.renderFooterActions?.(wideContent))
     : h('div', { className: 'bt-leftcol-foot bt-leftcol-foot-rail' },
         h(InboxEntry, { roster, open: inboxOpen, rail: true, actions: rowActions }),
-        h('button', { type: 'button', className: 'bt-round', 'aria-label': t('New…'), title: t('New…'), onClick: () => actions.openNewChat('new') }, h(PlusIcon)),
         h(AccountLauncher, { seat: false, actions }),
         h(PluginsButton, { actions }),
         props.renderFooterActions?.(wideContent))
   const content = h('div', { className: wideContent ? 'bt-side' : 'bt-side bt-rail', onKeyDown: typeToSearch },
     top,
     wideContent && roster.readOnly ? h('div', { className: 'bt-hint bt-read-only', role: 'status' }, hostText(roster.readOnly)) : null,
+    h('div', { className: 'bt-side-actions', inert: leaving || undefined },
+      h('button', { type: 'button', 'aria-label': newConversationLabel, 'aria-haspopup': 'dialog', title: wideContent ? undefined : newConversationLabel, onClick: () => actions.openNewChat('new') },
+        h(PlusIcon), wideContent && h('span', null, newConversationLabel)),
+      h('button', { type: 'button', 'aria-label': searchLabel, 'aria-haspopup': 'dialog', title: wideContent ? undefined : searchLabel, onClick: () => actions.openPalette() },
+        h(SearchIcon), wideContent && h('span', null, searchLabel))),
     h('div', {
       ref: listRef, className: 'bt-list', role: 'region', 'aria-label': t('Bot list'),
       onDragEnd: () => { setDragId(null); setDropTarget(null) },

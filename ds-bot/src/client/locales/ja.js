@@ -241,6 +241,7 @@ export const JA = {
   "Not read yet": "未読",
   "Search": "検索",
   "New chat": "新しいチャット",
+  "New conversation": "新しいチャット",
   "Back to chat": "チャットに戻る",
   "Back to bottom": "一番下へ戻る",
   "New…": "新規…",

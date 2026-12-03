@@ -242,6 +242,7 @@ export const KO = {
   'Not read yet': '안 읽음',
   Search: '검색',
   'New chat': '새 대화',
+  'New conversation': '새 대화',
   'Back to chat': '대화로 돌아가기',
   'Back to bottom': '맨 아래로 이동',
   'New…': '새로 만들기…',

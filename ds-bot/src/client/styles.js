@@ -67,6 +67,13 @@ body[data-bt-motion=lively] :is(.bt-row,.bt-tile)>.bt-mark:hover .bt-badge-alert
 .bt-side-top .bt-round{width:30px;height:30px;border:0;background:transparent;color:var(--bt-ink-2)}
 .bt-side-top .bt-round:hover{background:var(--bt-hover);color:var(--bt-ink)}
 .bt-side-top .bt-round svg{width:16px;height:16px}
+.bt-side-actions{display:flex;flex:none;flex-direction:column;gap:2px;padding-bottom:4px}
+.bt-side-actions button{display:flex;align-items:center;gap:10px;min-height:32px;padding:0 10px;border:0;border-radius:8px;background:transparent;color:var(--bt-ink);font:inherit;font-size:13px;text-align:start;cursor:pointer;touch-action:manipulation}
+.bt-side-actions button:hover{background:var(--bt-hover)}
+.bt-side-actions button:focus-visible{outline:2px solid var(--bt-accent);outline-offset:-2px}
+.bt-side-actions svg{flex:none;width:16px;height:16px}
+.bt-side-actions span{min-width:0;overflow:hidden;text-overflow:ellipsis;white-space:nowrap}
+.bt-rail .bt-side-actions button{justify-content:center;width:36px;height:36px;padding:0}
 .bt-list{display:flex;flex-direction:column;gap:3px;overflow-y:auto;min-height:0;flex:1 1 auto}
 /* Chromium ignores ::-webkit-scrollbar when scrollbar-width or scrollbar-color (inherited) is non-auto. */
 .bt-side:not(.bt-rail)>.bt-list{margin-right:-12px;scrollbar-gutter:stable;scrollbar-width:auto;scrollbar-color:auto}

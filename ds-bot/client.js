@@ -176,6 +176,7 @@ var init_zh = __esm({
       "Not read yet": "未读",
       Search: "搜索",
       "New chat": "新对话",
+      "New conversation": "新建对话",
       "Back to chat": "返回对话",
       "Back to bottom": "回到底部",
       "New…": "新建",
@@ -3696,6 +3697,7 @@ var init_ja = __esm({
       "Not read yet": "未読",
       "Search": "検索",
       "New chat": "新しいチャット",
+      "New conversation": "新しいチャット",
       "Back to chat": "チャットに戻る",
       "Back to bottom": "一番下へ戻る",
       "New…": "新規…",
@@ -7579,6 +7581,7 @@ var init_ko = __esm({
       "Not read yet": "안 읽음",
       Search: "검색",
       "New chat": "새 대화",
+      "New conversation": "새 대화",
       "Back to chat": "대화로 돌아가기",
       "Back to bottom": "맨 아래로 이동",
       "New…": "새로 만들기…",
@@ -11506,6 +11509,7 @@ var init_es = __esm({
       "Not read yet": "No leído",
       Search: "Buscar",
       "New chat": "Nuevo chat",
+      "New conversation": "Nuevo chat",
       "Back to chat": "Volver al chat",
       "Back to bottom": "Ir al final",
       "New…": "Nuevo…",
@@ -15432,6 +15436,7 @@ var init_fr = __esm({
       "Not read yet": "Non lu",
       "Search": "Rechercher",
       "New chat": "Nouvelle discussion",
+      "New conversation": "Nouvelle discussion",
       "Back to chat": "Retour à la discussion",
       "Back to bottom": "Aller en bas",
       "New…": "Nouveau…",
@@ -19315,6 +19320,7 @@ var init_de = __esm({
       "Not read yet": "Ungelesen",
       Search: "Suchen",
       "New chat": "Neuer Chat",
+      "New conversation": "Neuer Chat",
       "Back to chat": "Zurück zum Chat",
       "Back to bottom": "Nach unten scrollen",
       "New…": "Neu…",
@@ -34470,6 +34476,13 @@ body[data-bt-motion=lively] :is(.bt-row,.bt-tile)>.bt-mark:hover .bt-badge-alert
 .bt-side-top .bt-round{width:30px;height:30px;border:0;background:transparent;color:var(--bt-ink-2)}
 .bt-side-top .bt-round:hover{background:var(--bt-hover);color:var(--bt-ink)}
 .bt-side-top .bt-round svg{width:16px;height:16px}
+.bt-side-actions{display:flex;flex:none;flex-direction:column;gap:2px;padding-bottom:4px}
+.bt-side-actions button{display:flex;align-items:center;gap:10px;min-height:32px;padding:0 10px;border:0;border-radius:8px;background:transparent;color:var(--bt-ink);font:inherit;font-size:13px;text-align:start;cursor:pointer;touch-action:manipulation}
+.bt-side-actions button:hover{background:var(--bt-hover)}
+.bt-side-actions button:focus-visible{outline:2px solid var(--bt-accent);outline-offset:-2px}
+.bt-side-actions svg{flex:none;width:16px;height:16px}
+.bt-side-actions span{min-width:0;overflow:hidden;text-overflow:ellipsis;white-space:nowrap}
+.bt-rail .bt-side-actions button{justify-content:center;width:36px;height:36px;padding:0}
 .bt-list{display:flex;flex-direction:column;gap:3px;overflow-y:auto;min-height:0;flex:1 1 auto}
 /* Chromium ignores ::-webkit-scrollbar when scrollbar-width or scrollbar-color (inherited) is non-auto. */
 .bt-side:not(.bt-rail)>.bt-list{margin-right:-12px;scrollbar-gutter:stable;scrollbar-width:auto;scrollbar-color:auto}
@@ -56981,14 +56994,14 @@ function TeamSidebar(props) {
     document.addEventListener("keydown", onKey, true);
     return () => document.removeEventListener("keydown", onKey, true);
   }, []);
+  const newConversationLabel = t("New conversation");
+  const searchLabel = t("Search");
   const top = wideContent ? (0, import_react47.createElement)(
     "div",
     { className: "bt-side-top" },
     (0, import_react47.createElement)("span", { className: "bt-brand" }, (0, import_react47.createElement)(BrandName)),
     (0, import_react47.createElement)(UpdateButton, { useUpdate: props.useUpdate, actions }),
-    (0, import_react47.createElement)("button", { type: "button", className: "bt-round", "aria-label": t("Search"), title: t("Search"), onClick: () => actions.openPalette() }, (0, import_react47.createElement)(SearchIcon)),
     (0, import_react47.createElement)(InboxEntry, { roster, open: inboxOpen, actions: rowActions }),
-    (0, import_react47.createElement)("button", { type: "button", className: "bt-round", "aria-label": t("New…"), title: t("New…"), onClick: () => actions.openNewChat("new") }, (0, import_react47.createElement)(PlusIcon)),
     (0, import_react47.createElement)("button", { type: "button", className: "bt-round bt-side-collapse", "aria-label": t("Collapse sidebar"), title: t("Collapse sidebar"), onClick: onToggle }, (0, import_react47.createElement)(SidebarIcon))
   ) : (0, import_react47.createElement)(
     "div",
@@ -57001,7 +57014,6 @@ function TeamSidebar(props) {
     "div",
     { className: "bt-leftcol-foot bt-leftcol-foot-rail" },
     (0, import_react47.createElement)(InboxEntry, { roster, open: inboxOpen, rail: true, actions: rowActions }),
-    (0, import_react47.createElement)("button", { type: "button", className: "bt-round", "aria-label": t("New…"), title: t("New…"), onClick: () => actions.openNewChat("new") }, (0, import_react47.createElement)(PlusIcon)),
     (0, import_react47.createElement)(AccountLauncher, { seat: false, actions }),
     (0, import_react47.createElement)(PluginsButton, { actions }),
     props.renderFooterActions?.(wideContent)
@@ -57011,6 +57023,22 @@ function TeamSidebar(props) {
     { className: wideContent ? "bt-side" : "bt-side bt-rail", onKeyDown: typeToSearch },
     top,
     wideContent && roster.readOnly ? (0, import_react47.createElement)("div", { className: "bt-hint bt-read-only", role: "status" }, hostText(roster.readOnly)) : null,
+    (0, import_react47.createElement)(
+      "div",
+      { className: "bt-side-actions", inert: leaving || void 0 },
+      (0, import_react47.createElement)(
+        "button",
+        { type: "button", "aria-label": newConversationLabel, "aria-haspopup": "dialog", title: wideContent ? void 0 : newConversationLabel, onClick: () => actions.openNewChat("new") },
+        (0, import_react47.createElement)(PlusIcon),
+        wideContent && (0, import_react47.createElement)("span", null, newConversationLabel)
+      ),
+      (0, import_react47.createElement)(
+        "button",
+        { type: "button", "aria-label": searchLabel, "aria-haspopup": "dialog", title: wideContent ? void 0 : searchLabel, onClick: () => actions.openPalette() },
+        (0, import_react47.createElement)(SearchIcon),
+        wideContent && (0, import_react47.createElement)("span", null, searchLabel)
+      )
+    ),
     (0, import_react47.createElement)(
       "div",
       {

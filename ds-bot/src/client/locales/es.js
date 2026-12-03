@@ -242,6 +242,7 @@ export const ES = {
   'Not read yet': 'No leído',
   Search: 'Buscar',
   'New chat': 'Nuevo chat',
+  'New conversation': 'Nuevo chat',
   'Back to chat': 'Volver al chat',
   'Back to bottom': 'Ir al final',
   'New…': 'Nuevo…',
