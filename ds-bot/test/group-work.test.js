@@ -357,6 +357,86 @@ test('a formal delivery awaits acceptance by the original supervisor after the r
   assert.deepEqual([restored.agentOf('gb').calls, restored.agentOf('gc').calls], [[], []])
 })
 
+test('an accepted delivery revision goes to the original worker session only once', async (t) => {
+  const host = await start(t, { taskGroup: true, members: ['a', 'b', 'c', 'd'], sessions: { a: 'ga', b: 'gb', c: 'gc', d: 'gd' }, memberSupervisors: { c: 'b' } }, undefined, {
+    other: { id: 'other', name: 'Other task group', taskGroup: true, admin: 'b', members: ['b'], sessions: { b: 'other-b' } },
+  }, { d: { name: 'Control', role: 'Test' } })
+  await host.tool('delegate_work', { to: 'Tester', goal: 'Verify the component', acceptance_criteria: 'Return its exact version' }, 'gb')
+  const relay = host.takePost()
+  const workId = relay.source.delegationWorkId
+  const round = host.round('assignment', relay)
+  await settle(() => host.agentOf('gc').calls.length === 1)
+  host.begin('gc')
+  host.finish('gc', 'Version 1.2.3.')
+  await settle(() => host.agentOf('gb').calls.length === 1)
+  host.begin('gb')
+  host.finish('gb', '[PASS]')
+  await settle(() => round() !== undefined)
+
+  assert.ok(rt.teamTools.some(tool => tool.name === 'request_delivery_revision'))
+  const [record] = (await host.call('room-delegations', { roomId: 'r1' })).value
+  const identity = { work_id: workId, result_ref: record.acceptance.resultRef, revision: record.acceptance.revision }
+  const feedback = '  Add the platform after “Version 1.2.3.”\nKeep the version unchanged.  '
+  const args = { ...identity, feedback }
+  const request = (changes = {}, session = 'gb') => host.tool('request_delivery_revision', { ...args, ...changes }, session)
+  await assert.rejects(request(), /no accepted delivery/)
+  await host.tool('accept_delivery', identity, 'gb')
+  const original = rt.coordDb.getWork(workId)
+  const [call] = rt.coordDb.listCalls({ childWorkId: workId })
+  const waits = rt.coordDb.listWaits({ targetId: call.callId })
+  const result = rt.coordDb.listInbox(call.parentWorkId)
+  await assert.rejects(request({}, 'ga'), /Only the original assigner/)
+  await assert.rejects(request({}, 'b'), /from your task-group session/)
+  await assert.rejects(request({}, 'other-b'), /no accepted delivery/)
+  await assert.rejects(request({ revision: identity.revision + 1 }), /match the accepted delivery/)
+  await assert.rejects(request({ result_ref: 'G999' }), /match the accepted delivery/)
+  assert.equal(host.agentOf('gc').calls.length, 1)
+  assert.deepEqual(rt.coordDb.getWork(workId), original)
+
+  host.ctx.sessions.flush = async session => session.id !== 'gc'
+  await assert.rejects(request(), /recorded.*could not be verified/)
+  const message = host.agentOf('gc').calls[1]
+  assert.equal(message.source.work, workId)
+  assert.equal(message.source.resultRef, identity.result_ref)
+  assert.equal(message.source.deliveryRevision, identity.revision)
+  assert.equal(message.source.senderSessionId, 'b')
+  assert.ok(text(message).endsWith(feedback))
+  const key = message.source.idempotencyKey
+  assert.equal(rt.coordDb.getWork(workId).apiMeta.deliveryRevisionRequests[key].queuedAt, undefined)
+  host.ctx.sessions.flush = async () => true
+  rt.queryDeliveryStatus = async (sessionId, query) => {
+    assert.equal(sessionId, 'gc')
+    assert.equal(query.idempotencyKey, key)
+    return { status: 'queued', consumed: false }
+  }
+  const responses = await Promise.all([request(), request()])
+  assert.ok(responses.every(response => /Revision request .* queued/.test(response)))
+  assert.equal(host.agentOf('gc').calls.length, 2)
+  assert.deepEqual(host.agentOf('gd').calls, [])
+
+  const saved = rt.coordDb.getWork(workId)
+  assert.deepEqual(saved.apiMeta.acceptedDelivery, original.apiMeta.acceptedDelivery)
+  assert.equal(saved.status, original.status)
+  assert.equal(saved.revision, original.revision)
+  assert.equal(saved.resultRef, original.resultRef)
+  assert.equal(saved.resultSummary, original.resultSummary)
+  assert.deepEqual(rt.coordDb.listCalls({ childWorkId: workId }), [call])
+  assert.deepEqual(rt.coordDb.listWaits({ targetId: call.callId }), waits)
+  assert.deepEqual(rt.coordDb.listInbox(call.parentWorkId), result)
+  assert.ok(Number.isFinite(saved.apiMeta.deliveryRevisionRequests[key].queuedAt))
+  await host.ctx.dispose()
+  const restored = await start(t, undefined, undefined, undefined, undefined, undefined, undefined, {}, host.home)
+  assert.match(await restored.tool('request_delivery_revision', args, 'gb'), /already queued/)
+  assert.deepEqual(restored.agentOf('gc').calls, [])
+  const room = rt.roomOf('r1')
+  room.sessions.c = 'gc-next'
+  await assert.rejects(restored.tool('request_delivery_revision', args, 'gb'), /original worker.*session is unavailable/)
+  room.segments = { c: [{ sessionId: 'gc' }] }
+  assert.match(await restored.tool('request_delivery_revision', args, 'gb'), /already queued/)
+  assert.deepEqual(restored.agentOf('gc-next').calls, [])
+  assert.deepEqual(rt.coordDb.getWork(workId), saved)
+})
+
 for (const reply of ['[PASS]', 'See the attached artifact.']) {
   test(`a formal presented file counts as one delivery with reply ${reply}`, async (t) => {
     const host = await start(t, { taskGroup: true, memberSupervisors: { c: 'b' } })

@@ -454,6 +454,99 @@ export function install(rt) {
     return outcome
   }
 
+  const revisionDeliveries = new Map()
+  rt.requestRoomDeliveryRevision = async (sessionId, { workId, resultRef, revision, feedback }) => {
+    const owner = rt.groupOwners.get(sessionId)
+    const room = rt.roomOf(owner?.roomId)
+    if (!owner || room?.taskGroup !== true || room.sessions?.[owner.botId] !== sessionId || !room.members.includes(owner.botId)) {
+      return { error: 'Request a revision from your task-group session.' }
+    }
+    const handle = existingWritableDb()
+    if (handle === null) return { error: 'This window cannot save a revision request.' }
+    const work = handle.getWork(workId)
+    const accepted = work?.apiMeta?.acceptedDelivery
+    if (work?.roomId !== room.id || work.kind !== 'room_work' || !isCallWork(work) || !work.meta?.delegation
+      || work.status !== 'done' || work.apiMeta?.deliveryAcceptance !== 'accepted' || !Number.isFinite(accepted?.acceptedAt)) {
+      return { error: 'This work has no accepted delivery in this task group.' }
+    }
+    if (work.meta.callerBotId !== owner.botId || accepted.reviewerBotId !== owner.botId) {
+      return { error: 'Only the original assigner can request a revision of this delivery.' }
+    }
+    if (work.resultRef !== resultRef || work.revision !== revision || accepted.resultRef !== resultRef || accepted.revision !== revision) {
+      return { error: 'The result reference and revision must match the accepted delivery.' }
+    }
+    const [call, other] = handle.listCalls({ childWorkId: workId, limit: 2 })
+    if (!call || other || call.roomId !== room.id || call.callerBotId !== owner.botId || call.calleeBotId !== work.botId
+      || call.status !== 'done' || call.resultRef !== resultRef || call.targetRevision !== revision) {
+      return { error: 'The original call does not confirm this delivery.' }
+    }
+    const workerSessionId = room.sessions?.[work.botId]
+    const belongsToWorker = id => typeof id === 'string' && id !== ''
+      && (id === workerSessionId || room.segments?.[work.botId]?.some(part => part.sessionId === id))
+    const stillRoutable = () => !disposed && rt.roomOf(room.id) === room && room.taskGroup === true
+      && room.members.includes(owner.botId) && room.sessions?.[owner.botId] === sessionId
+      && typeof workerSessionId === 'string' && workerSessionId !== ''
+      && room.members.includes(work.botId) && room.sessions?.[work.botId] === workerSessionId
+      && rt.botOf(work.botId) !== undefined
+    if (work.logicalAddress !== `room:${room.id}:${work.botId}` || !belongsToWorker(work.sessionId) || !stillRoutable()) {
+      return { error: 'The original worker’s task-group session is unavailable.' }
+    }
+
+    const digest = createHash('sha256').update(JSON.stringify([workId, resultRef, revision, feedback])).digest('hex')
+    const requestId = `delivery-revision:${digest}`
+    const existing = work.apiMeta.deliveryRevisionRequests?.[requestId]
+    if (existing && (!belongsToWorker(existing.workerSessionId) || existing.callId !== call.callId)) {
+      return { error: 'The recorded revision request belongs to a different worker session or call.' }
+    }
+    if (existing?.queuedAt !== undefined) return { requestId, alreadyQueued: true }
+    if (revisionDeliveries.has(requestId)) return revisionDeliveries.get(requestId)
+    const request = existing ?? {
+      requestId, callId: call.callId, resultRef, revision, feedback,
+      requesterBotId: owner.botId, requesterSessionId: sessionId,
+      workerBotId: work.botId, workerSessionId, requestedAt: Date.now(),
+    }
+    const store = record => handle.updateApiMeta(workId, previous => ({
+      ...previous, deliveryRevisionRequests: { ...previous.deliveryRevisionRequests, [requestId]: record },
+    }))
+    if (existing === undefined) store(request)
+
+    const unavailable = { error: 'The revision request was recorded, but its delivery could not be verified. Retry the same request.' }
+    const delivery = Promise.resolve().then(async () => {
+      try {
+        if (!stillRoutable()) return unavailable
+        if (existing !== undefined) {
+          const agent = await rt.resolveAgent(workerSessionId)
+          if (await ctx.sessions.flush(agent.session) !== true) return unavailable
+          const status = await rt.queryDeliveryStatus(workerSessionId, { idempotencyKey: requestId })
+          if (status.consumed === true || status.status === 'queued') {
+            store({ ...request, queuedAt: Date.now() })
+            return { requestId }
+          }
+          if (existing.workerSessionId !== workerSessionId || status.status !== 'not_found' || status.consumed !== false) return unavailable
+        }
+        const sent = await rt.deliver({
+          fromId: owner.botId, toId: work.botId, sessionId: workerSessionId, roomId: room.id,
+          role: 'delivery-revision', exchangeId: requestId, idempotencyKey: requestId,
+          work: workId, resultRef, deliveryRevision: revision, recordExchange: false,
+          text: `Original work ${workId}; accepted delivery ${resultRef}, version ${revision}. Use read_group_chat with seq ${resultRef.slice(1)} to read the original result.\n\nRequested modification:\n${feedback}`,
+          canEnqueue: stillRoutable, requireSaved: true,
+        })
+        if (sent !== requestId) return unavailable
+        store({ ...request, queuedAt: Date.now() })
+        return { requestId }
+      } catch (error) {
+        rt.warn('ds-bot: could not verify revision request %s: %s', requestId, error?.message ?? error)
+        return unavailable
+      }
+    })
+    revisionDeliveries.set(requestId, delivery)
+    try {
+      return await delivery
+    } finally {
+      revisionDeliveries.delete(requestId)
+    }
+  }
+
   const oldLogName = id => (/^[\w-]{1,128}$/.test(id) ? id : createHash('sha256').update(String(id)).digest('hex').slice(0, 32))
   rt.ledger.importer('group-', (book) => {
     const roomId = book.slice('group-'.length)

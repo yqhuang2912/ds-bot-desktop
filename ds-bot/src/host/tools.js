@@ -958,6 +958,34 @@ export function install(rt) {
   }))
 
   rt.teamTools.push(defineTool({
+    name: 'request_delivery_revision',
+    description: 'Send specific revision feedback about an already accepted formal delivery to its original worker in this task group. Use only for an explicit revision request on the original assignment. Do not use delegate_work or mention a member to send this feedback.',
+    parameters: {
+      work_id: { type: 'string', required: true, description: 'Work ID on the original delegation card' },
+      result_ref: { type: 'string', required: true, description: 'Accepted result reference on the card, for example G12' },
+      revision: { type: 'integer', required: true, description: 'Accepted delivery version on the card' },
+      feedback: { type: 'string', required: true, description: 'Exact modification requested, in the user’s words' },
+    },
+    output,
+    async execute(args, exec) {
+      await rt.load()
+      const workId = String(args.work_id ?? '').trim()
+      const resultRef = String(args.result_ref ?? '').trim()
+      const { revision, feedback } = args
+      if (!workId || !/^G\d+$/.test(resultRef) || !Number.isSafeInteger(revision) || revision < 1) {
+        refuse('Specify the work ID, result reference and version from the original delegation card.')
+      }
+      if (typeof feedback !== 'string' || !feedback.trim() || feedback.length > MESSAGE_INLINE_MAX) {
+        refuse(`Provide the modification in 1 to ${MESSAGE_INLINE_MAX} characters.`)
+      }
+      const outcome = await rt.requestRoomDeliveryRevision(exec.agent?.id, { workId, resultRef, revision, feedback })
+      if (outcome.error !== undefined) refuse(outcome.error)
+      const request = `Revision request ${outcome.requestId} for ${resultRef} version ${revision} on work ${workId}`
+      return `${request} ${outcome.alreadyQueued ? 'was already queued' : 'was queued'} for the original worker.`
+    },
+  }))
+
+  rt.teamTools.push(defineTool({
     name: 'cancel_work',
     description: 'Silently cancel an open, waiting, or paused work you delegated (#W… or Bot name). Aborts in-flight execution and records the reason in the Bot\'s context WITHOUT waking it to reply.',
     parameters: {
@@ -1796,7 +1824,10 @@ export function install(rt) {
     if (!rt.isBotSession(id)) return hidden
     const s = scopeOf(id)
     hidden.add(RELAY_ONLY_TOOL)
-    if (!taskGroupSession(id)) hidden.add('accept_delivery')
+    if (!taskGroupSession(id)) {
+      hidden.add('accept_delivery')
+      hidden.add('request_delivery_revision')
+    }
     if (!s.main) {
       for (const name of MAIN_ONLY_TOOLS) hidden.add(name)
       if (!s.inRoom) {

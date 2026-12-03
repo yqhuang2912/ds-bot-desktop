@@ -31,6 +31,7 @@ export function install(rt) {
     if (role === 'cancelled') return `[Work${tag} cancelled by ${fromName} · no reply needed]`
     if (role === 'note') return `[Note from ${fromName} · FYI only, no reply needed]`
     if (role === 'stopped') return `[Stopped by ${fromName} · no reply needed]`
+    if (role === 'delivery-revision') return `[Revision request from ${fromName} for an accepted delivery in "${roomName}"]`
     if (abandoned && abandonedReason === 'restart') return `[Work${tag} · ${fromName} did not complete before restart${goesOn}]`
     if (abandoned) return `[Waiting given up · ${fromName} did not hand back this work; go on with the work it was for${goesOn}]`
     if (deferred && role === 'reply') return `[Work${tag} completed by ${fromName} · closed · you read it during your last task; go on with the work it is for now${goesOn}]`
@@ -255,6 +256,7 @@ export function install(rt) {
     recordExchange = true,
     askedBy,
     resultRef,
+    deliveryRevision,
     follows,
     batchKey,
     resumedUpstream = false,
@@ -273,6 +275,7 @@ export function install(rt) {
     coordThroughSeq,
     coordExactSeq,
     canEnqueue,
+    requireSaved = false,
   }) {
     const from = rt.botOf(fromId)
     const to = rt.botOf(toId)
@@ -307,6 +310,7 @@ export function install(rt) {
       ...(retried ? { retried: true } : {}),
       ...(askedBy ? { askedBy } : {}),
       ...(resultRef ? { resultRef } : {}),
+      ...(deliveryRevision !== undefined ? { deliveryRevision } : {}),
       ...(follows ? { follows } : {}),
       ...(batchKey ? { batchKey } : {}),
       ...(resumedUpstream ? { resumedUpstream: true } : {}),
@@ -388,7 +392,8 @@ export function install(rt) {
         else agent.followup(message, { idempotencyKey: idemKey })
         enqueued = true
         rt.notePendingDelivery?.(targetSessionId, { exchangeId, transferId: resolvedTransferId, role, work, replyTo, ...(taskId ? { taskId } : {}) })
-        await ctx.sessions.flush(agent.session)
+        const saved = await ctx.sessions.flush(agent.session)
+        if (requireSaved && saved !== true) throw new Error('The recipient Session was not saved.')
       }
     } catch (error) {
       if (error !== null && typeof error === 'object' && error.delivered === undefined) {
