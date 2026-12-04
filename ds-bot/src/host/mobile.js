@@ -151,7 +151,7 @@ function replyItem(reply, id, extra = {}) {
 // user's messages, Bots' posts from outside the group, and one group_relay call per
 // round. A round's result names where its rows are in the group's book of the ledger
 // (`rowsOf` reads them); one from before the ledger lists the replies itself.
-export function roomItems(events, rowsOf = () => [], seedTurn) {
+export function roomItems(events, rowsOf = () => [], seedTurn, delegationOf) {
   const items = []
   const relays = new Map()
   let turn = seedTurn
@@ -183,10 +183,12 @@ export function roomItems(events, rowsOf = () => [], seedTurn) {
         if (source.logged !== undefined || source.failed !== undefined || source.resumed === true || source.stopped === true || source.done === true || source.resumedPause === true) continue
         const file = source.length === undefined ? undefined : content.find(block => block?.type === 'file')?.attachment
         const files = presentedFileRefs(source.presented)
+        const delegation = delegationOf?.(event.data)
         items.push({
           id: `${seq}`, kind: 'bot', botId: source.senderSessionId ?? null, name: source.senderName ?? null,
           text: textOf(content).replace(POST_HEADER, ''), time: event.time ?? null,
           ...roomMessageId(undefined, source.exchangeId),
+          ...(delegation ? { delegation } : {}),
           ...(source.claims ? { claims: source.claims } : {}),
           ...(source.changes ? { changes: source.changes } : {}),
           ...(file ? { whole: { length: source.length, file } } : {}),
@@ -212,7 +214,8 @@ export function roomItems(events, rowsOf = () => [], seedTurn) {
     if (!Array.isArray(replies)) continue
     relays.delete(callId)
     replies.forEach((reply, index) => {
-      const item = replyItem(reply ?? {}, `${callId ?? seq}:${index}`, anchor)
+      const delegation = range === undefined ? undefined : reply?.delegation
+      const item = replyItem(reply ?? {}, `${callId ?? seq}:${index}`, delegation ? { ...anchor, delegation } : anchor)
       if (item !== undefined) items.push(item)
     })
   }
@@ -405,7 +408,12 @@ export function install(rt) {
     const currentSeq = agent && Number.isInteger(Number(agent.session.seq)) ? Number(agent.session.seq) - 1 : -1
     const turnAt = events => openTurnAt(ctx.get?.('sessionProjections'), agent?.session, events[0]?.seq)
     const currentRoomSeq = Number.isInteger(room.seq) ? room.seq : 0
+    const delegationOf = event => rt.roomPostDelegation?.(room, event)
 
+    const liveItem = (round, callId, reply, index) => replyItem(reply, `${callId}:${index}`, {
+      live: true,
+      ...(Number.isInteger(round.from) && reply.delegation ? { delegation: reply.delegation } : {}),
+    })
     const collectOpenCounts = (entries) => {
       const counts = {}
       for (const [callId, round] of entries) {
@@ -494,7 +502,7 @@ export function install(rt) {
             const { items: deltaItems, open: deltaOpen } = roomItems(newEvents, (range) => {
               if (Number.isInteger(range?.from) && range.from < minNewRoundFrom) minNewRoundFrom = range.from
               return rt.groupRows?.(room.id, range.from, range.to, range.anchor) ?? []
-            }, turnAt(newEvents))
+            }, turnAt(newEvents), delegationOf)
             stampPartSession(deltaItems)
             const splicedCalls = new Set()
             for (const { callId, at } of deltaOpen.reverse()) {
@@ -503,7 +511,7 @@ export function install(rt) {
               splicedCalls.add(callId)
               if (Number.isInteger(round.from) && round.from < minNewRoundFrom) minNewRoundFrom = round.from
               const said = Number.isInteger(round.from) ? rt.groupRows?.(room.id, round.from, undefined, round.anchor) ?? [] : round.replies ?? []
-              const live = stampPartSession(said.map((reply, idx) => replyItem(reply, `${callId}:${idx}`, { live: true })).filter(Boolean))
+              const live = stampPartSession(said.map((reply, idx) => liveItem(round, callId, reply, idx)).filter(Boolean))
               deltaItems.splice(at, 0, ...live)
             }
             const roomSeqCovered = currentRoomSeq === after.roomSeq || minNewRoundFrom <= after.roomSeq + 1
@@ -531,7 +539,7 @@ export function install(rt) {
       maxMessages: ROOM_PAGE,
     }, AbortSignal.timeout(HISTORY_TIMEOUT_MS))
     const events = page.records.map(record => record.event)
-    const { items, open } = roomItems(events, range => rt.groupRows?.(room.id, range.from, range.to, range.anchor) ?? [], turnAt(events))
+    const { items, open } = roomItems(events, range => rt.groupRows?.(room.id, range.from, range.to, range.anchor) ?? [], turnAt(events), delegationOf)
     stampPartSession(items)
     if (body.steps === true) await rt.applySteps?.(items, events, part.sessionId, { atTip: !Number.isInteger(cursor?.beforeSeq) && index === parts.length - 1 })
     // The newest page shows what the running round has said so far, where its call sits.
@@ -540,7 +548,7 @@ export function install(rt) {
         const round = rt.roomProgress.get(callId)
         if (round === undefined) continue
         const said = Number.isInteger(round.from) ? rt.groupRows?.(room.id, round.from, undefined, round.anchor) ?? [] : round.replies ?? []
-        const live = stampPartSession(said.map((reply, idx) => replyItem(reply, `${callId}:${idx}`, { live: true })).filter(Boolean))
+        const live = stampPartSession(said.map((reply, idx) => liveItem(round, callId, reply, idx)).filter(Boolean))
         items.splice(at, 0, ...live)
       }
     }

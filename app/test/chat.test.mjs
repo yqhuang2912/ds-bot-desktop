@@ -1009,6 +1009,15 @@ test('adaptRoomItem preserves presented files on group Bot messages for ChatRows
   assert.deepEqual(adapted.presented, [file])
 })
 
+test('adaptRoomItem carries verified delegation identity without inferring it from chat text', () => {
+  const { adaptRoomItem } = module.exports
+  const delegation = { roomId: 'r1', workId: 'rw_formal' }
+  const post = { id: 'post', kind: 'bot', text: 'See work rw_formal', messageId: 'post:formal' }
+  assert.deepEqual(adaptRoomItem({ ...post, delegation }).delegation, delegation)
+  assert.equal(adaptRoomItem(post).delegation, undefined)
+  assert.equal(adaptRoomItem({ ...post, kind: 'user' }).delegation, undefined)
+})
+
 test('composer stays editable when bot.waiting has a model, focuses on card click, and respects IME composition end', async () => {
   const sent = []
   const roster = {

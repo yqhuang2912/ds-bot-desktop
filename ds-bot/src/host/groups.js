@@ -795,16 +795,18 @@ export function install(rt) {
     return record
   }
 
-  function rowOf(record) {
+  function rowOf(record, room) {
     const botId = record.botId ?? record.about
     const bot = botId === undefined ? undefined : rt.botOf(botId)
     const who = { botId, name: bot?.name ?? (record.kind === 'notice' ? record.names?.[0] : record.who), color: bot?.color }
     const time = record.time
     if (record.kind === undefined) {
       if (record.botId === undefined) return { kind: 'user', text: record.text, time, ...(record.via ? { via: record.via } : {}) }
+      const workId = roomDelegationWorkId(room, record)
       return {
         ...who, text: record.text, time,
         roomSeq: record.seq,
+        ...(workId === undefined ? {} : { delegation: { roomId: room.id, workId } }),
         ...(record.duration === undefined ? {} : { duration: record.duration }),
         ...(record.claims === undefined ? {} : { claims: record.claims }),
         ...(record.changes === undefined ? {} : { changes: record.changes }),
@@ -836,7 +838,7 @@ export function install(rt) {
       const nextFrom = rt.ledger.nextAnchor(bookOf(roomId), from, anchor)
       if (nextFrom !== undefined) end = nextFrom - 1
     }
-    const rows = rt.ledger.range(bookOf(roomId), from, end).filter(record => record.session !== true).map(rowOf).filter(Boolean)
+    const rows = rt.ledger.range(bookOf(roomId), from, end).filter(record => record.session !== true).map(record => rowOf(record, room)).filter(Boolean)
     return { rows, open: end === undefined }
   }
   const groupRows = (roomId, from, to, anchor) => rowsView(roomId, from, to, anchor).rows
@@ -2181,6 +2183,22 @@ export function install(rt) {
     && post.route.to?.length === 1 && post.route.to[0] === work.botId && !isStoppedRelay(post)
   const originalDelegationMessage = (room, work, source) => source?.kind === SOURCE_KIND
     && source.role === 'post' && source.roomId === room.id && originalDelegationPost(work, source)
+
+  function roomDelegationWorkId(room, post, messageId) {
+    if (room?.taskGroup !== true || typeof post?.delegationWorkId !== 'string' || post.delegationWorkId === '') return undefined
+    const work = existingDb()?.getWork(post.delegationWorkId)
+    if (work?.kind !== 'room_work' || work.roomId !== room.id || work.visibility !== 'room'
+      || work.privacyScoped || !isCallWork(work) || !work.meta.delegation || !originalDelegationPost(work, post)) return undefined
+    const relay = work.apiMeta?.delegationRelay
+    if (relay !== undefined && !matchesDelegationRelay(relay, messageId, post.exchangeId)) return undefined
+    return work.workId
+  }
+  rt.roomPostDelegation = (room, event) => {
+    const source = event?.source
+    if (source?.kind !== SOURCE_KIND || source.role !== 'post' || source.roomId !== room.id) return undefined
+    const workId = roomDelegationWorkId(room, source, event.messageId ?? event.id)
+    return workId === undefined ? undefined : { roomId: room.id, workId }
+  }
 
   async function discardRoomDelegation(room, source, messageId) {
     if (disposed || !writes() || rt.roomOf(room.id) !== room) return
@@ -4237,7 +4255,8 @@ export function install(rt) {
         say(room, { who: sender.name, botId: sender.id, kind, text: '', ...(postExtra.changes === undefined ? {} : { changes: postExtra.changes }) })
       } else {
         const line = [text, ...files.map(fileLine)].filter(Boolean).join('\n')
-        say(room, { who: sender.name, botId: sender.id, text: line, route: postExtra.route, ...(files.length > 0 ? { files } : {}), ...(presented.length > 0 ? { presented } : {}), ...(postExtra.claims === undefined ? {} : { claims: postExtra.claims }), ...(postExtra.changes === undefined ? {} : { changes: postExtra.changes }), ...(postExtra.late !== true && postExtra.progress !== true ? { openingPost: true } : {}) })
+        const delegationWorkId = roomDelegationWorkId(room, { ...postExtra, botId: sender.id })
+        say(room, { who: sender.name, botId: sender.id, text: line, route: postExtra.route, ...(delegationWorkId === undefined ? {} : { delegationWorkId }), ...(files.length > 0 ? { files } : {}), ...(presented.length > 0 ? { presented } : {}), ...(postExtra.claims === undefined ? {} : { claims: postExtra.claims }), ...(postExtra.changes === undefined ? {} : { changes: postExtra.changes }), ...(postExtra.late !== true && postExtra.progress !== true ? { openingPost: true } : {}) })
       }
       const callOutcome = callPost(room, running, sender, text, postExtra)
       settleQueuedReportInRound(room, postExtra)

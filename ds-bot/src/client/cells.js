@@ -631,7 +631,7 @@ export function claimLines(claims) {
   return lines
 }
 
-export function GroupMessage({ bot, text, texts = [text], files = [], openFile, room, sessionId, roster, actions, msgKey, legacyMsgKeys, useUi, whole, time, duration, claims, changes, anchorSessionId, turn, messageId }) {
+export function GroupMessage({ bot, text, texts = [text], files = [], openFile, room, sessionId, roster, actions, msgKey, legacyMsgKeys, useUi, whole, time, duration, claims, changes, anchorSessionId, turn, messageId, delegation }) {
   const ref = useRef(null)
   useLayoutEffect(() => {
     const el = ref.current
@@ -663,6 +663,11 @@ export function GroupMessage({ bot, text, texts = [text], files = [], openFile, 
       : h(Fragment, null,
         h(Bubbles, { texts: visibleTexts, roster, selfId: bot.id, actions, sessionId: quoteSession, anchor: anchorSessionId === undefined, msgKey, legacyMsgKeys, useUi, lead: flat ? null : lead, whole, textInteractionSource: true }),
         fileCards),
+    room?.taskGroup === true && delegation?.roomId === room.id && delegation.workId ? h('div', { className: 'bt-task-actions' },
+      h('button', {
+        type: 'button', className: 'bt-soft bt-soft-sm',
+        onClick: () => actions.openRoomDelegation(delegation),
+      }, t('View details'))) : null,
     changes === undefined ? null : h(ChangesCard, { changes, actions }),
     claimLines(claims).map(line => h('div', { key: line.kind + line.text, className: `bt-claim bt-claim-${line.kind}`, role: 'status', title: line.detail ?? undefined }, line.text)))
 }
@@ -1129,7 +1134,7 @@ function chatRow(row, key, { sessionId, selfId, roster, actions, useUi, hasUi, c
       return h(MemoGroupMessage, {
         key, bot: poster, text: row.file ? stripLongNote(row.text) : row.text, texts: row.texts, files: row.presented ?? row.files, openFile, room: roster.roomsById[sessionId], sessionId, roster, actions,
         msgKey: reactionId?.key, legacyMsgKeys: reactionId?.legacy, time: row.time, duration: row.duration, claims: row.claims, changes: row.changes, useUi: hasUi ? useUi : undefined,
-        whole: stableWhole(row, actions), locale, anchorSessionId: row.sessionId, turn: row.turn, messageId: row.messageId,
+        whole: stableWhole(row, actions), locale, anchorSessionId: row.sessionId, turn: row.turn, messageId: row.messageId, delegation: row.delegation,
       })
     }
     case 'relay': {

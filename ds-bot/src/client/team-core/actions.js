@@ -123,9 +123,13 @@ export function teamActions({ call, after, partFor, roster, ui, live, cards, hel
         const details = force || !sameSubject || state.view !== 'details' ? id : null
         // A folded panel is open but not shown: its opener then means "show it"
         // (the column yields it room), not "close it".
-        if (details === null && panelFolded?.('details') === true) return { ...state, renaming: false, tab: null, details: id, view: 'details', panelYield: true }
-        return { ...state, renaming: false, tab: null, details, view: 'details', ...(details !== null ? { panelYield: yieldTo(state, 'details') } : {}), ...(details === null && state.rightPanel !== undefined ? { rightPanel: null } : {}) }
+        if (details === null && panelFolded?.('details') === true) return { ...state, renaming: false, tab: null, delegation: null, details: id, view: 'details', panelYield: true }
+        return { ...state, renaming: false, tab: null, delegation: null, details, view: 'details', ...(details !== null ? { panelYield: yieldTo(state, 'details') } : {}), ...(details === null && state.rightPanel !== undefined ? { rightPanel: null } : {}) }
       })
+    },
+    openRoomDelegation: ({ roomId, workId }) => {
+      if (roster.getSnapshot().roomsById?.[roomId]?.taskGroup !== true || typeof workId !== 'string' || workId === '') return
+      ui.set(state => ({ ...state, renaming: false, tab: null, details: roomId, view: 'details', panelYield: true, delegation: { roomId, workId } }))
     },
     // The open panel follows the main view; a subject with no browser (a group
     // chat, an outside Session) settles on the details view. So does one that
@@ -140,8 +144,8 @@ export function teamActions({ call, after, partFor, roster, ui, live, cards, hel
         const hasSubject = snap.byId[id] !== undefined || snap.roomsById?.[id] !== undefined
         const hasWorkspace = (state.rightPanel?.tabs?.length ?? 0) > 0
         if (!hasSubject) {
-          if (hasWorkspace) return { ...state, details: id, view: 'workspace', task: null, renaming: false, tab: null, side: null }
-          if (state.rightPanel !== undefined) return { ...state, details: null, view: 'details', task: null, renaming: false, tab: null, side: null }
+          if (hasWorkspace) return { ...state, details: id, view: 'workspace', task: null, delegation: null, renaming: false, tab: null, side: null }
+          if (state.rightPanel !== undefined) return { ...state, details: null, view: 'details', task: null, delegation: null, renaming: false, tab: null, side: null }
         }
         if (subjectOf(snap, state.details) === subjectOf(snap, id)) return { ...state, details: id }
         const view = state.view === 'workspace'
@@ -150,7 +154,7 @@ export function teamActions({ call, after, partFor, roster, ui, live, cards, hel
             : state.view === 'side' && !(snap.sideChats?.[snap.byId[id]?.id] ?? []).some(chat => chat?.id === state.side) ? 'details'
               : state.view === 'task' ? 'details'
                 : state.view
-        return { ...state, details: id, view, task: null, renaming: false, tab: null }
+        return { ...state, details: id, view, task: null, delegation: null, renaming: false, tab: null }
       })
     },
     showDetails: (id, tab = null) => { ui.set(state => ({ ...state, inbox: false, details: id, view: 'details', renaming: false, tab, panelYield: yieldTo(state, 'details') })) },
@@ -226,7 +230,7 @@ export function teamActions({ call, after, partFor, roster, ui, live, cards, hel
     },
     closePanel: () => {
       ui.set(state => (state.details || state.rightPanel
-        ? { ...state, details: null, ...(state.rightPanel !== undefined ? { rightPanel: null } : {}), view: 'details', renaming: false, tab: null, side: null, task: null }
+        ? { ...state, details: null, ...(state.rightPanel !== undefined ? { rightPanel: null } : {}), view: 'details', renaming: false, tab: null, side: null, task: null, delegation: null }
         : state))
     },
     quote: (sessionId, text) => ui.set(state => ({ ...state, quote: { sessionId, text, token: Date.now() } })),
@@ -291,6 +295,7 @@ export function teamActions({ call, after, partFor, roster, ui, live, cards, hel
           exchange: null,
           inbox: false,
           details: keepPanel ? state.details : null,
+          delegation: keepPanel ? state.delegation : null,
           ...(keepPanel || state.rightPanel === undefined ? {} : { rightPanel: null }),
         }
       })

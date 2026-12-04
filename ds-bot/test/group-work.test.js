@@ -257,6 +257,9 @@ test('a task-group manager delegates a goal and acceptance criteria, and the pan
   host.finish('ga', '[PASS]')
   await settle(() => round() !== undefined)
   assert.equal(rt.coordDb.getWork(work.workId).resultSummary, '木棉-17')
+  const range = round()
+  const projected = rt.groupRows('r1', range.from, range.to, range.anchor)
+  assert.deepEqual(projected.flatMap(row => row.delegation ? [row.delegation] : []), [{ roomId: 'r1', workId: work.workId }])
   const [originalCall] = rt.coordDb.listCalls({ childWorkId: work.workId })
   assert.equal(originalCall.deliveryStatus, 'delivered')
 
@@ -4916,6 +4919,13 @@ test('a direct supervisor opens a formal child assignment before the group relay
   const child = rt.coordDb.getWork(childId)
   assert.equal(child.botId, 'c')
   assert.deepEqual(child.apiMeta.delegationRelay, { messageId: relay.id, exchangeId: relay.source.exchangeId })
+  assert.deepEqual(rt.roomPostDelegation(room, relay), { roomId: 'r1', workId: childId })
+  assert.equal(rt.roomPostDelegation(room, { ...relay, id: 'copied-relay' }), undefined)
+  assert.equal(rt.roomPostDelegation(room, { ...relay, source: { ...relay.source, exchangeId: 'other-exchange' } }), undefined)
+  assert.equal(rt.roomPostDelegation(room, { ...relay, source: { ...relay.source, delegationWorkId: workId } }), undefined)
+  const otherRoom = { ...room, id: 'r2' }
+  assert.equal(rt.roomPostDelegation(otherRoom, { ...relay, source: { ...relay.source, roomId: otherRoom.id } }), undefined)
+  assert.equal(rt.roomPostDelegation(room, { ...relay, source: { kind: 'user' }, content: [{ type: 'text', text: childId }] }), undefined)
   const [call] = rt.coordDb.listCalls({ childWorkId: childId })
   assert.equal(call.parentWorkId, workId)
   assert.equal(call.returnAddress, 'room:r1:b')

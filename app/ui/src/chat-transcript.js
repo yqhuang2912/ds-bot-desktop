@@ -74,6 +74,7 @@ export function adaptRoomItem(item) {
       kind: 'post',
       seq: item.id,
       ...(item.messageId ? { messageId: item.messageId } : {}),
+      ...(item.delegation ? { delegation: item.delegation } : {}),
       ...(Number.isInteger(item.turn) ? { turn: item.turn } : {}),
       botId: item.botId,
       name: item.name,

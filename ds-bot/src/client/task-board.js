@@ -3,7 +3,7 @@
 // tasks are registered by the Bots themselves with the group_task tool; the panel only
 // reads them and lets the user add a note, which the host posts into the group as the
 // user's message that calls the task's owner.
-import { createElement as h, useEffect, useState } from 'react'
+import { createElement as h, useEffect, useLayoutEffect, useRef, useState } from 'react'
 import { BotMark } from './mark.js'
 import { clockLabel } from './text.js'
 import { t } from './i18n.js'
@@ -94,8 +94,14 @@ export function useRoomDelegations({ id: roomId, seq: roomSeq, taskGroup }, acti
   return taskGroup === true && snapshot?.roomId === roomId ? snapshot.records : NO_DELEGATIONS
 }
 
-function DelegationRow({ work, bot, actions }) {
+function DelegationRow({ work, bot, actions, selection }) {
   const [busy, setBusy] = useState(false)
+  const row = useRef(null)
+  useLayoutEffect(() => {
+    if (!selection || !row.current) return
+    row.current.focus({ preventScroll: true })
+    row.current.scrollIntoView({ block: 'start', behavior: 'instant', container: 'nearest' })
+  }, [selection])
   const status = work.notDelivered ? 'Not delivered before restart' : DELEGATION_STATUS_KEY[work.status]
   const previous = work.previousDelivery
   const continueWork = async () => {
@@ -108,10 +114,16 @@ function DelegationRow({ work, bot, actions }) {
       setBusy(false)
     }
   }
-  return h('div', { className: 'bt-task bt-delegation' },
+  const heading = t('{caller} assigned {assignee}', { caller: work.callerName, assignee: work.calleeName })
+  return h('div', {
+    ref: row, className: 'bt-task bt-delegation', tabIndex: selection ? -1 : undefined,
+    'data-selected-work': selection ? work.workId : undefined,
+    'data-selected-room': selection ? work.roomId : undefined,
+    ...(selection ? { role: 'group', 'aria-label': heading } : {}),
+  },
     h('div', { className: 'bt-task-head' },
       bot ? h(BotMark, { bot, size: 22 }) : null,
-      h('span', { className: 'bt-task-name' }, t('{caller} assigned {assignee}', { caller: work.callerName, assignee: work.calleeName }))),
+      h('span', { className: 'bt-task-name' }, heading)),
     h('div', { className: 'bt-task-progress' }, t('Work ID: {id}', { id: work.workId })),
     status ? h('div', { className: 'bt-task-progress' }, t(status)) : null,
     work.relayDiscarded ? h('div', { className: 'bt-task-reason' }, t('The group relay was discarded before delivery.')) : null,
@@ -132,16 +144,17 @@ function DelegationRow({ work, bot, actions }) {
       h('button', { type: 'button', className: 'bt-soft bt-soft-sm', disabled: busy, onClick: continueWork }, t('Continue'))) : null)
 }
 
-function Delegations({ works, roster, actions }) {
+function Delegations({ works, roster, actions, delegation }) {
   if (works.length === 0) return null
   return h('div', { className: 'bt-tasks' },
     h('div', { className: 'bt-tasks-head' }, h('div', { className: 'bt-section-title' }, t('Delegations'))),
     h('div', { className: 'bt-task-list' }, works.map(work => h(DelegationRow, {
       key: work.workId, work, bot: roster.byId?.[work.botId], actions,
+      selection: delegation?.roomId === work.roomId && delegation?.workId === work.workId ? delegation : null,
     }))))
 }
 
-export function TaskBoard({ room, roster, actions, delegations }) {
+export function TaskBoard({ room, roster, actions, delegations, delegation }) {
   const [historyOpen, setHistoryOpen] = useState(false)
   const all = Object.values(room.tasks ?? {}).sort((a, b) => a.startedAt - b.startedAt)
   const open = all.filter(task => OPEN.includes(task.status))
@@ -156,7 +169,7 @@ export function TaskBoard({ room, roster, actions, delegations }) {
     past.length > 0 ? h('button', { type: 'button', className: 'bt-more', 'aria-expanded': historyOpen, onClick: () => setHistoryOpen(value => !value) },
       historyOpen ? t('Hide history') : t('History ({count})', { count: past.length })) : null,
     historyOpen ? h('div', { className: 'bt-task-list bt-task-history' }, past.map(row)) : null,
-    h(Delegations, { works: delegations, roster, actions }))
+    h(Delegations, { works: delegations, roster, actions, delegation }))
 }
 
 export const TASK_CSS = `
@@ -179,6 +192,7 @@ export const TASK_CSS = `
 .bt-task-time{flex:none;margin-left:auto;font-size:12px;line-height:16px;color:var(--bt-ink-3);font-variant-numeric:tabular-nums}
 .bt-task-goal{margin-top:2px;font-size:13px;line-height:18px;color:var(--bt-ink)}
 .bt-delegation{overflow-wrap:anywhere}
+.bt-delegation[data-selected-work]{background:var(--bt-hover)}
 .bt-delegation .bt-task-name{white-space:normal}
 .bt-delegation .bt-task-goal{white-space:pre-wrap}
 .bt-task-progress{margin-top:2px;font-size:12px;line-height:17px;color:var(--bt-ink-2)}

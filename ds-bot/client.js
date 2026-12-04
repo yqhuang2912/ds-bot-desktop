@@ -31613,9 +31613,13 @@ function teamActions({ call: call2, after, partFor, roster, ui, live, cards, hel
         const snap = roster.getSnapshot();
         const sameSubject = state.details !== null && subjectOf(snap, state.details) === subjectOf(snap, id);
         const details = force || !sameSubject || state.view !== "details" ? id : null;
-        if (details === null && panelFolded?.("details") === true) return { ...state, renaming: false, tab: null, details: id, view: "details", panelYield: true };
-        return { ...state, renaming: false, tab: null, details, view: "details", ...details !== null ? { panelYield: yieldTo(state, "details") } : {}, ...details === null && state.rightPanel !== void 0 ? { rightPanel: null } : {} };
+        if (details === null && panelFolded?.("details") === true) return { ...state, renaming: false, tab: null, delegation: null, details: id, view: "details", panelYield: true };
+        return { ...state, renaming: false, tab: null, delegation: null, details, view: "details", ...details !== null ? { panelYield: yieldTo(state, "details") } : {}, ...details === null && state.rightPanel !== void 0 ? { rightPanel: null } : {} };
       });
+    },
+    openRoomDelegation: ({ roomId, workId }) => {
+      if (roster.getSnapshot().roomsById?.[roomId]?.taskGroup !== true || typeof workId !== "string" || workId === "") return;
+      ui.set((state) => ({ ...state, renaming: false, tab: null, details: roomId, view: "details", panelYield: true, delegation: { roomId, workId } }));
     },
     // The open panel follows the main view; a subject with no browser (a group
     // chat, an outside Session) settles on the details view. So does one that
@@ -31630,12 +31634,12 @@ function teamActions({ call: call2, after, partFor, roster, ui, live, cards, hel
         const hasSubject = snap.byId[id] !== void 0 || snap.roomsById?.[id] !== void 0;
         const hasWorkspace = (state.rightPanel?.tabs?.length ?? 0) > 0;
         if (!hasSubject) {
-          if (hasWorkspace) return { ...state, details: id, view: "workspace", task: null, renaming: false, tab: null, side: null };
-          if (state.rightPanel !== void 0) return { ...state, details: null, view: "details", task: null, renaming: false, tab: null, side: null };
+          if (hasWorkspace) return { ...state, details: id, view: "workspace", task: null, delegation: null, renaming: false, tab: null, side: null };
+          if (state.rightPanel !== void 0) return { ...state, details: null, view: "details", task: null, delegation: null, renaming: false, tab: null, side: null };
         }
         if (subjectOf(snap, state.details) === subjectOf(snap, id)) return { ...state, details: id };
         const view = state.view === "workspace" ? state.rightPanel !== void 0 && !hasWorkspace ? "details" : "workspace" : state.view === "browser" && snap.byId[id] === void 0 ? "details" : state.view === "side" && !(snap.sideChats?.[snap.byId[id]?.id] ?? []).some((chat) => chat?.id === state.side) ? "details" : state.view === "task" ? "details" : state.view;
-        return { ...state, details: id, view, task: null, renaming: false, tab: null };
+        return { ...state, details: id, view, task: null, delegation: null, renaming: false, tab: null };
       });
     },
     showDetails: (id, tab = null) => {
@@ -31724,7 +31728,7 @@ function teamActions({ call: call2, after, partFor, roster, ui, live, cards, hel
       return after(call2("side-close", { chatId }));
     },
     closePanel: () => {
-      ui.set((state) => state.details || state.rightPanel ? { ...state, details: null, ...state.rightPanel !== void 0 ? { rightPanel: null } : {}, view: "details", renaming: false, tab: null, side: null, task: null } : state);
+      ui.set((state) => state.details || state.rightPanel ? { ...state, details: null, ...state.rightPanel !== void 0 ? { rightPanel: null } : {}, view: "details", renaming: false, tab: null, side: null, task: null, delegation: null } : state);
     },
     quote: (sessionId, text) => ui.set((state) => ({ ...state, quote: { sessionId, text, token: Date.now() } })),
     // A long paste becomes a card; its text stays here until it goes back into the box.
@@ -31796,6 +31800,7 @@ function teamActions({ call: call2, after, partFor, roster, ui, live, cards, hel
           exchange: null,
           inbox: false,
           details: keepPanel ? state.details : null,
+          delegation: keepPanel ? state.delegation : null,
           ...keepPanel || state.rightPanel === void 0 ? {} : { rightPanel: null }
         };
       });
@@ -51771,7 +51776,7 @@ function claimLines(claims) {
   for (const path2 of claims.missingFiles ?? []) lines.push({ kind: "file", text: t("File not found: {path}", { path: path2 }) });
   return lines;
 }
-function GroupMessage({ bot, text, texts: texts2 = [text], files = [], openFile, room: room2, sessionId, roster, actions, msgKey, legacyMsgKeys, useUi, whole: whole2, time, duration, claims, changes, anchorSessionId, turn, messageId }) {
+function GroupMessage({ bot, text, texts: texts2 = [text], files = [], openFile, room: room2, sessionId, roster, actions, msgKey, legacyMsgKeys, useUi, whole: whole2, time, duration, claims, changes, anchorSessionId, turn, messageId, delegation }) {
   const ref = (0, import_react39.useRef)(null);
   (0, import_react39.useLayoutEffect)(() => {
     const el = ref.current;
@@ -51812,6 +51817,15 @@ function GroupMessage({ bot, text, texts: texts2 = [text], files = [], openFile,
       (0, import_react39.createElement)(Bubbles, { texts: visibleTexts, roster, selfId: bot.id, actions, sessionId: quoteSession, anchor: anchorSessionId === void 0, msgKey, legacyMsgKeys, useUi, lead: flat ? null : lead, whole: whole2, textInteractionSource: true }),
       fileCards
     ),
+    room2?.taskGroup === true && delegation?.roomId === room2.id && delegation.workId ? (0, import_react39.createElement)(
+      "div",
+      { className: "bt-task-actions" },
+      (0, import_react39.createElement)("button", {
+        type: "button",
+        className: "bt-soft bt-soft-sm",
+        onClick: () => actions.openRoomDelegation(delegation)
+      }, t("View details"))
+    ) : null,
     changes === void 0 ? null : (0, import_react39.createElement)(ChangesCard, { changes, actions }),
     claimLines(claims).map((line) => (0, import_react39.createElement)("div", { key: line.kind + line.text, className: `bt-claim bt-claim-${line.kind}`, role: "status", title: line.detail ?? void 0 }, line.text))
   );
@@ -52271,7 +52285,8 @@ function chatRow(row, key, { sessionId, selfId, roster, actions, useUi, hasUi, c
         locale,
         anchorSessionId: row.sessionId,
         turn: row.turn,
-        messageId: row.messageId
+        messageId: row.messageId,
+        delegation: row.delegation
       });
     }
     case "relay": {
@@ -79302,8 +79317,14 @@ function useRoomDelegations({ id: roomId, seq: roomSeq, taskGroup }, actions, re
   }, [roomId, roomSeq, taskGroup, actions, revision]);
   return taskGroup === true && snapshot?.roomId === roomId ? snapshot.records : NO_DELEGATIONS;
 }
-function DelegationRow({ work, bot, actions }) {
+function DelegationRow({ work, bot, actions, selection }) {
   const [busy, setBusy] = (0, import_react94.useState)(false);
+  const row = (0, import_react94.useRef)(null);
+  (0, import_react94.useLayoutEffect)(() => {
+    if (!selection || !row.current) return;
+    row.current.focus({ preventScroll: true });
+    row.current.scrollIntoView({ block: "start", behavior: "instant", container: "nearest" });
+  }, [selection]);
   const status = work.notDelivered ? "Not delivered before restart" : DELEGATION_STATUS_KEY[work.status];
   const previous = work.previousDelivery;
   const continueWork = async () => {
@@ -79316,14 +79337,22 @@ function DelegationRow({ work, bot, actions }) {
       setBusy(false);
     }
   };
+  const heading = t("{caller} assigned {assignee}", { caller: work.callerName, assignee: work.calleeName });
   return (0, import_react94.createElement)(
     "div",
-    { className: "bt-task bt-delegation" },
+    {
+      ref: row,
+      className: "bt-task bt-delegation",
+      tabIndex: selection ? -1 : void 0,
+      "data-selected-work": selection ? work.workId : void 0,
+      "data-selected-room": selection ? work.roomId : void 0,
+      ...selection ? { role: "group", "aria-label": heading } : {}
+    },
     (0, import_react94.createElement)(
       "div",
       { className: "bt-task-head" },
       bot ? (0, import_react94.createElement)(BotMark, { bot, size: 22 }) : null,
-      (0, import_react94.createElement)("span", { className: "bt-task-name" }, t("{caller} assigned {assignee}", { caller: work.callerName, assignee: work.calleeName }))
+      (0, import_react94.createElement)("span", { className: "bt-task-name" }, heading)
     ),
     (0, import_react94.createElement)("div", { className: "bt-task-progress" }, t("Work ID: {id}", { id: work.workId })),
     status ? (0, import_react94.createElement)("div", { className: "bt-task-progress" }, t(status)) : null,
@@ -79364,7 +79393,7 @@ function DelegationRow({ work, bot, actions }) {
     ) : null
   );
 }
-function Delegations({ works, roster, actions }) {
+function Delegations({ works, roster, actions, delegation }) {
   if (works.length === 0) return null;
   return (0, import_react94.createElement)(
     "div",
@@ -79374,11 +79403,12 @@ function Delegations({ works, roster, actions }) {
       key: work.workId,
       work,
       bot: roster.byId?.[work.botId],
-      actions
+      actions,
+      selection: delegation?.roomId === work.roomId && delegation?.workId === work.workId ? delegation : null
     })))
   );
 }
-function TaskBoard({ room: room2, roster, actions, delegations }) {
+function TaskBoard({ room: room2, roster, actions, delegations, delegation }) {
   const [historyOpen, setHistoryOpen] = (0, import_react94.useState)(false);
   const all = Object.values(room2.tasks ?? {}).sort((a, b2) => a.startedAt - b2.startedAt);
   const open = all.filter((task) => OPEN.includes(task.status));
@@ -79404,7 +79434,7 @@ function TaskBoard({ room: room2, roster, actions, delegations }) {
       historyOpen ? t("Hide history") : t("History ({count})", { count: past.length })
     ) : null,
     historyOpen ? (0, import_react94.createElement)("div", { className: "bt-task-list bt-task-history" }, past.map(row)) : null,
-    (0, import_react94.createElement)(Delegations, { works: delegations, roster, actions })
+    (0, import_react94.createElement)(Delegations, { works: delegations, roster, actions, delegation })
   );
 }
 var TASK_CSS = `
@@ -79427,6 +79457,7 @@ var TASK_CSS = `
 .bt-task-time{flex:none;margin-left:auto;font-size:12px;line-height:16px;color:var(--bt-ink-3);font-variant-numeric:tabular-nums}
 .bt-task-goal{margin-top:2px;font-size:13px;line-height:18px;color:var(--bt-ink)}
 .bt-delegation{overflow-wrap:anywhere}
+.bt-delegation[data-selected-work]{background:var(--bt-hover)}
 .bt-delegation .bt-task-name{white-space:normal}
 .bt-delegation .bt-task-goal{white-space:pre-wrap}
 .bt-task-progress{margin-top:2px;font-size:12px;line-height:17px;color:var(--bt-ink-2)}
@@ -79649,7 +79680,7 @@ function MemberRow({ member, entry, room: room2, roster, actions, delegations })
     (0, import_react95.createElement)(MemberApprovals, { entry, bot: member, actions, readOnly: Boolean(roster?.readOnly) })
   );
 }
-function GroupOverview({ room: room2, roster, actions, usage, useWork, useComputer, openSettings }) {
+function GroupOverview({ room: room2, roster, actions, usage, useWork, useComputer, openSettings, delegation }) {
   const members = room2.members.map((id) => roster.byId[id]).filter(Boolean);
   const { entries: entries2 } = useMemberWork(room2, useWork, useComputer);
   const delegations = useRoomDelegations(room2, actions, roster.revision);
@@ -79675,7 +79706,7 @@ function GroupOverview({ room: room2, roster, actions, usage, useWork, useComput
         delegations
       })))
     ),
-    (0, import_react95.createElement)("div", { key: "tasks" }, (0, import_react95.createElement)(TaskBoard, { room: room2, roster, actions, delegations })),
+    (0, import_react95.createElement)("div", { key: "tasks" }, (0, import_react95.createElement)(TaskBoard, { room: room2, roster, actions, delegations, delegation })),
     (0, import_react95.createElement)(
       "div",
       { key: "goal" },
@@ -79724,7 +79755,7 @@ function GroupOverview({ room: room2, roster, actions, usage, useWork, useComput
     ) : null
   ];
 }
-function DetailsDrawer({ sessionId, startRenaming, startTab, hasStrip, backToChat, roster, actions, useSessions, useSessionStatus, useActivity, useWork, useBrowserTabs, useBrowserPages, useBrowserHolds, useComputer }) {
+function DetailsDrawer({ sessionId, startRenaming, startTab, hasStrip, backToChat, roster, actions, useSessions, useSessionStatus, useActivity, useWork, useBrowserTabs, useBrowserPages, useBrowserHolds, useComputer, delegation }) {
   const owner = roster.byId[sessionId];
   const part = owner ? currentPart(owner) : sessionId;
   const isMainBot = isMainOf(roster, owner?.id);
@@ -79881,7 +79912,7 @@ function DetailsDrawer({ sessionId, startRenaming, startTab, hasStrip, backToCha
       { key: `body:${activeTab}`, className: "bt-drawer-body", "data-move": move },
       errorLine,
       activeTab === "tasks" ? (0, import_react95.createElement)(DetailsTaskList, { tasks: chatTasks, sessionId, showBot: room2 !== void 0, actions, run: run2 }) : null,
-      room2 && activeTab === "details" ? (0, import_react95.createElement)(GroupOverview, { room: room2, roster, actions, usage, useWork, useComputer, openSettings: () => setView("settings") }) : null,
+      room2 && activeTab === "details" ? (0, import_react95.createElement)(GroupOverview, { room: room2, roster, actions, usage, useWork, useComputer, openSettings: () => setView("settings"), delegation }) : null,
       bot && activeTab === "computer" ? (0, import_react95.createElement)(ComputerView, { bot, actions, hooks: { useComputer } }) : null,
       bot && activeTab === "details" ? [
         (0, import_react95.createElement)(RunStats, { key: "stats", bot, part, running, actions }),
@@ -81010,13 +81041,14 @@ function BotPanel({ pane, leaving, room: room2, overlay, roster, actions, useSes
     ) : null,
     view === "workspace" ? !hasWs ? (0, import_react96.createElement)("div", { key: "workspace-empty", className: "bt-panel-view bt-panel-workspace" }) : null : view === "browser" && browserOwner ? (0, import_react96.createElement)(BrowserView, { key: `browser:${active}`, bot, ownerId: browserOwner, tabId: active, leaving, landed: landed && !settling, actions, useBrowserPages, hold, browserSlot: roster.plugins?.slots?.browser }) : view === "side" && sideChat ? (0, import_react96.createElement)("div", { key: `side:${sideChat.id}`, className: "bt-panel-view" }, (0, import_react96.createElement)(SideChatView, { subject: pane.id, chat: sideChat, roster, actions: panelActions })) : view === "task" && taskEntry && taskBot ? (0, import_react96.createElement)("div", { key: `task:${taskEntry.id}`, className: "bt-panel-view" }, (0, import_react96.createElement)(TaskReaderView, { bot: taskBot, task: taskEntry, actions: panelActions })) : hasSubjectDetails || workspace === void 0 ? (0, import_react96.createElement)(
       "div",
-      { key: `details:${subjectId}:${pane.renaming ? "rename" : ""}:${pane.tab ?? ""}`, className: "bt-panel-view" },
+      { key: `details:${subjectId}:${pane.renaming ? "rename" : ""}:${pane.tab ?? ""}:${pane.delegation?.workId ?? ""}`, className: "bt-panel-view" },
       (0, import_react96.createElement)(DetailsDrawer, {
         sessionId: pane.id,
         startRenaming: pane.renaming,
         startTab: pane.tab,
         hasStrip,
         backToChat,
+        delegation: pane.delegation,
         roster,
         actions: panelActions,
         useSessions,
@@ -81428,7 +81460,7 @@ function Overlays({ useRoster, useUi, useSessions, useSessionStatus, useActivity
     previous.current = current2;
     if (current2) actions.followPanel?.(current2);
   }, [current2]);
-  const open = ui.details ? { id: ui.details, view: ui.view ?? "details", renaming: ui.renaming, tab: ui.tab, side: ui.side, task: ui.task } : null;
+  const open = ui.details ? { id: ui.details, view: ui.view ?? "details", renaming: ui.renaming, tab: ui.tab, side: ui.side, task: ui.task, delegation: ui.delegation } : null;
   const layout = frameLayout({
     viewport: frameSnap.viewport,
     sidebarWidth: frameSnap.sidebarWidth,
@@ -81448,7 +81480,7 @@ function Overlays({ useRoster, useUi, useSessions, useSessionStatus, useActivity
     }
     const timer2 = setTimeout(() => setKept(null), reducedMotion() ? 0 : PANEL_LINGER_MS);
     return () => clearTimeout(timer2);
-  }, [ui.details, ui.view, ui.renaming, ui.tab, ui.side, ui.task, shown === null]);
+  }, [ui.details, ui.view, ui.renaming, ui.tab, ui.side, ui.task, ui.delegation, shown === null]);
   const pane = shown ?? kept;
   const shellHeld = useReadSettingsShellHeld((value) => value);
   const [settings, settingsLeaving] = useLinger(shellHeld ? null : ui.settings, DIALOG_EXIT_MS2);
