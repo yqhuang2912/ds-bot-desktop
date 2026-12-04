@@ -19,9 +19,8 @@ const MAX_COUNTS = 200
 export const counts = new Map()
 const countListeners = new Set()
 function noteCount(id, count) {
-  if (counts.get(id) === count) return
-  lruSet(counts, id, count, MAX_COUNTS)
-  for (const listener of countListeners) listener()
+  if (counts.get(id) !== count) lruSet(counts, id, count, MAX_COUNTS)
+  for (const listener of countListeners) listener(id, count)
 }
 
 // A menu closes on a press outside it or on Escape, without closing the dialog under it.
@@ -45,23 +44,37 @@ function useMenuDismiss(open, menuRef, triggerRef, close) {
   useEscape(() => { close(); triggerRef.current?.focus() }, open, { priority: ESCAPE_PRIORITY.MENU })
 }
 
-export function useMemoryCount(id, actions) {
-  const [count, setCount] = useState(counts.get(id) ?? null)
+export function useMemoryCount(id, actions, group = false) {
+  const [result, setResult] = useState(() => ({ id, count: group ? null : counts.get(id) ?? null }))
   useEffect(() => {
-    const listener = () => setCount(counts.get(id) ?? null)
-    countListeners.add(listener)
-    listener()
     let stop = false
-    actions.memoryView?.(id).then((view) => { if (!stop) noteCount(id, view.entries.length) }).catch(() => {})
+    let dialogUpdated = false
+    const show = count => setResult(previous => previous.id === id && previous.count === count ? previous : { id, count })
+    const listener = (ownerId, count) => {
+      if (ownerId !== id) return
+      dialogUpdated = true
+      show(count)
+    }
+    countListeners.add(listener)
+    if (group) {
+      const reading = actions.roomMemoryCount?.(id)
+      show(reading === undefined ? undefined : null)
+      reading?.then(({ roomId, count }) => {
+        if (!stop && !dialogUpdated) show(roomId === id ? count : undefined)
+      }).catch(() => { if (!stop && !dialogUpdated) show(undefined) })
+    } else {
+      show(counts.get(id) ?? null)
+      actions.memoryView?.(id).then((view) => { if (!stop) noteCount(id, view.entries.length) }).catch(() => {})
+    }
     return () => { stop = true; countListeners.delete(listener) }
-  }, [id])
-  return count
+  }, [id, group])
+  return result.id === id ? result.count : null
 }
 
 // The details pane's row: how much the Bot or group keeps, and the way into the dialog.
 export function MemoryRow({ owner, actions }) {
-  const count = useMemoryCount(owner.id, actions)
-  const label = count === null ? t('Loading…') : count === 0 ? t('Nothing saved yet') : count === 1 ? t('1 entry') : t('{count} entries', { count })
+  const count = useMemoryCount(owner.id, actions, owner.group)
+  const label = count === undefined ? t('Unavailable') : count === null ? t('Loading…') : count === 0 ? t('Nothing saved yet') : count === 1 ? t('1 entry') : t('{count} entries', { count })
   return h('div', null,
     h('div', { className: 'bt-section-title' }, t('Memory')),
     h('button', { type: 'button', className: 'bt-mem-row', 'aria-label': t("Manage {name}'s memory", { name: owner.name }), onClick: () => actions.openMemory(owner.id) },

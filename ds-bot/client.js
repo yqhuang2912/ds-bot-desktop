@@ -32013,6 +32013,7 @@ function teamActions({ call: call2, after, partFor, roster, ui, live, cards, hel
     // The details panel's status line: turns, speed, cache hits and context for one Bot.
     runStats: (botId) => call2("run-stats", { botId }),
     // `summarize` starts a summary when the entries changed; `regenerate` always does.
+    roomMemoryCount: (roomId) => call2("room-memory-count", { roomId }),
     memoryView: (id, flags = {}) => call2("memory-view", { ...memoryOf(id), ...flags }),
     memoryAsk: (id, text) => call2("memory-ask", { ...memoryOf(id), text }),
     memoryLayer: (id, entry, always) => call2("memory-layer", { ...memoryOf(id), topic: entry.topic, text: entry.text, always }),
@@ -46275,9 +46276,8 @@ var MAX_COUNTS = 200;
 var counts = /* @__PURE__ */ new Map();
 var countListeners = /* @__PURE__ */ new Set();
 function noteCount(id, count) {
-  if (counts.get(id) === count) return;
-  lruSet(counts, id, count, MAX_COUNTS);
-  for (const listener of countListeners) listener();
+  if (counts.get(id) !== count) lruSet(counts, id, count, MAX_COUNTS);
+  for (const listener of countListeners) listener(id, count);
 }
 function useMenuDismiss(open, menuRef, triggerRef, close) {
   (0, import_react29.useEffect)(() => {
@@ -46301,27 +46301,43 @@ function useMenuDismiss(open, menuRef, triggerRef, close) {
     triggerRef.current?.focus();
   }, open, { priority: ESCAPE_PRIORITY.MENU });
 }
-function useMemoryCount(id, actions) {
-  const [count, setCount] = (0, import_react29.useState)(counts.get(id) ?? null);
+function useMemoryCount(id, actions, group = false) {
+  const [result, setResult] = (0, import_react29.useState)(() => ({ id, count: group ? null : counts.get(id) ?? null }));
   (0, import_react29.useEffect)(() => {
-    const listener = () => setCount(counts.get(id) ?? null);
-    countListeners.add(listener);
-    listener();
     let stop = false;
-    actions.memoryView?.(id).then((view) => {
-      if (!stop) noteCount(id, view.entries.length);
-    }).catch(() => {
-    });
+    let dialogUpdated = false;
+    const show2 = (count) => setResult((previous) => previous.id === id && previous.count === count ? previous : { id, count });
+    const listener = (ownerId, count) => {
+      if (ownerId !== id) return;
+      dialogUpdated = true;
+      show2(count);
+    };
+    countListeners.add(listener);
+    if (group) {
+      const reading = actions.roomMemoryCount?.(id);
+      show2(reading === void 0 ? void 0 : null);
+      reading?.then(({ roomId, count }) => {
+        if (!stop && !dialogUpdated) show2(roomId === id ? count : void 0);
+      }).catch(() => {
+        if (!stop && !dialogUpdated) show2(void 0);
+      });
+    } else {
+      show2(counts.get(id) ?? null);
+      actions.memoryView?.(id).then((view) => {
+        if (!stop) noteCount(id, view.entries.length);
+      }).catch(() => {
+      });
+    }
     return () => {
       stop = true;
       countListeners.delete(listener);
     };
-  }, [id]);
-  return count;
+  }, [id, group]);
+  return result.id === id ? result.count : null;
 }
 function MemoryRow({ owner, actions }) {
-  const count = useMemoryCount(owner.id, actions);
-  const label = count === null ? t("Loading…") : count === 0 ? t("Nothing saved yet") : count === 1 ? t("1 entry") : t("{count} entries", { count });
+  const count = useMemoryCount(owner.id, actions, owner.group);
+  const label = count === void 0 ? t("Unavailable") : count === null ? t("Loading…") : count === 0 ? t("Nothing saved yet") : count === 1 ? t("1 entry") : t("{count} entries", { count });
   return (0, import_react29.createElement)(
     "div",
     null,

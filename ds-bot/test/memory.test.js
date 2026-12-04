@@ -191,6 +191,50 @@ function start({ home = mkdtempSync(join(tmpdir(), 'ds-bot-memory-')), replies =
 
 const settle = () => new Promise(resolve => setTimeout(resolve, 20))
 
+test('group overview counts the same entries as management without rereading unchanged files', async (t) => {
+  const { call, home, requests, stop } = start()
+  t.after(() => stop())
+  const room = { roomId: 'r1' }
+  const directory = join(home, 'memory', 'groups', room.roomId)
+  const main = join(directory, 'MEMORY.md')
+  const topic = join(directory, 'layout.md')
+  const count = async () => (await call('room-memory-count', room)).value
+  assert.deepEqual(await count(), { ...room, count: 0 })
+  mkdirSync(directory, { recursive: true })
+  writeFileSync(main, '# Memory\r\n* Legacy entry without an id\r\n## Index\r\n- [[layout]]\r\n')
+  writeFileSync(topic, '# Layout\n- Expired entry [until: 2020-01-01]\n')
+  assert.deepEqual(await count(), { ...room, count: 2 })
+  assert.equal((await call('memory-view', room)).value.entries.length, 2)
+
+  const reads = []
+  const readFile = fs.readFileSync
+  fs.readFileSync = (file, ...args) => {
+    if (file === main || file === topic) reads.push(file)
+    return readFile(file, ...args)
+  }
+  syncBuiltinESMExports()
+  try {
+    assert.deepEqual(await count(), { ...room, count: 2 })
+    assert.deepEqual(reads, [])
+    const added = await call('memory-add', { ...room, topic: 'new-topic', text: 'Use a blue marker' })
+    assert.equal(added.value.entries.length, 3)
+    assert.deepEqual(await count(), { ...room, count: 3 })
+    const removed = await call('memory-forget', { ...room, topic: 'layout', text: 'Expired entry' })
+    assert.equal(removed.value.entries.length, 2)
+    assert.deepEqual(await count(), { ...room, count: 2 })
+    assert.equal((await call('room-memory-count', { roomId: 'missing' })).ok, false)
+    unlinkSync(main)
+    mkdirSync(main)
+    const failed = await call('room-memory-count', room)
+    assert.equal(failed.ok, false)
+    assert.match(failed.error.message, /MEMORY\.md could not be read \(EISDIR\)/)
+    assert.deepEqual(requests, [])
+  } finally {
+    fs.readFileSync = readFile
+    syncBuiltinESMExports()
+  }
+})
+
 // The group memory message the memory's pre-step puts before a Session's step, given
 // what its history holds.
 const textOf = message => (message?.content ?? []).map(block => block.text).join('')

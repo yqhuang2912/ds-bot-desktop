@@ -2524,6 +2524,13 @@ export function install(rt) {
     summarizing.set(panel.id, job)
   }
 
+  async function roomMemoryCount(body) {
+    const room = rt.roomOf(String(body.roomId ?? ''))
+    if (room === undefined) throw new Error('Unknown group chat')
+    const count = await settled(() => searchEntries(groupScope(room.id)).length)
+    return { roomId: room.id, count }
+  }
+
   // The summary is written again when the entries or the interface language change;
   // a failed one waits for `regenerate`, or a new model for the keeper, instead of
   // retrying on every poll.
@@ -3052,6 +3059,7 @@ export function install(rt) {
   }
 
   async function memoryEndpoint(endpoint, body) {
+    if (endpoint === 'room-memory-count') return roomMemoryCount(body)
     if (endpoint === 'memory-view') return memoryView(body)
     if (endpoint === 'memory-ask') return memoryAsk(body)
     if (endpoint === 'memory-forget') return memoryForget(body)
