@@ -1,4 +1,5 @@
 import assert from 'node:assert/strict'
+import { AsyncLocalStorage } from 'node:async_hooks'
 import { createRequire } from 'node:module'
 import { dirname, join } from 'node:path'
 import { test } from 'node:test'
@@ -168,11 +169,12 @@ async function bootClientIndex({ rpc, dsBotApp, storage = makeStorage(), initial
   Object.defineProperty(document, 'hidden', { configurable: true, value: false })
   const timers = new Map()
   const intervals = new Map()
+  const effectScope = new AsyncLocalStorage()
   let timerSeq = 0
   let intervalSeq = 0
   const trackedSetTimeout = (fn, ms = 0) => {
     const id = ++timerSeq
-    timers.set(id, { fn, ms })
+    timers.set(id, { fn, ms, effect: effectScope.getStore() })
     return id
   }
   const trackedClearTimeout = (id) => { timers.delete(id) }
@@ -218,7 +220,7 @@ async function bootClientIndex({ rpc, dsBotApp, storage = makeStorage(), initial
     },
     on: () => () => {},
     effect: (fn, label) => {
-      const dispose = fn()
+      const dispose = effectScope.run(label, fn)
       effectDisposers.push({ label, dispose })
       return { dispose: () => { if (typeof dispose === 'function') dispose() } }
     },
@@ -292,7 +294,20 @@ async function bootClientIndex({ rpc, dsBotApp, storage = makeStorage(), initial
     }
   }
 
-  return { window, document, storage, sessionsList, timers, intervals, dispose, disposeEffect }
+  let rosterPoll
+  const runRosterPoll = () => {
+    const label = 'ds-bot: roster poll'
+    const scheduled = [...timers.entries()].filter(([, timer]) => (
+      rosterPoll ? timer.fn === rosterPoll : timer.effect === label && timer.ms === 1500
+    ))
+    assert.equal(scheduled.length, 1, 'expected one scheduled roster poll')
+    const [[id, timer]] = scheduled
+    rosterPoll = timer.fn
+    timers.delete(id)
+    return effectScope.run(label, timer.fn)
+  }
+
+  return { window, document, storage, sessionsList, timers, intervals, dispose, disposeEffect, runRosterPoll }
 }
 
 // -------------------------------------------------------------------------
@@ -320,9 +335,10 @@ test('#1967 avatar-refs works against real host mobile.js slimAvatars/avatar, ha
   const gates = new Map()
   const cache = createAvatarRefCache(async (endpoint, payload) => {
     calls.push([endpoint, payload])
-    if (gates.has(payload.ref)) await gates.get(payload.ref)
     if (failRefs.has(payload.ref)) throw Object.assign(new Error('network blip'), { code: 'NETWORK' })
-    return rt.mobileEndpoint(endpoint, payload)
+    const reply = await rt.mobileEndpoint(endpoint, payload)
+    if (gates.has(payload.ref)) await gates.get(payload.ref)
+    return reply
   })
 
   // 1) Initial hydration using real rt.slimAvatars (keeping b3 inline to test mixed payloads).
@@ -391,6 +407,8 @@ test('#1967 avatar-refs works against real host mobile.js slimAvatars/avatar, ha
   let releaseOld
   gates.set(refSlow, new Promise(resolve => { releaseOld = resolve }))
   const slowJob = cache.hydrate(slimSlow)
+  await tick()
+  assert.equal(calls.at(-1)[1].ref, refSlow, 'the old photo request started before the host replaced it')
 
   bots.set('b1', { id: 'b1', name: 'A', avatar: { shape: 'whale', image: 'data:image/png;base64,fastPhoto' } })
   const slimFast = rt.slimAvatars({ bots: [bots.get('b1')], rooms: [] })
@@ -400,10 +418,15 @@ test('#1967 avatar-refs works against real host mobile.js slimAvatars/avatar, ha
   assert.equal(cache.has(refFast), true)
 
   releaseOld()
-  await slowJob
+  const slowResult = await slowJob
+  assert.equal(slowResult.state.bots[0].avatar.image, 'data:image/png;base64,slowPhoto')
   gates.clear()
   assert.equal(cache.has(refFast), true, 'stale slow pull #1 must NEVER evict refFast cached by newer pull #2')
   assert.equal(cache.has(refSlow), false, 'stale slow pull #1 must not leave dead refSlow in cache')
+  const readsAfterLateReply = calls.length
+  const repeated = await cache.hydrate(slimFast)
+  assert.equal(repeated.state.bots[0].avatar.image, 'data:image/png;base64,fastPhoto')
+  assert.equal(calls.length, readsAfterLateReply, 'a new reader must reuse the current ref after an old reply')
 })
 
 // -------------------------------------------------------------------------
@@ -1252,7 +1275,7 @@ test('index.js agent-fork prevents orphan 5s setInterval on dispose and activate
   await appB.dispose()
 })
 
-test('index.js pull loop keeps retrying avatar on transient failure without advancing since, and installMentions detects same-length PNG IEND changes', async () => {
+test('index.js pull loop keeps retrying avatar on transient failure without advancing since, and installMentions detects same-length PNG IEND changes', async (testContext) => {
   // Two valid PNG-like data URLs with IDENTICAL length and IDENTICAL last 24 characters (IEND trailer).
   const trailer = 'AAAAAElFTkSuQmCC12345678'
   const img1 = `data:image/png;base64,FIRST_IMAGE_BODY_${trailer}`
@@ -1271,6 +1294,7 @@ test('index.js pull loop keeps retrying avatar on transient failure without adva
   installMobile(rt)
 
   const stateSinceCalls = []
+  let avatarFailures = 0
   let failFirstAvatar = true
   const app = await bootClientIndex({
     rpc: async (endpoint, payload) => {
@@ -1287,6 +1311,7 @@ test('index.js pull loop keeps retrying avatar on transient failure without adva
       if (endpoint === 'avatar') {
         if (failFirstAvatar) {
           failFirstAvatar = false
+          avatarFailures += 1
           throw Object.assign(new Error('temporary avatar failure'), { code: 'NETWORK' })
         }
         return rt.mobileEndpoint('avatar', payload)
@@ -1294,35 +1319,27 @@ test('index.js pull loop keeps retrying avatar on transient failure without adva
       return {}
     },
   })
+  testContext.after(app.dispose)
 
   await tick()
-  await tick()
   assert.deepEqual(stateSinceCalls, [-1])
+  assert.equal(avatarFailures, 1, 'initial avatar fetch hit the transient failure')
   const mentionStyle = () => [...app.document.querySelectorAll('style')].find(s => s.dataset.dshBot === 'mentions')?.textContent ?? ''
   assert.equal(mentionStyle().includes(img1), false, 'first avatar fetch failed transiently')
 
   // Next poll must NOT advance `since` to 5 (must pass -1) so avatar self-heals!
-  const runNextPoll = async () => {
-    const entry = [...app.timers.entries()].find(([, t]) => t.ms === 1500 || t.ms === 3000 || t.ms === 5000)
-    assert.ok(entry)
-    app.timers.delete(entry[0])
-    entry[1].fn()
-    await tick()
-    await tick()
-  }
-
-  await runNextPoll()
+  await app.runRosterPoll()
   assert.deepEqual(stateSinceCalls, [-1, -1], 'must not advance since while avatar hydration is incomplete')
   assert.ok(mentionStyle().includes(img1), 'avatar must self-heal on retry and render in mentions style')
 
   // Subsequent poll now advances `since` to 5.
-  await runNextPoll()
+  await app.runRosterPoll()
   assert.deepEqual(stateSinceCalls, [-1, -1, 5], 'must advance since once hydration succeeds')
 
   // Now update avatar to img2 (same length, same last 24 chars) at revision 6 -> mentions CSS must update!
   currentImg = img2
   revision = 6
-  await runNextPoll()
+  await app.runRosterPoll()
   assert.ok(mentionStyle().includes(img2), 'installMentions must update when same-length PNG with identical trailer changes')
   assert.equal(mentionStyle().includes(img1), false)
 
@@ -1330,24 +1347,24 @@ test('index.js pull loop keeps retrying avatar on transient failure without adva
   revision = 7
   currentImg = img1
   failFirstAvatar = true
-  await runNextPoll()
+  await app.runRosterPoll()
   assert.ok(mentionStyle().includes(img2), 'transient error preserves previous fallback photo')
   // Before retry succeeds, host clears the bot avatar authoritatively while staying at revision 7!
   currentImg = undefined
-  await runNextPoll()
+  await app.runRosterPoll()
   assert.equal(mentionStyle().includes(img2), false, 'authoritative empty at same revision must clear stale fallback photo')
   assert.equal(mentionStyle().includes(img1), false)
 
   await app.dispose()
 
-  // Dedicated clean harness for deterministic overlapping pull #1 (fills cache, superseded by order < applied)
-  // + pull #2 (wins order & hits cache with resolved=false -> must still update roster via avatarsChanged!).
+  // An action's pull can supersede a poll during hydration and must still apply the recovered photo.
   currentImg = img1
   let avatarFails = true
   let releaseAvatar1
   let releaseState2
   let stateCalls = 0
   let avatarCalls = 0
+  const adoptions = []
   const app2 = await bootClientIndex({
     initialSessions: {
       's-agent-1': { id: 's-agent-1', retainedBy: { mainView: 1 } },
@@ -1378,11 +1395,14 @@ test('index.js pull loop keeps retrying avatar on transient failure without adva
           releaseAvatar1 = () => resolve(rt.mobileEndpoint('avatar', payload))
         })
       }
-      if (endpoint === 'agent-adopt') return { ok: true }
+      if (endpoint === 'agent-adopt') {
+        adoptions.push(payload)
+        return { ok: true }
+      }
       return {}
     },
   })
-  await tick()
+  testContext.after(app2.dispose)
   await tick()
   // Switch back to Bot surface 'b1' to inspect mentions style cleanly.
   const showBot = () => app2.sessionsList.set({
@@ -1392,12 +1412,11 @@ test('index.js pull loop keeps retrying avatar on transient failure without adva
     },
   })
   const style2 = () => [...app2.document.querySelectorAll('style')].find(s => s.dataset.dshBot === 'mentions')?.textContent ?? ''
+  assert.equal(avatarCalls, 1)
+  assert.equal(avatarFails, false)
   assert.equal(style2().includes(img1), false, 'initial rev 8 avatar fetch failed')
   // Pull #1 (order = 2) starts via timer and pauses inside call('avatar').
-  const pollEntry = [...app2.timers.entries()].find(([, t]) => t.ms === 1500 || t.ms === 3000 || t.ms === 5000)
-  assert.ok(pollEntry)
-  app2.timers.delete(pollEntry[0])
-  pollEntry[1].fn()
+  const overlappingPoll = app2.runRosterPoll()
   await tick()
   assert.equal(typeof releaseAvatar1, 'function', 'pull #1 is in-flight inside avatar fetch')
   // Trigger concurrent pull #2 (order = 3) via agent-adopt; it reaches call('state') and waits.
@@ -1408,19 +1427,18 @@ test('index.js pull loop keeps retrying avatar on transient failure without adva
     },
   })
   await tick()
+  assert.deepEqual(adoptions, [{ agentId: 'a1', sessionId: 's-agent-2' }])
   assert.equal(typeof releaseState2, 'function', 'pull #2 is in-flight overlapping pull #1')
-  // Release pull #2's state (sets applied = 3 > pull #1's order = 2) right as pull #1 writes cache!
-  releaseAvatar1()
   releaseState2()
   await tick()
-  await tick()
-  await tick()
+  assert.equal(avatarCalls, 2, 'pull #2 shares the in-flight avatar fetch')
+  releaseAvatar1()
+  await overlappingPoll
   showBot()
   await tick()
   assert.equal(stateCalls, 3)
-  assert.equal(avatarCalls, 2, 'pull #2 hit the cache populated by superseded pull #1 without issuing a 3rd avatar fetch')
-  assert.ok(style2().includes(img1), 'pull #2 hitting cache written by superseded pull #1 must still update roster')
-  await app2.dispose()
+  assert.equal(avatarCalls, 2, 'pull #2 must recover without issuing a third avatar fetch')
+  assert.ok(style2().includes(img1), 'pull #2 must update the roster with the recovered photo')
 })
 
 // -------------------------------------------------------------------------
