@@ -8,6 +8,7 @@ import { t } from '../i18n.js'
 import { lookOf } from '../mark.js'
 import { needsIdleSample } from '../polling.js'
 import { countCards, createSource, heldCardKey } from '../sources.js'
+import { STORAGE } from '../storage.js'
 import { currentPart } from '../text.js'
 
 export function sectionFoldWrites() {
@@ -29,7 +30,7 @@ export function sectionFoldWrites() {
 // source), requests to the host, and the notes the transcript keeps. The shell around the
 // views adds navigation and its own panels. `after` reads the team again once a request
 // is done; `partFor` maps a Bot id, or any part of its chat, to its current part.
-export function teamActions({ call, after, partFor, roster, ui, live, cards, heldCards, turnClock, panelFolded, questionDrafts, foldWrites }) {
+export function teamActions({ call, after, partFor, roster, ui, live, cards, heldCards, turnClock, panelFolded, questionDrafts, foldWrites, storage = globalThis.localStorage }) {
   // A memory is a Bot's or a group chat's; both are opened by id.
   const memoryOf = id => (roster.getSnapshot().roomsById[id] ? { roomId: id } : { botId: id })
   const subjectOf = (snap, id) => snap.byId?.[id]?.id ?? snap.roomsById?.[id]?.id ?? id
@@ -47,7 +48,51 @@ export function teamActions({ call, after, partFor, roster, ui, live, cards, hel
   }
   const clearShortcutsPatch = state => (state.shortcuts ? { shortcuts: false } : {})
   // `id` opens one Bot (page 'bots') or one group chat (page 'groups').
-  const openSettings = (page = 'general', id = null) => { ui.set(state => ({ ...state, ...clearShortcutsPatch(state), settings: { page, id }, menu: null, palette: null, newChat: null })) }
+  const openSettings = (page = 'general', id = null, sectionId = null) => {
+    ui.set(state => ({
+      ...state, ...clearShortcutsPatch(state),
+      settings: { page, id, ...(sectionId ? { sectionId } : {}) },
+      menu: null, palette: null, leftDrawer: false,
+    }))
+  }
+  let taskCreation
+  try {
+    const saved = JSON.parse(storage?.getItem(STORAGE.taskCreation) ?? 'null')
+    if (saved?.taskGroup === true && Array.isArray(saved.members) && /^[0-9a-f]{32}$/u.test(saved.requestId)) taskCreation = saved
+  } catch { /* storage unavailable */ }
+  const saveTaskCreation = payload => {
+    taskCreation = payload
+    try {
+      storage?.setItem(STORAGE.taskCreation, JSON.stringify(payload))
+    } catch { /* storage unavailable */ }
+  }
+  const clearTaskCreation = payload => {
+    if (taskCreation !== payload) return
+    taskCreation = undefined
+    try {
+      const saved = JSON.parse(storage?.getItem(STORAGE.taskCreation) ?? 'null')
+      if (saved?.requestId === payload.requestId) storage?.removeItem(STORAGE.taskCreation)
+    } catch { /* storage unavailable */ }
+    ui?.set(state => (state.settings?.page === 'groups' && state.settings.id === 'new:task-group' ? { ...state } : state))
+  }
+  let taskRequest
+  let paletteSequence = 0
+  const createTaskRoom = async (members, { admin, name, sectionId }, onCreated) => {
+    if (taskCreation === undefined) {
+      const bytes = globalThis.crypto.getRandomValues(new Uint8Array(16))
+      const requestId = Array.from(bytes, byte => byte.toString(16).padStart(2, '0')).join('')
+      saveTaskCreation({ members, admin, name, sectionId, taskGroup: true, greet: true, requestId })
+    }
+    const payload = taskCreation
+    taskRequest ??= after(call('create-room', payload, AbortSignal.timeout(30_000)))
+      .catch(error => {
+        if (['bot/refused', 'bot/invalid', 'bot/read-only', 'bot/not-found', 'bot/task-deleted'].includes(error?.code)) clearTaskCreation(payload)
+        throw error
+      })
+      .finally(() => { taskRequest = undefined })
+    const room = await taskRequest
+    if (onCreated(room)) clearTaskCreation(payload)
+  }
   const MAX_TURN_CLOCK_SESSIONS = 40
   const turnClockOrder = new Set()
   const setTurnClock = (state, sessionId, turns) => {
@@ -100,18 +145,21 @@ export function teamActions({ call, after, partFor, roster, ui, live, cards, hel
     }
   }
   return {
-    // The pane starts at the rail's edge, so a floating drawer would stick out from under it.
-    openNewChat: (mode, sectionId = null) => { ui.set(state => ({ ...state, ...clearShortcutsPatch(state), newChat: mode, newChatSection: sectionId ?? null, inbox: false, inboxTarget: null, menu: null, palette: null, leftDrawer: false })) },
-    // The inbox page sits over the conversation column like New chat (inbox.js).
-    openInbox: () => { ui.set(state => ({ ...state, ...clearShortcutsPatch(state), inbox: true, inboxTarget: null, newChat: null, newChatSection: null, exchange: null, menu: null, palette: null, groupSearch: null, leftDrawer: false })) },
+    openNewTask: (sectionId = null) => {
+      if (!roster.getSnapshot().readOnly) openSettings('groups', 'new:task-group', taskCreation ? taskCreation.sectionId : sectionId)
+    },
+    pendingTaskCreation: () => taskCreation,
+    openInbox: () => { ui.set(state => ({ ...state, ...clearShortcutsPatch(state), inbox: true, inboxTarget: null, exchange: null, menu: null, palette: null, groupSearch: null, leftDrawer: false })) },
     closeInbox: () => { ui.set(state => (state.inbox ? { ...state, inbox: false, inboxTarget: null } : state)) },
     setChatCovered: covered => ui.set(state => (Boolean(state.chatCovered) === Boolean(covered) ? state : { ...state, chatCovered: Boolean(covered) })),
     finishMessageJump: (jump) => { if (jump) ui.set(state => (state.messageJump === jump ? { ...state, messageJump: null } : state)) },
-    openPalette: (query = '') => { ui.set(state => ({ ...state, ...clearShortcutsPatch(state), palette: { query, token: Date.now() }, newChat: null, menu: null })) },
+    openPalette: (query = '', { newConversation } = {}) => {
+      ui.set(state => ({ ...state, ...clearShortcutsPatch(state), palette: { query, ...(newConversation ? { newConversation } : {}), token: ++paletteSequence }, menu: null }))
+    },
     // The token keeps a late exit timer from closing a palette opened again since.
     closePalette: (token) => { ui.set(state => (state.palette && (token === undefined || state.palette.token === token) ? { ...state, palette: null } : state)) },
     // Searching one group's own history, from its header.
-    openGroupSearch: (roomId) => { if (roomId) ui.set(state => ({ ...state, ...clearShortcutsPatch(state), groupSearch: { roomId, token: Date.now() }, palette: null, newChat: null, menu: null })) },
+    openGroupSearch: (roomId) => { if (roomId) ui.set(state => ({ ...state, ...clearShortcutsPatch(state), groupSearch: { roomId, token: Date.now() }, palette: null, menu: null })) },
     closeGroupSearch: (token) => { ui.set(state => (state.groupSearch && (token === undefined || state.groupSearch.token === token) ? { ...state, groupSearch: null } : state)) },
     openExchange: (a, b) => { if (a && b) ui.set(state => ({ ...state, exchange: [a, b] })) },
     openVoice: (id) => { if (id) ui.set(state => ({ ...state, voice: id, menu: null })) },
@@ -159,7 +207,7 @@ export function teamActions({ call, after, partFor, roster, ui, live, cards, hel
     },
     showDetails: (id, tab = null) => { ui.set(state => ({ ...state, inbox: false, details: id, view: 'details', renaming: false, tab, panelYield: yieldTo(state, 'details') })) },
     // Opening the conversation would move focus to its composer and blur the name field.
-    renameBot: (id) => { ui.set(state => ({ ...state, details: id, view: 'details', renaming: true, tab: null, panelYield: yieldTo(state, 'details') })) },
+    renameRoom: (id) => { ui.set(state => ({ ...state, details: id, view: 'details', renaming: true, tab: null, panelYield: yieldTo(state, 'details') })) },
     openSettings,
     // DS Bot's own Models page: the providers DSH serves, their keys and models.
     openModels: () => openSettings('models'),
@@ -169,7 +217,7 @@ export function teamActions({ call, after, partFor, roster, ui, live, cards, hel
     claimReleaseNotes: version => after(call('release-notes-claim', { version })),
     openMemory: (id) => { ui.set(state => ({ ...state, memory: id, menu: null, palette: null })) },
     closeMemory: () => { ui.set(state => (state.memory ? { ...state, memory: null } : state)) },
-    openConnectors: () => { ui.set(state => ({ ...state, ...clearShortcutsPatch(state), settings: { page: 'connectors', id: null }, menu: null, palette: null, newChat: null })) },
+    openConnectors: () => openSettings('connectors'),
     hasPlugins: () => true,
     openPlugins: (focus = null) => openSettings('plugins', focus),
     signIn: () => ui.set(state => ({ ...state, signIn: (state.signIn ?? 0) + 1 })),
@@ -283,15 +331,12 @@ export function teamActions({ call, after, partFor, roster, ui, live, cards, hel
     deleteRoom: id => after(call('delete-room', { id })),
     openMenu: (menu) => { ui.set(state => ({ ...state, menu, palette: null })) },
     closeMenu: () => { ui.set(state => (state.menu ? { ...state, menu: null } : state)) },
-    closeNewChat: () => { ui.set(state => (state.newChat || state.newChatSection ? { ...state, newChat: null, newChatSection: null } : state)) },
     closeExchange: () => { ui.set(state => (state.exchange ? { ...state, exchange: null } : state)) },
     closeOverlay: () => {
       ui.set((state) => {
-        const keepPanel = Boolean(state.newChat || state.exchange || state.inbox)
+        const keepPanel = Boolean(state.exchange || state.inbox)
         return {
           ...state,
-          newChat: null,
-          newChatSection: null,
           exchange: null,
           inbox: false,
           details: keepPanel ? state.details : null,
@@ -305,7 +350,7 @@ export function teamActions({ call, after, partFor, roster, ui, live, cards, hel
     avatarLibrary: (options = {}) => call('avatar-library', options),
     importAvatars: items => call('avatar-import', { items }),
     deleteAvatar: id => call('avatar-delete', { id }),
-    createRoom: (members, options = {}) => after(call('create-room', { members, ...options })),
+    createTaskRoom,
     updateBot: (id, patch) => after(call('update-bot', { id, ...patch })),
     // Give up one wait the Bot has on a hand-off that will not come back.
     abandonWork: id => after(call('abandon-work', { id })),
@@ -353,8 +398,9 @@ export function teamActions({ call, after, partFor, roster, ui, live, cards, hel
     roomTodoRemove: (roomId, id) => after(call('room-todo', { roomId, id, action: 'remove' })),
     roomTodoClear: roomId => after(call('room-todo', { roomId, action: 'clear' })),
     send: (sessionId, text, options = {}) => after(call('send', {
-      sessionId: partFor(sessionId),
+      sessionId: options.taskSend?.taskId ?? partFor(sessionId),
       text,
+      ...(options.taskSend ? { taskSend: options.taskSend, requestId: options.requestId } : {}),
       ...(options.mode === 'steer' || options.mode === 'queue' ? { mode: options.mode } : {}),
       ...(options.images?.length ? { images: options.images } : {}),
       ...(options.files?.length ? { files: options.files } : {}),

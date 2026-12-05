@@ -24,11 +24,13 @@ import { STORAGE } from '../../../ds-bot/src/client/storage.js'
 import { quoteMarkdown } from '../../../ds-bot/src/client/text-annotation.js'
 import { WidgetDock } from '../../../ds-bot/src/client/widget-cell.js'
 import { WorkPauseDock } from '../../../ds-bot/src/client/work-pause-card.js'
+import { TASK_SEND_CHANGED } from '../../../ds-bot/src/shared/task-send.js'
 import { ApprovalDock } from './approval-dock.js'
 import { ClassicControls } from './classic-controls.js'
 import { ClassicPlanReviewDock, ClassicQuestionDock } from './classic-questions.js'
 import { ComposerMenu, activeComposerTrigger, applyTriggerText, buildComposerMenuItems, buildSlashCommands } from './composer-menus.js'
 import { ImageLightbox } from './image-lightbox.js'
+import { workbenchText } from './task-workbench-text.js'
 import {
   FailedSendBar,
   clearFailedSends,
@@ -1344,6 +1346,7 @@ export const Composer = memo(function Composer({ sessionId, placeholder, disable
     } catch (failure) {
       trackInFlightUrls(items, false)
       const errMsg = failure?.message ?? String(failure)
+      const failedText = failure?.draftText ?? value
       const activeBot = rosterRef.current?.byId?.[sessionIdRef.current]
       const activeRoom = rosterRef.current?.roomsById?.[sessionIdRef.current]
       const isSameChat = chatKeyRef.current === originChatKey
@@ -1365,11 +1368,11 @@ export const Composer = memo(function Composer({ sessionId, placeholder, disable
           : item
       ))
       if (!mountedRef.current || !isSameChat) {
-        if (originChatId && draftRevisions.get(originChatId) === clearedRev) {
+        if (failure?.code !== TASK_SEND_CHANGED && originChatId && draftRevisions.get(originChatId) === clearedRev) {
           writeDraft({
             chatId: originChatId,
             part: originSessionId,
-            text: value,
+            text: failedText,
             files: items.map(item => ({
               kind: item.isImage ? 'image' : 'file',
               file: item.file,
@@ -1388,7 +1391,7 @@ export const Composer = memo(function Composer({ sessionId, placeholder, disable
           // message in the recovery shelf so neither the new draft nor the failed send is lost.
           pushFailedSend(originChatKey, {
             id: `fail-${++failedSendSeq}`,
-            text: value,
+            text: failedText,
             items: failedItems,
             error: errMsg,
             time: Date.now(),
@@ -1402,7 +1405,7 @@ export const Composer = memo(function Composer({ sessionId, placeholder, disable
         // and surface the failed message in the recovery shelf with Retry & Restore actions.
         pushFailedSend(chatKeyRef.current, {
           id: `fail-${++failedSendSeq}`,
-          text: value,
+          text: failedText,
           items: failedItems,
           error: errMsg,
           time: Date.now(),
@@ -1410,8 +1413,8 @@ export const Composer = memo(function Composer({ sessionId, placeholder, disable
         return
       }
       setText(() => {
-        textRef.current = value
-        return value
+        textRef.current = failedText
+        return failedText
       })
       if (restored.length > 0) {
         setAttachments(() => {
@@ -1664,6 +1667,9 @@ export const ComposerArea = memo(function ComposerArea({
   name,
   locked,
   waitingForModel,
+  taskIssue,
+  workspaceUnavailable, workspaceUninitialized,
+  roomId,
   readOnly,
   viewingSubagent,
   dmWriting,
@@ -1700,6 +1706,10 @@ export const ComposerArea = memo(function ComposerArea({
     : name ? t('Message {name}', { name }) : t('Message')
 
   return h('div', { ref: composerRootRef, className: 'dsb-composer-root' },
+    taskIssue && !viewingSubagent ? h('div', { className: 'dsb-engine-notice', role: 'status' },
+      t(taskIssue), ' ', h('button', { type: 'button', className: 'bt-mini', onClick: () => actions.openSettings('groups', roomId) }, t('Group settings'))) : null,
+    workspaceUnavailable && !taskIssue && !viewingSubagent ? h('div', { className: 'dsb-engine-notice', role: 'status' },
+      workbenchText(workspaceUninitialized ? 'Initialize this task’s workspace to send a message.' : 'Wait for the task workspace to be ready before sending.')) : null,
     !viewingSubagent ? h(MemoMemberDock, { sessionId: activeSessionId, useRoster: hooks.useRoster, useWork, useComputer, actions }) : null,
     !viewingSubagent ? h(MemoModelChoiceDock, { sessionId: activeSessionId, useRoster: hooks.useRoster, actions }) : null,
     !viewingSubagent ? h(MemoQuestionDock, { sessionId: activeSessionId, useRoster: hooks.useRoster, useCards, useHeldCards, actions }) : null,

@@ -19,8 +19,26 @@ import { ChatBackgroundSection } from './appearance-page.js'
 import { t } from './i18n.js'
 import { ESCAPE_PRIORITY, useEscape } from './overlay-hooks.js'
 import { ApprovalSettings } from './approval-settings.js'
+import { PermissionPicker } from './permission-picker.js'
 
 const capitalize = word => word[0].toUpperCase() + word.slice(1)
+
+export function BotConnectors({ bot, roster, actions, run, disabled }) {
+  const data = roster.connectors
+  const ready = (data?.connectors ?? []).filter(connector => connector.state === 'ready')
+  const mail = data?.mail
+  const rows = mail?.accounts?.length ? [...ready, { id: 'mail', name: t('Mailbox'), offFor: mail.offFor }] : ready
+  if (rows.length === 0) return null
+  return h(Card, { title: t('Connectors') }, rows.map(connector => {
+    const offFor = connector.offFor ?? []
+    return h(SwitchRow, {
+      key: connector.id, label: connector.name, on: !offFor.includes(bot.id), disabled,
+      onChange: enabled => run(actions.connectorSet(connector.id, {
+        offFor: enabled ? offFor.filter(id => id !== bot.id) : [...offFor, bot.id],
+      })),
+    })
+  }))
+}
 
 // Settings save on blur or Enter, with no Save button; Escape puts the
 // saved value back. A required field never saves empty. Where the field sits in a page
@@ -278,6 +296,12 @@ export function BotSettingsForm({ bot, roster, actions, run }) {
         h(FolderMenu, { value: bot.workDir, actions, run, disabled: readOnly, onPick: workDir => save({ workDir }) })),
       // A private Bot works in its own folder only; a local agent keeps its own file permissions.
       bot.private === true || bot.engine !== undefined ? null : h(ExtraFolders, { value: bot.extraDirs, actions, run, disabled: readOnly, onSave: extraDirs => save({ extraDirs }) })),
+    roster.permissions?.options?.length ? h(Card, { title: t('Permissions') },
+      h('div', { className: 'bt-set-row bt-bs-row bt-bs-stack' },
+        h(PermissionPicker, {
+          catalog: roster.permissions, saved: bot.permission ?? roster.permissions.defaultPreset,
+          repick: bot.permission === undefined, wide: true, disabled: readOnly, onPick: permission => save({ permission }),
+        }))) : null,
     h(ApprovalSettings, { target: bot, roster, Card }),
     h(Card, { title: t('Privacy') },
       h(SwitchRow, {
@@ -291,6 +315,7 @@ export function BotSettingsForm({ bot, roster, actions, run }) {
       h(Row, { label: t('What this Bot does'), hint: t('Its job on the team. Part of the Bot\'s system prompt.'), stack: true },
         h(InlineText, { label: t('Instructions'), value: bot.instructions, multiline: true, disabled: readOnly, placeholder: t('What this Bot is responsible for…'), onSave: instructions => save({ instructions }) }))),
     h(BotCapabilitiesCard, { bot, roster, actions, run, Card, disabled: readOnly }),
+    h(BotConnectors, { bot, roster, actions, run, disabled: readOnly }),
     h(BotComputerCard, { bot, roster, actions, run, Card, Row, disabled: readOnly }),
     roster.memory === false ? null : h(MemoryCard, { bot, actions }),
     h(BotSchedules, { bot, roster, actions }),

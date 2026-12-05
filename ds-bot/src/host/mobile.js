@@ -393,6 +393,7 @@ export function install(rt) {
   async function roomChat(body) {
     const room = rt.roomOf(String(body.roomId ?? ''))
     if (room === undefined) throw Object.assign(new Error('Unknown group chat'), { code: 'bot/not-found' })
+    if (room.taskWorkspacePending) return { roomId: room.id, items: [], cursor: null, running: false, speaking: null }
     const cursor = body.cursor ?? undefined
     const after = cursor === undefined && body.after && typeof body.after === 'object' ? body.after : null
     const parts = rt.partsOf(undefined, room.id)

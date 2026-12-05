@@ -6,14 +6,16 @@
 // Computer-local only: phone and remote links refuse `workspace-*` and `terminal-*`
 // (remote.js), and terminal output rides local SSE only (`publishLocalFeed`).
 import { spawn } from 'node:child_process'
-import { randomUUID } from 'node:crypto'
-import { watch as fsWatch, constants as fsConstants } from 'node:fs'
-import { access, copyFile, mkdtemp, open, readdir, readFile, realpath, rm, stat } from 'node:fs/promises'
+import { createHash, randomUUID } from 'node:crypto'
+import { watch as fsWatch, constants as fsConstants, lstatSync, realpathSync } from 'node:fs'
+import { access, copyFile, lstat, mkdir, mkdtemp, open, readdir, readFile, realpath, rm, rmdir, stat, writeFile } from 'node:fs/promises'
 import { tmpdir } from 'node:os'
 import { basename, dirname, extname, isAbsolute, join, posix as posixPath, relative, resolve, sep, win32 as win32Path } from 'node:path'
 import { StringDecoder } from 'node:string_decoder'
 import { pathToFileURL } from 'node:url'
+import { taskScope } from '../shared/workbench.js'
 import { within } from './folders.js'
+import { readWorktree } from './workspace-git.js'
 import { createWorkspaceSearcher } from './workspace-search.js'
 import { isInjectedGitConfigEnvKey } from './git-config-env.js'
 import { parseXlsxBuffer } from './xlsx-preview.js'
@@ -81,6 +83,7 @@ const CODE_LANGUAGES = new Map([
 const invalid = message => Object.assign(new Error(message), { code: 'bot/invalid' })
 const notFound = message => Object.assign(new Error(message), { code: 'bot/not-found' })
 const refused = message => Object.assign(new Error(message), { code: 'bot/refused' })
+const stale = message => Object.assign(new Error(message), { code: 'bot/stale' })
 
 const withinRoot = (inner, outer) => (process.platform === 'win32'
   ? within(inner.toLowerCase(), outer.toLowerCase())
@@ -556,8 +559,8 @@ function isIgnoredWatchRel(rel) {
 
 export function install(rt) {
   const { ctx } = rt
-  /** @type {Map<string, { id: string, cwd: string, title: string, pty: boolean, exited: boolean, closed: boolean, exitCode: number | null, buffer: string, parts: { seq: number, text: string }[], startSeq: number, endSeq: number, write: (data: string) => Promise<void>, resize: (cols: number, rows: number) => Promise<void>, terminate: () => Promise<void> }>} */
   const terminals = new Map()
+  const taskEnvironments = new Map()
   const rootWatches = new Map()
   const watchSessions = new Map()
   const inFlightWatchOps = new Set()
@@ -666,10 +669,278 @@ export function install(rt) {
   }
   const searcher = createWorkspaceSearcher({ withinRoot, isProtectedData })
 
+  const taskRequested = body => body.taskId !== undefined || body.environmentId !== undefined || body.connection !== undefined
+    || body.candidateConnection !== undefined
+  const taskRoom = taskId => {
+    const room = rt.roomOf(taskId)
+    return room?.id === taskId && room?.taskGroup === true ? room : undefined
+  }
+  const taskConnection = room => rt.taskWorkbenchConnection?.(room) ?? room.workbenchConnection ?? 'local'
+  const roomForSession = sessionId => rt.roomOf(sessionId) ?? rt.roomOf(
+    rt.groupOwners?.get(sessionId)?.roomId ?? rt.taskOwners?.get(sessionId)?.roomId ?? rt.pastOwners?.get(sessionId)?.roomId,
+  )
+  const taskFolder = rt.localTaskFolder
+  const profileId = createHash('sha256').update(resolve(rt.dshHome ?? rt.home)).digest('hex')
+  const terminalPermission = permission => {
+    if (rt.readOnly?.() !== undefined || permission === 'read-only') return false
+    if (permission === undefined || permission === 'review') return true
+    try {
+      const sandbox = ctx.get?.('permissionPresets')?.resolve(permission)?.sandbox
+      return typeof sandbox === 'string' && sandbox !== 'read-only'
+    } catch {
+      return false
+    }
+  }
+  const sameBinding = (environment, room) => room !== undefined
+    && !room.taskWorkspacePending
+    && taskConnection(room) === 'local'
+    && taskFolder(room) === environment.folder
+    && room.permission === environment.permission
+    && terminalPermission(room.permission) === environment.terminalAllowed
+
+  const currentTaskEnvironment = scope => {
+    const environment = taskEnvironments.get(scope.taskId)
+    return environment?.environmentId === scope.environmentId && sameBinding(environment, taskRoom(scope.taskId))
+  }
+  const savedTaskEnvironment = (room, scope) => {
+    const saved = room?.localTaskEnvironment
+    return saved?.profileId === profileId && saved.environmentId === scope.environmentId && sameBinding(saved, room)
+  }
+  const retirements = new Set()
+  const invalidateTaskEnvironment = environment => {
+    if (taskEnvironments.get(environment.taskId) !== environment) return
+    taskEnvironments.delete(environment.taskId)
+    for (const [id, term] of terminals) {
+      if (term.scope.environmentId !== environment.environmentId) continue
+      terminals.delete(id)
+      const retirement = term.terminate().catch(() => {}).finally(() => retirements.delete(retirement))
+      retirements.add(retirement)
+    }
+    for (const session of watchSessions.values()) {
+      if (session.scope.environmentId === environment.environmentId) unwatchWorkspace({ watchId: session.id })
+    }
+  }
+  const reconcileTaskEnvironments = () => {
+    for (const environment of taskEnvironments.values()) {
+      if (!sameBinding(environment, taskRoom(environment.taskId))) invalidateTaskEnvironment(environment)
+    }
+  }
+  const offSaved = rt.onSaved?.(reconcileTaskEnvironments)
+  const offAdopted = rt.onAdopted?.(reconcileTaskEnvironments)
+  const directoryIdentity = info => `${info.dev}:${info.ino}:${info.birthtimeNs}`
+
+  async function authorizeTaskFolder(path) {
+    if (await isProtectedData(path) || await rt.privateClash?.(path)
+      || (await Promise.all([rt.dshHome, rt.home, process.env.DS_BOT_USER_DSH_HOME?.trim()].filter(Boolean).map(rt.real)))
+        .some(data => withinRoot(data, path))) {
+      throw refused('Task workspace folder is outside the authorized workspace')
+    }
+  }
+
+  async function inspectTaskFolder(folder, explicit = true) {
+    if (folder === undefined) throw notFound('Task team workspace is unavailable')
+    if (typeof folder !== 'string' || !isAbsolute(folder)) throw refused('Task workspace folder is not a local absolute path')
+    let root
+    let info
+    try {
+      root = await realpath(folder)
+      info = await lstat(root, { bigint: true })
+    } catch (error) {
+      if (error.code === 'ENOENT' || error.code === 'ENOTDIR') throw notFound('Task workspace folder does not exist')
+      throw refused('Task workspace folder is unavailable')
+    }
+    if (!info.isDirectory()) throw notFound('Task workspace folder does not exist')
+    if (explicit && rootKeyOf(root) !== rootKeyOf(resolve(folder))) throw refused('Task workspace folder is outside the authorized workspace')
+    await authorizeTaskFolder(root)
+    return { root, identity: directoryIdentity(info) }
+  }
+
+  function assertLocalTaskIdentity({ root, identity }) {
+    try {
+      const info = lstatSync(root, { bigint: true })
+      if (info.isDirectory() && directoryIdentity(info) === identity
+        && rootKeyOf(realpathSync(root)) === rootKeyOf(root)) return
+    } catch {}
+    throw stale('The local task directory changed')
+  }
+
+  const prepareLocalTaskEnvironment = (room, place) => ({
+    taskId: room.id, folder: place.root, permission: room.permission, terminalAllowed: terminalPermission(room.permission),
+    profileId, environmentId: `local-${randomUUID()}`, ...place,
+  })
+
+  async function validateSharedRoot(input) {
+    if (typeof input !== 'string' || !isAbsolute(input) || input.length > 3500
+      || /[\p{Cc}\p{Cf}\p{Zl}\p{Zp}]/u.test(input) || input.split(/[\\/]/).some(part => part === '.' || part === '..')) {
+      throw invalid('Enter an absolute local workspace root')
+    }
+    const root = resolve(input)
+    if (root === dirname(root)) throw invalid('Select a folder inside this filesystem')
+    const canonical = await rt.realBeyond(root)
+    if (rootKeyOf(canonical) !== rootKeyOf(root)) throw refused('The shared workspace root cannot traverse a symbolic link')
+    await authorizeTaskFolder(root)
+    for (let path = root; path !== dirname(path); path = dirname(path)) {
+      try {
+        if (!(await lstat(path)).isDirectory()) throw refused('The shared workspace root must be a folder')
+        if (await lstat(join(path, '.dsbot-workspace-owner')).catch(error => {
+          if (error.code === 'ENOENT') return undefined
+          throw error
+        })) throw refused('The shared workspace root cannot be inside a managed task directory')
+      } catch (error) {
+        if (error.code !== 'ENOENT') throw error
+      }
+    }
+    return root
+  }
+
+  async function initializeLocalTaskFolder({ sharedRoot, root }, owner, verify) {
+    const unavailable = () => Object.assign(new Error('Could not create or verify the local task directory.'), { code: 'bot/workspace-unavailable' })
+    const conflict = () => Object.assign(new Error('The planned task directory already exists and is not owned by this task.'), { code: 'bot/workspace-conflict' })
+    const marker = join(root, '.dsbot-workspace-owner')
+    try {
+      if (dirname(root) !== sharedRoot || await validateSharedRoot(sharedRoot) !== sharedRoot) throw unavailable()
+      verify()
+      await mkdir(sharedRoot, { recursive: true, mode: 0o700 })
+      const parent = await inspectTaskFolder(sharedRoot)
+      await authorizeTaskFolder(root)
+      verify()
+      try {
+        await mkdir(root, { mode: 0o700 })
+        let created
+        try {
+          created = await inspectTaskFolder(root)
+          assertLocalTaskIdentity(parent)
+          assertLocalTaskIdentity(created)
+          await writeFile(marker, owner, { flag: 'wx', mode: 0o600, flush: true })
+        } catch (error) {
+          if (created) {
+            try {
+              assertLocalTaskIdentity(parent)
+              assertLocalTaskIdentity(created)
+              await rmdir(root)
+            } catch {}
+          }
+          throw error
+        }
+      } catch (error) {
+        if (error.code !== 'EEXIST') throw error
+        if (!(await lstat(root)).isDirectory()) throw conflict()
+      }
+      const place = await inspectTaskFolder(root)
+      if ((await inspectTaskFolder(sharedRoot)).identity !== parent.identity) throw unavailable()
+      try {
+        if (!(await lstat(marker)).isFile()) throw conflict()
+        const proof = await open(marker, fsConstants.O_RDONLY | (fsConstants.O_NOFOLLOW ?? 0) | (fsConstants.O_NONBLOCK ?? 0))
+        try {
+          const info = await proof.stat()
+          if (!info.isFile() || info.size !== owner.length || await proof.readFile('utf8') !== owner) throw conflict()
+        } finally {
+          await proof.close()
+        }
+      } catch {
+        throw conflict()
+      }
+      await access(root, fsConstants.R_OK | fsConstants.W_OK | fsConstants.X_OK)
+      verify()
+      return place
+    } catch (error) {
+      if (error.code?.startsWith('bot/')) throw error
+      throw unavailable()
+    }
+  }
+
+  async function taskRequest(body, discover = false) {
+    if (disposed) throw refused('Host is shutting down')
+    const { taskId, environmentId, connection } = body
+    if (typeof taskId !== 'string' || !taskId || taskId.trim() !== taskId || taskId.length > 256) {
+      throw invalid('A stable taskId is required')
+    }
+    if ((!discover || environmentId !== undefined) && (typeof environmentId !== 'string' || !environmentId)) {
+      throw invalid('A task environmentId is required')
+    }
+    await rt.load()
+    if (disposed) throw refused('Host is shutting down')
+    const room = taskRoom(taskId)
+    const previous = taskEnvironments.get(taskId)
+    if (!room) {
+      if (previous) invalidateTaskEnvironment(previous)
+      throw notFound('Unknown task')
+    }
+    if (room.taskWorkspacePending) return { room, connection: null }
+    const selected = taskConnection(room)
+    if (selected !== 'local' && previous) invalidateTaskEnvironment(previous)
+    if (typeof selected !== 'string' || selected === '' || (connection !== undefined && connection !== selected)) {
+      throw refused('This task connection is unavailable')
+    }
+    if (selected !== 'local' && environmentId?.startsWith('local-')) throw stale('Task environment changed')
+    return { room, connection: selected }
+  }
+
+  async function resolveTaskEnvironment(body) {
+    if (disposed) throw refused('Host is shutting down')
+    const { taskId, environmentId, expectedRoot } = body
+    const previous = taskEnvironments.get(taskId)
+    const room = taskRoom(taskId)
+    if (!room) {
+      if (previous) invalidateTaskEnvironment(previous)
+      throw notFound('Unknown task')
+    }
+    if (taskConnection(room) !== 'local') throw stale('Task environment changed')
+    if (environmentId !== undefined && previous?.environmentId !== environmentId && !savedTaskEnvironment(room, body)) throw stale('Task environment changed')
+    const folder = taskFolder(room)
+    const permission = room.permission
+    const terminalAllowed = terminalPermission(permission)
+    const binding = { taskId, folder, permission, terminalAllowed }
+    let root
+    let identity
+    try {
+      ({ root, identity } = await inspectTaskFolder(folder, room.workDir !== undefined))
+      const target = room.taskWorkspaceTargets?.local
+      if (target && (target.root !== root || target.identity !== identity)) throw stale('The local task directory changed')
+    } catch (error) {
+      if (previous && sameBinding(binding, taskRoom(taskId))) invalidateTaskEnvironment(previous)
+      throw error
+    }
+    if (disposed) throw refused('Host is shutting down')
+    if (!sameBinding(binding, taskRoom(taskId))) throw stale('Task environment changed')
+    let current = taskEnvironments.get(taskId)
+    if (current && (!sameBinding(current, room) || current.root !== root || current.identity !== identity)) {
+      invalidateTaskEnvironment(current)
+      current = undefined
+    }
+    const saved = room.localTaskEnvironment
+    const reusable = saved?.profileId === profileId && sameBinding(saved, room) && saved.root === root && saved.identity === identity
+    if (environmentId !== undefined && (current?.environmentId ?? (reusable ? saved.environmentId : undefined)) !== environmentId) {
+      throw stale('Task environment changed')
+    }
+    if (expectedRoot !== undefined && (typeof expectedRoot !== 'string' || rootKeyOf(expectedRoot) !== rootKeyOf(root))) {
+      throw stale('Workspace folder changed')
+    }
+    if (!current) {
+      current = { ...binding, profileId, environmentId: reusable ? saved.environmentId : `local-${randomUUID()}`, root, identity }
+      taskEnvironments.set(taskId, current)
+      if (!reusable && rt.readOnly?.() === undefined) {
+        room.localTaskEnvironment = current
+        try {
+          await rt.save?.({ required: true })
+        } catch (error) {
+          if (room.localTaskEnvironment === current) delete room.localTaskEnvironment
+          invalidateTaskEnvironment(current)
+          throw error
+        }
+        if (!currentTaskEnvironment(current)) throw stale('Task environment changed')
+      }
+    }
+    return current
+  }
+
   const resolveWorkspaceRoot = async (sessionId) => {
     await rt.load()
     let raw
     if (typeof sessionId === 'string' && sessionId !== '') {
+      const task = roomForSession(sessionId)
+      rt.assertTaskWorkspaceInitialized?.(task)
+      if (task?.taskGroup === true && taskConnection(task) !== 'local') throw refused('This task requires its configured connection')
       // Prefer the live session's active working directory (honors `working_directory` subfolder moves).
       const live = ctx.sessions?.get?.(sessionId)
       if (live !== undefined) raw = rt.sessionFolder?.(live)
@@ -699,6 +970,25 @@ export function install(rt) {
     if (await isProtectedData(realRoot)) throw refused('Workspace folder is inside protected data')
     if (!(await rt.isFolder(realRoot))) throw notFound('Workspace folder does not exist')
     return realRoot
+  }
+
+  async function routeWorkbench(family, name, body, signal, local) {
+    const discover = family === 'workspace' && name === 'environment'
+    if (!discover && !taskRequested(body)) return local()
+    const { room, connection } = await taskRequest(body, discover)
+    if (discover && body.candidateConnection !== undefined) return rt.taskWorkspacePlan(room, body.candidateConnection)
+    if (room.taskWorkspacePending) {
+      if (discover && body.environmentId === undefined && body.connection === undefined) {
+        return { status: 'uninitialized', taskId: room.id, connection: null, root: null, environmentId: null, terminalAllowed: false, capabilities: {} }
+      }
+      rt.assertTaskWorkspaceInitialized(room)
+    }
+    if (connection !== 'local') {
+      if (typeof rt.remoteWorkbenchEndpoint !== 'function') throw refused('This task connection is unavailable')
+      if (taskRoom(room.id) !== room || taskConnection(room) !== connection) throw stale('Task environment changed')
+      return rt.remoteWorkbenchEndpoint({ family, name, body, signal, room, connection })
+    }
+    return local(await resolveTaskEnvironment(body))
   }
 
   const resolveSafeTarget = async (realRoot, inputPath = '') => {
@@ -752,7 +1042,7 @@ export function install(rt) {
     }
   }
 
-  async function watchWorkspace(realRoot, body = {}) {
+  async function watchWorkspace(realRoot, body, scope) {
     if (disposed) throw refused('Host is shutting down')
     const requestedId = typeof body.watchId === 'string' && body.watchId.trim() !== '' ? body.watchId.trim() : null
     const extraDirs = Array.isArray(body.dirs)
@@ -789,14 +1079,16 @@ export function install(rt) {
       const overflow = rootWatch.overflow
       rootWatch.dirtyPaths.clear()
       rootWatch.overflow = false
-      const watchIds = [...rootWatch.sessions].map(s => s.id)
-      emitLocal('workspace-changed', {
-        watchId: watchIds[0] ?? null,
-        watchIds,
-        root: rootWatch.root,
-        paths,
-        overflow,
-      })
+      const watchGroups = new Map()
+      for (const session of rootWatch.sessions) {
+        if (session.scope.taskId && !currentTaskEnvironment(session.scope)) continue
+        const key = session.scope.environmentId
+        if (!watchGroups.has(key)) watchGroups.set(key, { scope: session.scope, watchIds: [] })
+        watchGroups.get(key).watchIds.push(session.id)
+      }
+      for (const { scope, watchIds } of watchGroups.values()) {
+        emitLocal('workspace-changed', { ...scope, watchId: watchIds[0], watchIds, root: rootWatch.root, paths, overflow })
+      }
     }
 
     const queueChange = (rootWatch, rel) => {
@@ -976,6 +1268,7 @@ export function install(rt) {
 
     // Reuse or replace an existing watch session id.
     const existingSession = requestedId ? watchSessions.get(requestedId) : undefined
+    if (existingSession && existingSession.scope.environmentId !== scope.environmentId) throw notFound('Unknown workspace watch')
     if (existingSession && existingSession.rootKey === rootKey && !existingSession.closed) {
       const rootWatch = rootWatches.get(rootKey)
       if (rootWatch && !rootWatch.closed) {
@@ -1035,6 +1328,7 @@ export function install(rt) {
       id,
       rootKey,
       root: realRoot,
+      scope,
       dirs: new Set(extraDirs),
       closed: false,
       lastActiveAt: Date.now(),
@@ -1113,13 +1407,55 @@ export function install(rt) {
   }
 
   async function workspaceEndpoint(name, body = {}, signal) {
-    if (name === 'changes') return changesDetail(body, signal)
-    if (name === 'unwatch') return unwatchWorkspace(body)
-    if (name === 'search' && body.cancel === true) return searcher.cancel(body.searchId)
+    return routeWorkbench('workspace', name, body, signal, async environment => {
+      if (!environment) return workspaceLocal(name, body, signal)
+      const scope = taskScope(environment)
+      const result = name === 'environment'
+        ? await describeTaskEnvironment(environment, signal)
+        : await workspaceLocal(name, body, signal, environment)
+      await resolveTaskEnvironment(scope)
+      return { ...result, ...scope }
+    })
+  }
+
+  async function describeTaskEnvironment({ root, terminalAllowed }, signal) {
+    return {
+      connection: 'local',
+      status: 'ready',
+      root,
+      terminalAllowed,
+      git: await readWorktree(root, signal),
+      capabilities: {
+        git: true,
+        workspaceList: true,
+        workspaceRead: true,
+        workspaceSearch: true,
+        workspaceWatch: true,
+        workspaceOpen: true,
+        workspaceChanges: ctx.get?.('workspaceChanges') !== undefined,
+        terminal: true,
+        botRead: true,
+        botWrite: true,
+        botCommand: true,
+        localAgent: typeof rt.isLocalAgentAvailable === 'function',
+        background: typeof rt.startTask === 'function',
+      },
+    }
+  }
+
+  async function workspaceLocal(name, body, signal, environment) {
+    const scope = environment ? taskScope(environment) : {}
+    if (name === 'changes') return changesDetail(body, signal, environment)
+    if (name === 'unwatch') {
+      const watch = watchSessions.get(typeof body.watchId === 'string' ? body.watchId.trim() : '')
+      if (watch && watch.scope.environmentId !== scope.environmentId) throw notFound('Unknown workspace watch')
+      return unwatchWorkspace(body)
+    }
+    if (name === 'search' && body.cancel === true) return searcher.cancel(body.searchId, scope.environmentId)
     const sessionId = typeof body.sessionId === 'string' ? body.sessionId : ''
     let realRoot
     try {
-      realRoot = await resolveWorkspaceRoot(sessionId)
+      realRoot = environment?.root ?? await resolveWorkspaceRoot(sessionId)
     } catch (error) {
       if (name === 'list' && (body.path ?? '') === '' && error?.code === 'bot/not-found') {
         const fallback = rt.teamFolder() ?? resolve(rt.defaultTeamFolder())
@@ -1128,7 +1464,7 @@ export function install(rt) {
       throw error
     }
 
-    if (typeof body.expectedRoot === 'string' && body.expectedRoot !== '') {
+    if (!environment && typeof body.expectedRoot === 'string' && body.expectedRoot !== '') {
       const expected = await rt.real(body.expectedRoot)
       const sameRoot = process.platform === 'win32'
         ? expected.toLowerCase() === realRoot.toLowerCase()
@@ -1179,6 +1515,7 @@ export function install(rt) {
     if (name === 'search') {
       return await searcher.search({
         realRoot,
+        environmentId: scope.environmentId,
         query: typeof body.query === 'string' ? body.query : '',
         includeHidden: body.includeHidden === true,
         respectGitignore: body.respectGitignore !== false,
@@ -1190,7 +1527,7 @@ export function install(rt) {
     }
 
     if (name === 'watch') {
-      return await watchWorkspace(realRoot, body)
+      return await watchWorkspace(realRoot, body, scope)
     }
 
     if (name === 'open') {
@@ -1202,6 +1539,7 @@ export function install(rt) {
       const info = await stat(target)
       const isDirectory = info.isDirectory()
       if (!isDirectory && !info.isFile()) throw invalid('Path is neither a file nor a folder')
+      if (environment) await resolveTaskEnvironment(scope)
       if (typeof rt.openWorkspacePath === 'function') {
         await rt.openWorkspacePath({ target, root: realRoot, action, isDirectory })
       } else {
@@ -1326,8 +1664,15 @@ export function install(rt) {
   async function resolveWorkspaceTarget(body = {}) {
     if (disposed) throw refused('Host is shutting down')
     const sessionId = typeof body.sessionId === 'string' ? body.sessionId : ''
-    const realRoot = await resolveWorkspaceRoot(sessionId)
-    if (typeof body.expectedRoot === 'string' && body.expectedRoot !== '') {
+    let environment
+    if (taskRequested(body)) {
+      await rt.refresh?.()
+      const { connection } = await taskRequest(body)
+      if (connection !== 'local') throw refused('This action requires a local workspace')
+      environment = await resolveTaskEnvironment(body)
+    }
+    const realRoot = environment?.root ?? await resolveWorkspaceRoot(sessionId)
+    if (!environment && typeof body.expectedRoot === 'string' && body.expectedRoot !== '') {
       const expected = await rt.real(body.expectedRoot)
       const sameRoot = process.platform === 'win32'
         ? expected.toLowerCase() === realRoot.toLowerCase()
@@ -1350,7 +1695,8 @@ export function install(rt) {
     } else {
       dir = isDirectory ? target : dirname(target)
     }
-    return { root: realRoot, target, dir, isDirectory }
+    if (environment) await resolveTaskEnvironment(taskScope(environment))
+    return { root: realRoot, target, dir, isDirectory, ...(environment ? taskScope(environment) : {}) }
   }
 
   // Private Electron main <-> Host parent-child Node IPC channel (`DS_BOT_APP=1`).
@@ -1368,14 +1714,20 @@ export function install(rt) {
   }
   hostIpc?.on?.('message', onHostIpc)
 
-  async function changesDetail(body = {}, signal) {
+  async function changesDetail(body, signal, environment) {
     const service = ctx.get?.('workspaceChanges')
     if (service === undefined) throw notFound('Change review is not available on this host')
-    const sessionId = typeof body.sessionId === 'string' ? body.sessionId : ''
+    const room = environment ? taskRoom(environment.taskId) : undefined
+    const sessionId = body.sessionId === undefined && room
+      ? rt.sessionOfRoom(room)
+      : typeof body.sessionId === 'string' ? body.sessionId : ''
     const seq = Number(body.seq)
-    if (sessionId === '' || !Number.isInteger(seq)) throw invalid('Valid sessionId and seq are required')
+    if (!sessionId || !Number.isInteger(seq)) throw invalid('Valid sessionId and seq are required')
+    if (environment && roomForSession(sessionId)?.id !== environment.taskId) throw notFound('Unknown task session')
     const summary = service.summary(sessionId, seq)
     if (summary === undefined) throw Object.assign(new Error('These changes are no longer available'), { code: 'bot/stale' })
+    if (environment && (typeof summary.cwd !== 'string' || !isAbsolute(summary.cwd)
+      || !withinRoot(await rt.real(summary.cwd), environment.root))) throw stale('These changes belong to a different workspace')
     if (body.index === undefined) {
       return {
         sessionId,
@@ -1438,6 +1790,7 @@ export function install(rt) {
     const parts = term.parts.filter(part => part.seq > from).map(part => ({ seq: part.seq, text: part.text }))
     return {
       id: term.id,
+      ...term.scope,
       start: term.startSeq,
       end: term.endSeq,
       clearedAt: term.clearedAt ?? 0,
@@ -1452,6 +1805,7 @@ export function install(rt) {
   const terminalListEntry = (term, positions) => {
     const base = {
       id: term.id,
+      ...term.scope,
       cwd: term.cwd,
       title: term.title,
       customTitle: term.customTitle === true,
@@ -1469,10 +1823,14 @@ export function install(rt) {
     return { ...base, ...catchup, cwd: term.cwd, title: term.title, customTitle: term.customTitle === true, ...(term.shell ? { shell: term.shell } : {}), pty: term.pty }
   }
 
-  async function openTerminal(body = {}, signal) {
-    if (disposed) throw refused('Host is shutting down')
-    if (signal?.aborted) throw Object.assign(new Error('Terminal launch cancelled'), { code: 'bot/aborted' })
-    if (terminals.size + reservedSlots >= MAX_TERMINALS) {
+  async function openTerminal(body, signal, environment) {
+    const assertLaunchActive = () => {
+      if (disposed) throw refused('Host is shutting down')
+      if (signal?.aborted) throw Object.assign(new Error('Terminal launch cancelled'), { code: 'bot/aborted' })
+      if (environment && !currentTaskEnvironment(environment)) throw stale('Task environment changed')
+    }
+    assertLaunchActive()
+    if (terminals.size + reservedSlots + retirements.size >= MAX_TERMINALS) {
       throw refused(`Too many open terminals (max ${MAX_TERMINALS})`)
     }
     reservedSlots += 1
@@ -1480,9 +1838,13 @@ export function install(rt) {
     const spawnDone = new Promise((done) => { releaseSpawn = done })
     inFlightSpawns.add(spawnDone)
     try {
-      const cwd = await resolveWorkspaceRoot(body.sessionId)
-      if (disposed) throw refused('Host is shutting down')
-      if (signal?.aborted) throw Object.assign(new Error('Terminal launch cancelled'), { code: 'bot/aborted' })
+      if (!environment) {
+        await rt.load()
+        if (roomForSession(body.sessionId)?.taskGroup === true) throw invalid('A task terminal requires a taskId and environmentId')
+      }
+      const cwd = environment?.root ?? await resolveWorkspaceRoot(body.sessionId)
+      const scope = environment ? taskScope(environment) : {}
+      assertLaunchActive()
       const cols = clampDim(body.cols, 80, 20, 400)
       const rows = clampDim(body.rows, 24, 6, 120)
       let argv = defaultShell()
@@ -1490,14 +1852,14 @@ export function install(rt) {
       if (typeof body.shell === 'string' && body.shell.trim() !== '') {
         const wanted = body.shell.trim()
         const detected = await detectAvailableShells(rt.shellDetectOptions)
-        if (disposed) throw refused('Host is shutting down')
-        if (signal?.aborted) throw Object.assign(new Error('Terminal launch cancelled'), { code: 'bot/aborted' })
         const matched = detected.shells.find(s => s.id === wanted || s.path === wanted)
         if (!matched) throw invalid(`Unknown or unavailable shell: ${wanted}`)
         argv = matched.argv
         shellName = matched.name
       }
-      const id = `term-${randomUUID().slice(0, 8)}`
+      if (environment) await resolveTaskEnvironment(scope)
+      assertLaunchActive()
+      const id = `term-${randomUUID()}`
       const title = basename(cwd) || cwd
 
       const subprocess = ctx.get?.('subprocess')
@@ -1525,7 +1887,7 @@ export function install(rt) {
         const parts = record.parts.filter(part => part.seq >= start && part.seq <= end).map(part => ({ seq: part.seq, text: part.text }))
         pendingOut = ''
         pendingStart = 0
-        emitLocal('terminal', { id, chunk, start, end, parts })
+        if (!scope.taskId || currentTaskEnvironment(scope)) emitLocal('terminal', { id, ...scope, chunk, start, end, parts })
         trimScrollback(record)
       }
       const enqueueChunk = (text) => {
@@ -1548,7 +1910,7 @@ export function install(rt) {
           return
         }
         if (flushTimer !== null) { clearTimeout(flushTimer); flush() }
-        emitLocal('terminal-exit', { id, code: record.exitCode, end: record.endSeq })
+        if (!scope.taskId || currentTaskEnvironment(scope)) emitLocal('terminal-exit', { id, ...scope, code: record.exitCode, end: record.endSeq })
       }
 
       if (typeof subprocess?.spawnTerminal === 'function') {
@@ -1562,13 +1924,17 @@ export function install(rt) {
           graceMs: TERMINAL_GRACE_MS,
           signal,
         })
-        if (disposed || signal?.aborted) {
+        try {
+          if (environment) await resolveTaskEnvironment(scope)
+          assertLaunchActive()
+        } catch (error) {
           await handle.terminate().catch(() => {})
-          throw disposed ? refused('Host is shutting down') : Object.assign(new Error('Terminal launch cancelled'), { code: 'bot/aborted' })
+          throw error
         }
         const decoder = new StringDecoder('utf8')
         record = {
           id,
+          scope,
           cwd,
           title,
           customTitle: false,
@@ -1629,6 +1995,7 @@ export function install(rt) {
         }
         record = {
           id,
+          scope,
           cwd,
           title,
           customTitle: false,
@@ -1700,7 +2067,7 @@ export function install(rt) {
         })
       }
 
-      return { id, cwd, title, customTitle: false, ...(shellName ? { shell: shellName } : {}), cols, rows, pty: record.pty }
+      return { id, ...scope, cwd, title, customTitle: false, ...(shellName ? { shell: shellName } : {}), cols, rows, pty: record.pty }
     } finally {
       reservedSlots = Math.max(0, reservedSlots - 1)
       inFlightSpawns.delete(spawnDone)
@@ -1709,8 +2076,19 @@ export function install(rt) {
   }
 
   async function terminalEndpoint(name, body = {}, signal) {
+    const hostReadOnly = rt.readOnly?.()
+    if (name !== 'shells' && hostReadOnly !== undefined) {
+      throw Object.assign(new Error(hostReadOnly), { code: 'bot/read-only' })
+    }
+    return routeWorkbench('terminal', name, body, signal, environment => terminalLocal(name, body, signal, environment))
+  }
+
+  async function terminalLocal(name, body, signal, environment) {
+    if (environment && !currentTaskEnvironment(environment)) throw stale('Task environment changed')
+    if (environment && !environment.terminalAllowed) throw refused('This task does not allow terminals')
     if (name === 'shells') {
-      return detectAvailableShells(rt.shellDetectOptions)
+      const shells = await detectAvailableShells(rt.shellDetectOptions)
+      return environment ? { ...shells, ...taskScope(environment) } : shells
     }
     if (name === 'list') {
       const positions = body.positions !== null && typeof body.positions === 'object' && !Array.isArray(body.positions) ? body.positions : undefined
@@ -1719,18 +2097,20 @@ export function install(rt) {
           if (!Number.isSafeInteger(value) || value < 0) throw invalid('Terminal positions must be non-negative whole numbers')
         }
       }
-      return [...terminals.values()].map(term => terminalListEntry(term, positions))
+      return [...terminals.values()]
+        .filter(term => terminalScopeMatches(term, environment))
+        .map(term => terminalListEntry(term, positions))
     }
-    if (name === 'open') return openTerminal(body, signal)
+    if (name === 'open') return openTerminal(body, signal, environment)
     const id = typeof body.id === 'string' ? body.id : ''
     const term = terminals.get(id)
-    if (term === undefined) throw notFound('Unknown terminal')
+    if (term === undefined || !terminalScopeMatches(term, environment)) throw notFound('Unknown terminal')
     if (name === 'read') {
       return readScrollback(term, body.after ?? 0)
     }
     if (name === 'clear') {
       term.clearScrollback()
-      return { ok: true, id: term.id, start: term.startSeq, end: term.endSeq, clearedAt: term.clearedAt }
+      return { ok: true, id: term.id, ...term.scope, start: term.startSeq, end: term.endSeq, clearedAt: term.clearedAt }
     }
     if (name === 'rename') {
       if (typeof body.title !== 'string') throw invalid('Terminal title must be a string')
@@ -1739,7 +2119,7 @@ export function install(rt) {
       if (clean === '') throw invalid('Terminal title cannot be empty')
       term.title = clean
       term.customTitle = true
-      return { ok: true, id: term.id, title: term.title, customTitle: true }
+      return { ok: true, id: term.id, ...term.scope, title: term.title, customTitle: true }
     }
     if (name === 'input') {
       if (typeof body.data !== 'string') throw invalid('Input data must be a string')
@@ -1759,9 +2139,15 @@ export function install(rt) {
     throw notFound(`Unknown endpoint terminal-${name}`)
   }
 
+  const terminalScopeMatches = (term, environment) => term.scope.taskId === environment?.taskId
+    && term.scope.environmentId === environment?.environmentId
+
   async function terminalDispose() {
     disposed = true
     searcher.dispose()
+    offSaved?.()
+    offAdopted?.()
+    taskEnvironments.clear()
     hostIpc?.off?.('message', onHostIpc)
     offLocalClients?.()
     await closeAllWatches()
@@ -1770,6 +2156,7 @@ export function install(rt) {
     terminals.clear()
     await Promise.all([
       ...active.map(term => term.terminate().catch(() => {})),
+      ...retirements,
       ...pending.map(p => p.catch(() => {})),
     ])
     // Terminate anything that raced into `terminals` just before `disposed` took effect.
@@ -1781,9 +2168,44 @@ export function install(rt) {
   }
 
   rt.workspaceEndpoint = workspaceEndpoint
+  Object.assign(rt, {
+    validateTaskSharedRoot: validateSharedRoot,
+    inspectLocalTaskWorkspace: room => inspectTaskFolder(taskFolder(room), room.workDir !== undefined),
+    initializeLocalTaskFolder,
+    assertLocalTaskIdentity,
+    prepareLocalTaskEnvironment,
+    describeLocalTaskEnvironment: async (environment, signal) => ({
+      ...await describeTaskEnvironment(environment, signal), ...taskScope(environment),
+    }),
+  })
+  rt.resolveLocalTaskRoot = async room => (await resolveTaskEnvironment({ taskId: room.id })).root
   rt.resolveWorkspaceTarget = resolveWorkspaceTarget
   rt.terminalEndpoint = terminalEndpoint
   rt.terminalDispose = terminalDispose
   rt.resolveWorkspaceRoot = resolveWorkspaceRoot
+  rt.isCurrentTaskSendEnvironment = scope => {
+    const room = taskRoom(scope.taskId)
+    if (disposed || !room) return false
+    return taskConnection(room) === 'local'
+      ? currentTaskEnvironment(scope) || (!taskEnvironments.has(room.id) && savedTaskEnvironment(room, scope))
+      : rt.isCurrentSshSendEnvironment?.(room, scope.environmentId) === true
+  }
+  rt.checkTaskSendEnvironment = async (scope, { requireReady = false } = {}) => {
+    if (!rt.isCurrentTaskSendEnvironment(scope)) return false
+    if (taskConnection(taskRoom(scope.taskId)) === 'local') {
+      try {
+        await resolveTaskEnvironment(scope)
+      } catch {
+        return false
+      }
+    } else if (requireReady && rt.isSshSendEnvironmentReady?.(taskRoom(scope.taskId)) === false) return false
+    return rt.isCurrentTaskSendEnvironment(scope)
+  }
+  rt.invalidateLocalTaskSendEnvironment = roomId => {
+    const room = taskRoom(roomId)
+    if (room) delete room.localTaskEnvironment
+    const environment = taskEnvironments.get(roomId)
+    if (environment) invalidateTaskEnvironment(environment)
+  }
   rt.isProtectedData = isProtectedData
 }

@@ -3,7 +3,7 @@ import { isMuted, toggleMuted } from './notifications.js'
 import { inkFill } from './inks.js'
 import { isMainOf } from './sources.js'
 import { HEADER, currentPart, stripHeader } from './text.js'
-import { GearIcon, PinIcon, UnreadIcon, PencilIcon, StarLineIcon, CopyIcon, HideIcon, TrashIcon, DuplicateIcon, FolderIcon, PlusIcon, CheckIcon, PeopleIcon, SignOutIcon } from './icons.js'
+import { GearIcon, PinIcon, UnreadIcon, PencilIcon, CopyIcon, HideIcon, TrashIcon, FolderIcon, PlusIcon, CheckIcon, PeopleIcon, SignOutIcon } from './icons.js'
 import { BotMark, RoomAvatar } from './mark.js'
 import { ESCAPE_PRIORITY, useEscape } from './overlay-hooks.js'
 import { stepMenuFocus, useViewport, viewBottom } from './motion.js'
@@ -79,9 +79,7 @@ export function ContextMenu({ menu, roster, actions, useWork, useSessions, leavi
   if (entry === undefined) return null
   const isMainBot = isMainOf(roster, menu.id)
   const isTile = roster.mainBotId === menu.id
-  const deleteLabel = armedDelete
-    ? t('Click again to delete')
-    : (room ? t('Delete group') : t('Delete'))
+  const deleteLabel = armedDelete ? t('Click again to delete') : t('Delete group')
   const groups = [
     [
       isTile ? null : [entry.pinned ? t('Unpin') : t('Pin'), PinIcon, () => actions.setFlags(menu.id, { pinned: !entry.pinned })],
@@ -90,13 +88,9 @@ export function ContextMenu({ menu, roster, actions, useWork, useSessions, leavi
     ],
     isTile ? [] : sectionMoveItems(entry, roster, actions),
     [
-      bot ? [t('Rename Bot'), PencilIcon, () => actions.renameBot(bot.id)] : null,
       bot ? [t('Edit Bot'), GearIcon, () => actions.openSettings('bots', bot.id)] : null,
       room ? [t('Group settings'), GearIcon, () => actions.openSettings('groups', room.id)] : null,
-      room ? [t('Rename group'), PencilIcon, () => actions.renameBot(room.id)] : null,
-      bot ? [t('Duplicate'), DuplicateIcon, async () => { const copy = await actions.duplicateBot(bot.id); actions.openSession(copy.id) }] : null,
-      bot && !isMainBot ? [t('Make Main Bot'), StarLineIcon, () => actions.setMain(bot.id, true)] : null,
-      bot && isMainBot ? [t('Remove Main Bot role'), StarLineIcon, () => actions.setMain(bot.id, false)] : null,
+      room ? [t('Rename group'), PencilIcon, () => actions.renameRoom(room.id)] : null,
     ],
     [
       [t('Copy conversation as Markdown'), CopyIcon, () => {
@@ -109,7 +103,7 @@ export function ContextMenu({ menu, roster, actions, useWork, useSessions, leavi
     bot ? (waits?.waits ?? []).map(item => [t('Give up waiting for {name}', { name: item.name ?? t('a Bot') }), SignOutIcon, () => actions.abandonWork(item.id)]) : [],
     [
       isMainBot ? null : [t('Hide from sidebar'), HideIcon, () => actions.setFlags(menu.id, { hidden: true })],
-      isMainBot ? null : [deleteLabel, TrashIcon, () => (bot ? actions.deleteBot(bot.id) : actions.deleteRoom(menu.id)), true, false, true],
+      room ? [deleteLabel, TrashIcon, () => actions.deleteRoom(room.id), true, false, true] : null,
     ],
   ].map(group => group.filter(Boolean)).filter(group => group.length > 0)
   return h('div', { ref, className: 'bt-menu', role: 'menu', 'aria-label': t('{name} actions', { name: bot?.name ?? room.name }), style: place, 'data-leaving': leaving || undefined },
@@ -145,20 +139,19 @@ function SectionMenu({ menu, roster, actions, leaving }) {
   const index = sections.findIndex(sec => sec.id === menu.id)
   const sec = sections[index]
   if (sec === undefined) return null
+  const openGroup = actions.openNewGroup
+  const createItems = roster.readOnly ? null : h(Fragment, null,
+    h('button', { type: 'button', role: 'menuitem', onClick: () => (openGroup ?? actions.openNewTask)(sec.id) },
+      h(PeopleIcon), h('span', { className: 'bt-menu-label' }, t(openGroup ? 'Create group chat' : 'New task'))),
+    h('button', { type: 'button', role: 'menuitem', onClick: () => actions.openSettings('bots', 'new', sec.id) },
+      h(PlusIcon), h('span', { className: 'bt-menu-label' }, t('Create new Bot'))))
   if (menu.kind === 'section-add') {
     const candidates = [
       ...roster.bots.filter(bot => bot.id !== roster.mainBotId && !bot.hidden).map(bot => ({ kind: 'bot', item: bot })),
       ...roster.rooms.filter(room => !room.hidden).map(room => ({ kind: 'room', item: room })),
     ]
     return h('div', { ref, className: 'bt-menu bt-sec-add-menu', role: 'menu', 'aria-label': t('Add to {name}', { name: sec.name }), style: place, 'data-leaving': leaving || undefined },
-      h('button', {
-        type: 'button', role: 'menuitem',
-        onClick: () => { actions.closeMenu(); actions.openNewChat('create', sec.id) },
-      }, h(PlusIcon), h('span', { className: 'bt-menu-label' }, t('Create new Bot'))),
-      h('button', {
-        type: 'button', role: 'menuitem',
-        onClick: () => { actions.closeMenu(); actions.openNewChat('group', sec.id) },
-      }, h(PeopleIcon), h('span', { className: 'bt-menu-label' }, t('Create group chat'))),
+      createItems,
       candidates.length > 0 ? h(Fragment, null,
         h('div', { className: 'bt-menu-sep', role: 'separator' }),
         h('div', { className: 'bt-menu-sub-head' }, t('Add existing')),
@@ -191,10 +184,7 @@ function SectionMenu({ menu, roster, actions, leaving }) {
       type: 'button', role: 'menuitem',
       onClick: () => { actions.closeMenu(); actions.beginSectionRename(sec.id) },
     }, h(PencilIcon), h('span', { className: 'bt-menu-label' }, t('Rename section'))),
-    h('button', {
-      type: 'button', role: 'menuitem',
-      onClick: () => { actions.closeMenu(); actions.openNewChat('create', sec.id) },
-    }, h(PlusIcon), h('span', { className: 'bt-menu-label' }, t('Create new Bot'))),
+    createItems,
     h('div', { className: 'bt-menu-sep', role: 'separator' }),
     h('div', { className: 'bt-menu-sub-head' }, t('Section color')),
     h('div', { className: 'bt-menu-colors' },

@@ -8,6 +8,7 @@ import { useEscape } from './overlay-hooks.js'
 import { t } from './i18n.js'
 import { openCapture, preparationStep, speechCatalog, transcribeWave, turnDetector } from './speech.js'
 import { createSpeechPlayer, replyVoice, settleSpeech } from './speech-playback.js'
+import { TASK_SEND_CHANGED } from '../shared/task-send.js'
 
 // Voice chat: listen, send what the user said, read the Bot's answer aloud, listen
 // again. With DSH's Voice Input plugin on, its recognizer hears the user: one
@@ -166,7 +167,10 @@ export function VoiceMode({ sessionId, paneLeft, roster, actions, useSessions, u
     setHeard(text)
     setPhase('thinking')
     waiting.current = reply.current.split('|')[0]
-    void actions.send(sessionId, text.trim()).catch(() => setPhase('listening'))
+    void actions.send(sessionId, text.trim()).catch(error => {
+      if (error?.code === TASK_SEND_CHANGED) setNote(error.message)
+      setPhase('listening')
+    })
   }
   const dictation = useDictation((text, final) => {
     setHeard(text)

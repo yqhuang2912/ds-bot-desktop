@@ -69,6 +69,7 @@ const entryCode = `
   export { createPluginRuntime } from './ui/src/plugin-runtime.js'
   export { createSlotRegistry, RIGHT_PANE_TAB_SLOT } from './ui/src/slots.js'
   export { createTeam } from './ui/src/team.js'
+  export { createTaskScope, isReadyEnvironment } from './ui/src/task-environment.js'
 `
 
 const { outputFiles } = await build({
@@ -248,6 +249,8 @@ const {
   createSlotRegistry,
   RIGHT_PANE_TAB_SLOT,
   createTeam,
+  createTaskScope,
+  isReadyEnvironment,
 } = mod.exports
 
 const makeHostEl = (tag) => {
@@ -366,6 +369,102 @@ test('parseDelimitedTable handles quoted commas, escaped quotes, empty records, 
   const capped = parseDelimitedTable(tsv, '\t', 2)
   assert.equal(capped.rows.length, 2)
   assert.equal(capped.truncatedRows, true)
+})
+
+test('task workspace calls pin task, connection, environment, and root and reject unavailable operations', async () => {
+  const calls = []
+  const scope = createTaskScope({
+    taskId: 'task-a', environmentId: 'environment-a', connection: 'staging', root: '/srv/project',
+    capabilities: { workspaceList: true, workspaceChanges: true, terminal: true }, terminalAllowed: false,
+  }, { request: async (endpoint, payload) => { calls.push([endpoint, payload]); return true } })
+  await scope.request('workspace-list', {
+    path: 'src', taskId: 'wrong', environmentId: 'wrong', connection: 'local',
+    sessionId: 'member-part', expectedRoot: '/tmp',
+  })
+  await scope.request('workspace-changes', { seq: 2, sessionId: 'member-part' })
+  await assert.rejects(scope.request('terminal-input', { id: 'id', data: 'input' }), { code: 'bot/refused' })
+  await assert.rejects(scope.request('workspace-open', { path: 'src' }), { code: 'bot/refused' })
+  assert.deepEqual(JSON.parse(JSON.stringify(calls)), [
+    ['workspace-list', { path: 'src', taskId: 'task-a', environmentId: 'environment-a', connection: 'staging', expectedRoot: '/srv/project' }],
+    ['workspace-changes', { seq: 2, sessionId: 'member-part', taskId: 'task-a', environmentId: 'environment-a', connection: 'staging', expectedRoot: '/srv/project' }],
+  ])
+})
+
+test('terminal and file readiness requires a confirmed, available workspace', () => {
+  const binding = { taskId: 'task-a', environmentId: 'restricted-version', connection: 'ssh-staging', root: '/srv/project' }
+  assert.equal(isReadyEnvironment({ taskId: binding.taskId, status: 'uninitialized' }), false)
+  assert.equal(isReadyEnvironment({ ...binding, status: 'planned', planId: 'candidate-plan' }), false)
+  assert.equal(isReadyEnvironment({ ...binding, status: 'offline', offlineReason: 'Connection unavailable' }), false)
+  assert.equal(isReadyEnvironment({ ...binding, status: 'ready' }), true)
+})
+
+test('task terminal drops old open and foreign output, suppresses hidden input and relists the original task', async () => {
+  const requestLog = []
+  const terms = { alpha: [], beta: [] }
+  const pending = {}
+  const team = createTeam()
+  const env = taskId => ({
+    taskId, environmentId: `${taskId}-environment`, connection: taskId === 'alpha' ? 'local' : 'ssh-staging',
+    root: `/projects/${taskId}`, capabilities: { terminal: true }, terminalAllowed: true,
+  })
+  const item = (taskId, title) => ({ ...env(taskId), id: 'same-id', cwd: env(taskId).root, pty: true, title,
+    parts: [{ seq: 1, text: `${title} output` }], end: 1 })
+  const request = async (endpoint, payload) => {
+    requestLog.push([endpoint, payload])
+    if (endpoint === 'terminal-list') return terms[payload.taskId]
+    if (endpoint === 'terminal-open') return new Promise(resolve => { pending[payload.taskId] = resolve })
+    return { shells: [] }
+  }
+  const scopeA = createTaskScope(env('alpha'), { request })
+  const scopeB = createTaskScope(env('beta'), { request })
+  const alpha = mount(WorkspaceTerminal, { sessionId: 'alpha', taskScope: scopeA, feed: team.chat, autoOpenNonce: 1 })
+  let beta
+  let returnedAlpha
+  sandbox.__xterms.length = 0
+  try {
+    alpha.render()
+    await tick()
+    assert.equal(requestLog.filter(([endpoint]) => endpoint === 'terminal-open').length, 1)
+    alpha.unmount()
+
+    terms.beta = [item('alpha', 'foreign'), item('beta', 'Remote shell')]
+    beta = mount(WorkspaceTerminal, { sessionId: 'beta', taskScope: scopeB, feed: team.chat })
+    beta.render()
+    await tick()
+    const remote = beta.render()
+    assert.match(textOf(remote), /Remote shell/)
+    assert.doesNotMatch(textOf(remote), /foreign/)
+    assert.equal(sandbox.__xterms.length, 1)
+    const remoteTerminal = sandbox.__xterms[0]
+    const localTerm = item('alpha', 'Local shell')
+    terms.alpha = [localTerm]
+    pending.alpha(localTerm)
+    team.chat.emit('terminal', { ...localTerm, chunk: 'wrong task' })
+    team.chat.emit('terminal', { ...item('beta', 'Remote shell'), environmentId: 'old-env', chunk: 'wrong environment' })
+    await tick()
+    assert.equal(sandbox.__xterms.length, 1)
+    assert.equal(remoteTerminal.focused, 0)
+    assert.doesNotMatch(remoteTerminal.written.join(''), /wrong|Local shell/)
+    remoteTerminal.emitData('paste to beta')
+    beta.render({ ...beta.props, active: false })
+    remoteTerminal.emitData('hidden paste')
+    assert.deepEqual(JSON.parse(JSON.stringify(requestLog.filter(([endpoint]) => endpoint === 'terminal-input'))), [
+      ['terminal-input', { id: 'same-id', data: 'paste to beta', taskId: 'beta', environmentId: 'beta-environment',
+        connection: 'ssh-staging', expectedRoot: '/projects/beta' }],
+    ])
+    assert.equal(remoteTerminal.disposed, false)
+    beta.unmount()
+    beta = null
+
+    returnedAlpha = mount(WorkspaceTerminal, { sessionId: 'alpha', taskScope: scopeA, feed: team.chat })
+    returnedAlpha.render()
+    await tick()
+    assert.match(textOf(returnedAlpha.render()), /Local shell/)
+    assert.match(sandbox.__xterms[1].written.join(''), /Local shell output/)
+  } finally {
+    beta?.unmount()
+    returnedAlpha?.unmount()
+  }
 })
 
 test('parseAnsiSpans converts ANSI SGR colors, skips 256/RGB params, handles cursor edits/backspaces/erase sequences, and strips OSC sequences cleanly', () => {
@@ -1405,6 +1504,63 @@ test('FileTree watches workspace changes, refreshes without losing expansion/sel
     panel.unmount()
   }
   assert.equal(calls.some(([ep]) => ep === 'workspace-unwatch'), true, 'unmount cleans up workspace-unwatch')
+})
+
+test('task file controls share the tree with the standard workspace and own filter, hidden files and refresh', async () => {
+  const calls = []
+  sandbox.__testCall = async (endpoint, body) => {
+    calls.push([endpoint, body])
+    if (endpoint === 'workspace-list') {
+      return { root: '/repo', rootName: 'repo', entries: [
+        { name: 'README.md', path: 'README.md', kind: 'file' },
+        ...(body.includeHidden ? [{ name: '.notes', path: '.notes', kind: 'file' }] : []),
+      ] }
+    }
+    if (endpoint === 'workspace-search') return { done: true, entries: [{ name: 'README.md', path: 'README.md', kind: 'file' }] }
+    if (endpoint === 'workspace-read') return { kind: 'text', name: 'README.md', path: body.path, text: '# Workspace' }
+    return {}
+  }
+  const team = createTeam()
+  const props = { sessionId: 'task-a', panel: { tabs: ['files'], tab: 'files' }, team }
+  const filters = []
+  let closed = 0
+  const fileControls = { includeHidden: false, filter: null, setFilter: value => filters.push(value), closeFilter: () => { closed += 1 } }
+  const view = mount(WorkspacePaneBody, { ...props, fileControls })
+  const searchFields = tree => all(tree, node => node.type === 'input' && node.props.type === 'search')
+  try {
+    view.render()
+    await tick()
+    let tree = view.render()
+    assert.match(textOf(tree), /README\.md/)
+    assert.doesNotMatch(textOf(tree), /\.notes|Show hidden/)
+    assert.equal(searchFields(tree).length, 0)
+
+    tree = view.render({ ...props, fileControls: { ...fileControls, includeHidden: true, filter: '' } })
+    searchFields(tree)[0].props.onChange({ target: { value: 'README' } })
+    assert.deepEqual(filters, ['README'])
+    await tick()
+    assert.match(textOf(view.render()), /\.notes/)
+
+    view.render({ ...props, fileControls: { ...fileControls, includeHidden: true, filter: 'README' } })
+    await tick()
+    assert.ok(calls.some(([endpoint, body]) => endpoint === 'workspace-search' && body.query === 'README' && body.includeHidden))
+    const callCount = calls.length
+    tree = view.render({ ...props, fileControls: { ...fileControls, includeHidden: true, filter: 'README', refreshNonce: 1 } })
+    assert.ok(calls.slice(callCount).some(([endpoint]) => endpoint === 'workspace-list'))
+    assert.ok(calls.slice(callCount).some(([endpoint]) => endpoint === 'workspace-search'))
+    assert.equal(searchFields(tree)[0].props.value, 'README')
+    all(tree, node => node.type === 'button' && node.props['aria-label'] === 'Close file filter')[0].props.onClick()
+    assert.equal(closed, 1)
+
+    const preview = { ...props, panel: { tabs: ['files', 'preview'], tab: 'preview', file: 'README.md' } }
+    view.render({ ...preview, fileControls: { ...fileControls, refreshNonce: 1 } })
+    await tick()
+    const previewCalls = calls.length
+    view.render({ ...preview, fileControls: { ...fileControls, refreshNonce: 2 } })
+    assert.deepEqual(calls.slice(previewCalls).filter(([endpoint]) => endpoint === 'workspace-read').map(([, body]) => body.path), ['README.md'])
+  } finally {
+    view.unmount()
+  }
 })
 
 test('FilePreview renders SpreadsheetPreview with sheet tabs, merges, formula bar, numeric cells, and truncation notices', () => {

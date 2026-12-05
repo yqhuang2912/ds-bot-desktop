@@ -377,6 +377,7 @@ export function install(rt, { probeSignIn: checkSignIn = probeSignIn, probeVersi
         return rt.teamFolder?.() ?? tmpdir()
       }
     },
+    isSshTaskSession: sessionId => rt.isSshTaskSession?.(sessionId) === true,
     probeCwd: () => mkdtempSync(join(tmpdir(), 'dsb-probe-')),
     toolsFor: (options, sessionId = options?.sessionId) => {
       // DS Bot's own team tools cross the bridge; the CLI keeps its own. DSH's

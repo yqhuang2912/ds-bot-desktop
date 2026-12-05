@@ -208,9 +208,7 @@ test('re-picking the current model keeps the selected thinking level on both mod
   assert.equal(modelMenuProps.bot.effort, undefined)
 })
 
-test('inline Settings subpage does not autoFocus Name below the avatar picker', () => {
-  render({ models: MODELS }, { inline: true })
-  assert.equal(collect(n => n.type === 'input' && n.props['aria-label'] === 'Name')[0].props.autoFocus, false)
-  render({ models: MODELS }, { inline: false })
-  assert.equal(collect(n => n.type === 'input' && n.props['aria-label'] === 'Name')[0].props.autoFocus, true)
+test('the Settings form does not auto-focus Name below the avatar picker', () => {
+  render({ models: MODELS })
+  assert.equal(Boolean(collect(n => n.type === 'input' && n.props['aria-label'] === 'Name')[0].props.autoFocus), false)
 })

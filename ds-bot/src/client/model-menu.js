@@ -671,7 +671,7 @@ export function ModelChoiceDock({ sessionId, useRoster, actions }) {
       ? t("Hi, I'm {name}. I need a {provider} API key before I can start.", { name: bot.name, provider: keyFor.providerName ?? keyFor.provider })
       : usable.length === 0
         ? t("Hi, I'm {name}. I don't have a model yet. How do you want to set one up?", { name: bot.name })
-        : t("Hi, I'm {name}. Pick a model for me first. You can change it later in my details.", { name: bot.name })
+        : t("Hi, I'm {name}. Pick a model for me first. You can change it later in Settings → Team → Bots.", { name: bot.name })
   const choices = usable.length === 0
     ? setupChoices(actions).map(([label, run]) => h('button', { key: label, type: 'button', className: 'bt-model-chip', onClick: run }, label))
     : [
@@ -680,6 +680,7 @@ export function ModelChoiceDock({ sessionId, useRoster, actions }) {
           h('div', { className: 'bt-model-choice-chips' }, list.map(model => h('button', {
             key: model.ref, type: 'button', className: 'bt-model-chip', disabled: busy !== '', 'aria-busy': busy === model.ref || undefined,
             'aria-label': `${model.name} · ${provider}`,
+            'data-model-ref': model.ref,
             title: model.ref === roster.defaultModel ? `${model.ref} · ${t('Harness default')}` : model.ref,
             onClick: () => pick(model.ref),
           }, model.name, busy === model.ref ? h('span', { className: 'bt-model-spin', 'aria-label': t('Saving…') }) : null))))),

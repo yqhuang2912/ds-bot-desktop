@@ -500,6 +500,7 @@ export function installReview(rt, memory) {
     // Fail closed if the group ledger cannot be read: never advance reviewed.json over a gap.
     const keptLines = await rt.groupLinesAfter(live.id, since)
     const room = withKeptLines(joinLogs(seen.room, live), keptLines)
+    if (live.taskGroup === true) room.log = rt.groupModelLines(live, room.log)
     const members = live.members.map(id => rt.botOf(id)).filter(Boolean).map(bot => `${inlineUntrusted(bot.name)}${live.admin === bot.id ? ' (admin)' : ''}`)
     const updated = { ...seen, room }
     await reviewBatch({

@@ -208,11 +208,11 @@ test('a panel that takes the column\'s room moves the edge to the rail', () => {
   assert.equal(at(809, 280, { panel: details(true) }).column, RAIL_WIDTH)
 })
 
-test('opening new chat closes the floating drawer', () => {
+test('opening a task in a section closes the floating drawer', () => {
   const { ui, actions } = bench(false)
   ui.set(state => ({ ...state, leftDrawer: true }))
-  actions.openNewChat('new')
-  assert.equal(ui.getSnapshot().newChat, 'new')
+  actions.openNewTask('sec-1')
+  assert.deepEqual(ui.getSnapshot().settings, { page: 'groups', id: 'new:task-group', sectionId: 'sec-1' })
   assert.equal(ui.getSnapshot().leftDrawer, false)
 })
 

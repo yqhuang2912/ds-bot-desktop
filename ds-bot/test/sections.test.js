@@ -272,7 +272,8 @@ test('section-add menu offers both creating a new Bot/group in the section and a
   }
   const actions = {
     closeMenu() {},
-    openNewChat: (mode, secId) => opened.push([mode, secId]),
+    openNewTask: sectionId => opened.push(['task', sectionId]),
+    openSettings: (page, id, sectionId) => opened.push([page, id, sectionId]),
     setFlags: (id, patch) => flagged.push([id, patch]),
     reportError() {},
   }
@@ -293,11 +294,11 @@ test('section-add menu offers both creating a new Bot/group in the section and a
     walk(node.props?.children)
   }
   walk(tree)
-  // 2 create buttons (Create new Bot, Create group chat) + 3 existing candidates (Writer, Editor, Video Room)
+  // Two create links and three existing candidates.
   assert.equal(buttons.length, 5)
   buttons[0].props.onClick()
   buttons[1].props.onClick()
-  assert.deepEqual(opened, [['create', 'sec-1'], ['group', 'sec-1']])
+  assert.deepEqual(opened, [['task', 'sec-1'], ['bots', 'new', 'sec-1']])
 
   // Writer is already in sec-1, so clicking toggles it out (null); Editor is not, so clicking moves it into sec-1
   buttons[2].props.onClick()

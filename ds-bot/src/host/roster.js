@@ -7,6 +7,7 @@ import { agentAvatar } from '../client/agent-routes.js'
 import { cleanAvatarImage } from './avatar.js'
 import { ROOM_MAX_MEMBERS, ROOM_MODES, ROOM_NAME_MAX, ROOM_NOTICE_MAX, ROOM_TODO_MAX, ROOM_TODO_TEXT_MAX, SECTION_COLORS, SECTION_NAME_MAX } from './constants.js'
 import { currentColor, isColor, normalize, unquote } from './text.js'
+import { isLocalTask } from './folders.js'
 import { nameProblem } from '../shared/mentions.js'
 
 const BROWSER_GRANT_KINDS = new Set(['post', 'upload', 'download', 'delete', '*'])
@@ -344,7 +345,7 @@ export function install(rt) {
   // unless the folder is already registered as a workspace, which it then joins (#710).
   // `bot` is the Bot the Session speaks for; its own preset applies. A group's own relay
   // Session names no Bot and keeps the standard default.
-  async function createSession(title, { dir, bot, agentPreset, workspaceId } = {}) {
+  async function createSession(title, { dir, bot, agentPreset, workspaceId, taskRoom, strictDir } = {}) {
     // A Bot's tools run here too; while another dsh holds the team, a new Session would
     // belong to no saved Bot.
     const readOnly = rt.readOnly()
@@ -353,14 +354,29 @@ export function install(rt) {
     // workspace, folder, or Session behind.
     const local = rt.isLocalAgentRef?.(bot?.model ?? bot?.appliedModel) === true
     const preset = await sessionPreset(local ? undefined : agentPreset !== undefined ? agentPreset : bot?.agentPreset)
+    if (taskRoom !== undefined) dir = await rt.resolveLocalTaskRoot(taskRoom)
     const usable = dir !== undefined && await rt.isFolder(dir)
+    if ((taskRoom !== undefined || strictDir) && !usable) throw new Error('The task workspace folder is unavailable.')
     if (dir !== undefined && !usable) rt.warn('ds-bot: the working folder %s is gone; %s starts in the team workspace', dir, title)
     const known = usable ? await ctx.workspaceRegistry.resolveByPath(dir) : undefined
     const place = known !== undefined ? { workspaceId: known.id } : usable ? { cwd: dir } : { workspaceId: workspaceId ?? await ensureWorkspace() }
     const { sessionId } = await ctx.sessionController.create({ ...place, ...preset })
-    const agent = await rt.resolveAgent(sessionId)
-    await ctx.sessionTitle.rename(agent.session, title)
-    return sessionId
+    try {
+      const agent = await rt.resolveAgent(sessionId)
+      await ctx.sessionTitle.rename(agent.session, title)
+      if (strictDir && !await rt.taskMemberAtRoot(agent.session, dir)) throw new Error('The task relay could not start in its configured folder.')
+      if (taskRoom !== undefined) {
+        await rt.applyPermission(bot, sessionId, taskRoom)
+        if (!await rt.taskMemberAtRoot(agent.session, dir) || await rt.resolveLocalTaskRoot(taskRoom) !== dir) {
+          throw new Error('The member session could not start in the task workspace.')
+        }
+      }
+      return sessionId
+    } catch (error) {
+      if (taskRoom !== undefined || strictDir) await ctx.workspaceRegistry.archiveSession(sessionId, { stopActivity: true })
+        .catch(archiveError => rt.warn('ds-bot: unused task member Session not archived: %s', archiveError))
+      throw error
+    }
   }
 
   function cleanAvatar(input, { previousImage, engine } = {}) {
@@ -978,13 +994,15 @@ export function install(rt) {
     return notice
   }
 
-  function cleanRoomName(text, selfId) {
+  function cleanRoomName(text, selfId, taskGroup = false) {
     const next = unquote(text).replace(/\s+/g, ' ').slice(0, ROOM_NAME_MAX)
-    if (next !== '' && (rt.findRooms(next).some(room => room.id !== selfId) || isHeld('room', next))) throw new Error(`Another group chat is already called "${next}"`)
+    if (next !== '' && (rt.findRooms(next).some(room => room.id !== selfId && !(taskGroup && room.taskGroup === true))
+      || isHeld('room', next))) throw new Error(`Another group chat is already called "${next}"`)
     return next
   }
 
   async function retitleRoom(room) {
+    if (room.taskWorkspacePending) return
     try {
       const agent = await rt.resolveAgent(rt.sessionOfRoom(room))
       await ctx.sessionTitle.rename(agent.session, room.name)
@@ -1004,29 +1022,63 @@ export function install(rt) {
     }
   }
 
-  function checkMembers(members) {
-    if (members.length < 2) throw new Error('A group chat needs at least two Bots')
+  function checkMembers(members, taskGroup) {
+    if (taskGroup === true) {
+      if (members.length === 0) throw new Error('A task needs at least one non-private Bot.')
+    } else if (members.length < 2) throw new Error('A group chat needs at least two Bots')
     if (members.length > ROOM_MAX_MEMBERS) throw new Error(`A group chat holds at most ${ROOM_MAX_MEMBERS} Bots`)
     rt.checkNoPrivate(members)
+  }
+
+  function checkReplyMode(mode, taskGroup) {
+    if (!ROOM_MODES.includes(mode)) throw new Error(`Reply mode must be one of ${ROOM_MODES.join(', ')}`)
+    if (taskGroup === true && mode !== 'admin') throw new Error('Plain task messages go to the account manager.')
   }
 
   // A Main Bot leads the groups it makes; a group the user makes is led by a Main Bot
   // member when it has one.
   const defaultAdmin = (members, createdBy) => (members.includes(createdBy) ? createdBy : members.find(rt.isMain) ?? null)
 
-  async function createRoom({ members: memberIds = [], name: roomName, avatar, notice, mode, admin, createdBy, section, sectionId, taskGroup } = {}) {
+  async function createRoom({ members: memberIds = [], name: roomName, avatar, notice, mode, admin, createdBy, section, sectionId, taskGroup, creationRequestId, creationFingerprint, greet } = {}) {
     const members = [...new Set(memberIds)].filter(id => liveBot(id))
-    checkMembers(members)
-    const custom = cleanRoomName(roomName ?? '')
-    const adminId = admin !== undefined ? admin : defaultAdmin(members, createdBy)
+    checkMembers(members, taskGroup)
+    const custom = cleanRoomName(roomName ?? '', undefined, taskGroup)
+    let adminId
+    if (taskGroup === true) {
+      adminId = admin ?? (members.length === 1 ? members[0] : null)
+      if (adminId === null) throw new Error('Choose a task member as account manager.')
+    } else adminId = admin !== undefined ? admin : defaultAdmin(members, createdBy)
     if (adminId !== null && !members.includes(adminId)) throw new Error('The admin must be a member of the group')
-    if (mode !== undefined && !ROOM_MODES.includes(mode)) throw new Error(`Reply mode must be one of ${ROOM_MODES.join(', ')}`)
+    if (mode !== undefined) checkReplyMode(mode, taskGroup)
     if (section !== undefined || sectionId !== undefined) resolveSectionInput({ section, sectionId }, { allowCreate: false })
     const photo = cleanRoomAvatar(avatar)
-    return holdName('room', custom, () => buildRoom({ members, custom, avatar: photo, notice, mode, adminId, createdBy, section, sectionId, taskGroup }))
+    if (taskGroup === true) {
+      const id = creationRequestId === undefined ? `task-${randomUUID()}` : `task-${creationRequestId}-${creationFingerprint.slice(0, 16)}`
+      let room
+      await rt.save({ required: true, prepare: () => {
+        if (state.rooms[id] || (creationRequestId !== undefined && Object.hasOwn(state.deletedRoomCreations ?? {}, creationRequestId))) {
+          throw Object.assign(new Error('This task creation request has already been used.'), { code: 'bot/stale' })
+        }
+        if (members.some(member => !liveBot(member))) throw new Error('The selected task members changed. Choose them again.')
+        checkMembers(members, true)
+        cleanRoomName(custom, undefined, true)
+        const resolvedSecId = resolveSectionInput({ section, sectionId })
+        room = {
+          id, name: custom || autoRoomName(members), ...(custom ? { named: true } : {}),
+          ...(photo ? { avatar: photo } : {}), ...(resolvedSecId ? { sectionId: resolvedSecId } : {}),
+          members, admin: adminId, taskGroup: true, taskWorkspaceManaged: true, taskWorkspacePending: true,
+          ...(greet ? { taskWorkspaceGreet: true } : {}),
+          ...(creationRequestId !== undefined ? { creationRequestId, creationFingerprint } : {}),
+          mode: mode ?? 'admin', notice: cleanNotice(notice), createdAt: Date.now(), createdBy: createdBy ?? null,
+        }
+        return { snapshot: { rooms: { ...state.rooms, [id]: room } }, commit: () => { state.rooms[id] = room } }
+      } })
+      return room
+    }
+    return holdName('room', custom, () => buildRoom({ members, custom, avatar: photo, notice, mode, adminId, createdBy, section, sectionId }))
   }
 
-  async function buildRoom({ members, custom, avatar, notice, mode, adminId, createdBy, section, sectionId, taskGroup }) {
+  async function buildRoom({ members, custom, avatar, notice, mode, adminId, createdBy, section, sectionId }) {
     const title = custom || autoRoomName(members)
     // The group's own Session only relays; like a member's it moves to a fresh part
     // in the group's folder once the group has one (parts.js).
@@ -1047,7 +1099,6 @@ export function install(rt) {
         ...(resolvedSecId ? { sectionId: resolvedSecId } : {}),
         members: live,
         admin: lead,
-        ...(taskGroup === true ? { taskGroup: true } : {}),
         mode: mode ?? 'admin',
         notice: cleanNotice(notice),
         createdAt: Date.now(),
@@ -1084,18 +1135,23 @@ export function install(rt) {
     let members = Array.isArray(patch.members) ? [...new Set(patch.members)] : [...room.members]
     for (const member of patch.add ?? []) if (!members.includes(member)) members.push(member)
     members = members.filter(member => !(patch.remove ?? []).includes(member) && liveBot(member))
-    // A group left with one Bot by a deletion can still change its other settings.
     const current = room.members.filter(member => liveBot(member))
-    if (members.length !== current.length || members.some(member => !current.includes(member))) checkMembers(members)
+    const membershipChanged = members.length !== current.length || members.some(member => !current.includes(member))
+    if (membershipChanged) checkMembers(members, room.taskGroup)
     let admin = room.admin ?? null
     if (patch.admin !== undefined) {
       admin = patch.admin || null
       if (admin === null && byAdmin) throw new Error('Hand the admin role to another member instead of leaving the group without one')
+      if (admin === null && room.taskGroup === true) throw new Error('Choose a task member as account manager.')
       if (admin !== null && !members.includes(admin)) throw new Error(`${rt.botOf(admin)?.name ?? 'That Bot'} must be a member to be the admin`)
     }
     if (admin !== null && !members.includes(admin)) {
       if (byAdmin && admin === actorId) throw new Error('Hand the admin role to another member before leaving the group')
       admin = null
+    }
+    if (room.taskGroup === true && (membershipChanged || patch.admin !== undefined)) {
+      if (members.length === 1) admin = members[0]
+      if (admin === null) throw new Error('Choose a task member as account manager.')
     }
     if (patch.memberSupervisor !== undefined) {
       const { memberId, supervisorId } = patch.memberSupervisor ?? {}
@@ -1105,7 +1161,7 @@ export function install(rt) {
         throw new Error('Choose a different group member as the direct supervisor of a non-admin member')
       }
     }
-    if (patch.mode !== undefined && !ROOM_MODES.includes(patch.mode)) throw new Error(`Reply mode must be one of ${ROOM_MODES.join(', ')}`)
+    if (patch.mode !== undefined) checkReplyMode(patch.mode, room.taskGroup)
     const notice = patch.notice === undefined ? undefined : cleanNotice(patch.notice)
     if ((patch.workDir !== undefined || patch.extraDirs !== undefined) && byAdmin) throw new Error(`Only the user or a Main Bot can set the folder of "${room.name}"`)
     if ((patch.section !== undefined || patch.sectionId !== undefined) && byAdmin) {
@@ -1120,7 +1176,10 @@ export function install(rt) {
     const permission = patch.permission === undefined ? undefined : rt.cleanRoomPermission(patch.permission)
     // The second run is the last check before the change is written, so no other change
     // can take the name in between.
-    const name = patch.name === undefined ? undefined : cleanRoomName(patch.name, room.id)
+    const name = patch.name === undefined ? undefined : cleanRoomName(patch.name, room.id, room.taskGroup)
+    if (patch.workDir !== undefined && (room.taskWorkspaceManaged || room.taskWorkspacePending || room.taskWorkspaceTargets?.local?.managed)) {
+      throw Object.assign(new Error('Select and confirm a task workspace in the workbench.'), { code: 'bot/refused' })
+    }
     return { members, admin, name, notice, permission }
   }
 
@@ -1140,15 +1199,19 @@ export function install(rt) {
     for (let removal = pendingRoomRemovals.get(id); removal?.members.includes(patch.admin); removal = pendingRoomRemovals.get(id)) {
       await removal.saved.catch(() => {})
     }
+    if (moving) await rt.recoverLegacyTaskInputs?.(rt.roomOf(id))
     // No await from here until every change is written.
     const room = rt.roomOf(id)
     if (room === undefined) throw new Error('Unknown group chat')
     const { members, admin, name, notice, permission } = planRoomChange(room, patch, actorId)
+    const rootChanging = moving && isLocalTask(rt, room) && rt.localTaskFolder(room) !== rt.localTaskFolder({ ...room, workDir })
+    if (rootChanging || moving && rt.taskWorkspaceChanging?.(room.id)) rt.assertTaskWorkspaceIdle(room)
 
     const changes = []
     const updatesMembership = Array.isArray(patch.members) || (patch.add?.length ?? 0) > 0 || (patch.remove?.length ?? 0) > 0
       || room.members.some(member => !members.includes(member))
-    if (!updatesMembership && admin !== (room.admin ?? null)) {
+    const updatesTaskAdmin = room.taskGroup === true && patch.admin !== undefined
+    if (!updatesMembership && room.taskGroup !== true && admin !== (room.admin ?? null)) {
       room.admin = admin
       pruneMemberSupervisors(room)
       changes.push(admin ? `made ${rt.botOf(admin).name} the admin` : 'removed the admin')
@@ -1170,13 +1233,16 @@ export function install(rt) {
     // Members' group conversations move on to the folder at their next turn there;
     // the group's own Session moves the same way, now when it is idle.
     if (moving && workDir !== room.workDir) {
+      if (room.taskWorkspaceTargets?.local) delete room.taskWorkspaceTargets.local
       delete room.folderNotice
       if (workDir === undefined) delete room.workDir
       else room.workDir = workDir
+      if (rootChanging) rt.invalidateLocalTaskSendEnvironment?.(room.id)
       // A member's own pick for this group gives way to the group's folder, and a
       // cleared one does not bring it back.
       delete room.memberDirs
-      changes.push(workDir ? `every member now works in ${workDir} here` : 'every member works in its own folder again')
+      changes.push(workDir ? `every member now works in ${workDir} here`
+        : isLocalTask(rt, room) ? 'every member now works in the team workspace here' : 'every member works in its own folder again')
       void rt.followFolder({ roomId: room.id })
     }
     if (extraDirs !== undefined && extraDirs.join('\n') !== (room.extraDirs ?? []).join('\n')) {
@@ -1215,7 +1281,7 @@ export function install(rt) {
         }
       }
     }
-    if (!updatesMembership && patch.memberSupervisor === undefined) await rt.save()
+    if (!updatesMembership && !updatesTaskAdmin && patch.memberSupervisor === undefined) await rt.save()
     else {
       const noteCleanups = []
       let coordStopPromise
@@ -1231,8 +1297,12 @@ export function install(rt) {
         const prevAdmin = current.admin ?? null
         const applyMembership = target => {
           target.members = members.filter(member => liveBot(member))
-          const chosenAdmin = patch.admin === undefined ? (target.admin ?? null) : admin
-          target.admin = target.members.includes(chosenAdmin) ? chosenAdmin : null
+          if (target.taskGroup !== true || membershipChanged || updatesTaskAdmin) {
+            const chosenAdmin = target.taskGroup === true || patch.admin !== undefined ? admin : (target.admin ?? null)
+            target.admin = target.taskGroup === true && target.members.length === 1
+              ? target.members[0]
+              : (target.members.includes(chosenAdmin) ? chosenAdmin : null)
+          }
           if (patch.memberSupervisor !== undefined) {
             const { memberId, supervisorId } = patch.memberSupervisor
             target.memberSupervisors = { ...target.memberSupervisors, [memberId]: supervisorId }
@@ -1240,6 +1310,7 @@ export function install(rt) {
           pruneMemberSupervisors(target)
           if (!target.named) target.name = autoRoomName(target.members)
         }
+        membershipChanged = added.length > 0 || removed.length > 0
         const next = { ...current }
         applyMembership(next)
         if (removed.length > 0 && next.goal !== undefined) {
@@ -1251,8 +1322,7 @@ export function install(rt) {
         const removedNames = names(removed)
         if (added.length > 0) changes.unshift(`added ${names(added)}`)
         if (removedNames !== '') changes.push(`removed ${removedNames}`)
-        if (admin !== prevAdmin) changes.push(admin ? `made ${rt.botOf(admin).name} the admin` : 'removed the admin')
-        membershipChanged = added.length > 0 || removed.length > 0
+        if ((next.admin ?? null) !== prevAdmin) changes.push(next.admin ? `made ${rt.botOf(next.admin).name} the admin` : 'removed the admin')
         if (removed.length > 0) pendingRoomRemovals.set(id, { members: removed, saved })
         return {
           snapshot: { ...sessionState, rooms: { ...state.rooms, [current.id]: next } },
@@ -1296,7 +1366,7 @@ export function install(rt) {
           .catch(error => rt.warn('ds-bot: reconciling group batch for removed member %s in %s failed: %s', member, room.name, error))
       }
       if (retitle) await retitleRoom(room)
-      if (membershipChanged) await rt.selectRoomSession?.(rt.sessionOfRoom(room), room)
+      if (membershipChanged && !room.taskWorkspacePending) await rt.selectRoomSession?.(rt.sessionOfRoom(room), room)
     }
     return { room, changes }
   }
@@ -1304,8 +1374,9 @@ export function install(rt) {
   async function deleteRoom(id) {
     const room = rt.roomOf(id)
     if (room === undefined) throw new Error('Unknown group chat')
+    const requestId = room.creationRequestId
     // Before the group's Sessions leave the state, which the archive reads.
-    const archived = rt.archiveGroupMemory(room)
+    let archived = requestId === undefined ? rt.archiveGroupMemory(room) : undefined
     // Settle pending roomReports with their rich deletion notice BEFORE sweeping remaining
     // coordination works so `forgetRoomReports` still finds every open report.
     await rt.forgetRoomReports?.(room).catch(error => rt.warn('ds-bot: settling reports of deleted group %s failed: %s', room.name, error))
@@ -1314,35 +1385,55 @@ export function install(rt) {
     await rt.stopRoomTasks?.(room.id, 'group deleted')
       .catch(error => rt.warn('ds-bot: stopping tasks of deleted group %s failed: %s', room.name, error))
     const noteCleanups = []
-    for (const botId of new Set([...Object.keys(room.sessions ?? {}), ...Object.keys(room.segments ?? {})])) {
-      rt.forgetSessionChanges?.(room.sessions?.[botId])
-      for (const segment of room.segments?.[botId] ?? []) rt.forgetSessionChanges?.(segment.sessionId)
-      noteCleanups.push(rt.dropGroupSession(room, botId))
+    const cleanSessions = () => {
+      archived ??= rt.archiveGroupMemory(room)
+      for (const botId of new Set([...Object.keys(room.sessions ?? {}), ...Object.keys(room.segments ?? {})])) {
+        rt.forgetSessionChanges?.(room.sessions?.[botId])
+        for (const segment of room.segments?.[botId] ?? []) rt.forgetSessionChanges?.(segment.sessionId)
+        noteCleanups.push(rt.dropGroupSession(room, botId))
+      }
+      const partIds = (room.parts ?? []).map(segment => segment?.sessionId).filter(Boolean)
+      if (partIds.length > 0) noteCleanups.push(rt.deleteSegmentNotes?.(partIds))
+      const roomSessions = new Set([rt.sessionOfRoom(room), ...partIds].filter(Boolean))
+      for (const sid of roomSessions) {
+        delete state.switching[sid]
+        delete state.questions[sid]
+        if (state.views !== undefined) delete state.views[sid]
+        if (state.closedCards !== undefined) delete state.closedCards[sid]
+        if (state.closedCardSeqs !== undefined) delete state.closedCardSeqs[sid]
+        delete state.exchangeTurns[sid]
+        rt.forgetSessionParts?.(sid)
+        rt.forgetSessionTurn?.(sid)
+        rt.forgetHeldSteps?.(sid)
+        rt.forgetSessionModel?.(sid)
+      }
     }
-    const partIds = (room.parts ?? []).map(segment => segment?.sessionId).filter(Boolean)
-    if (partIds.length > 0) noteCleanups.push(rt.deleteSegmentNotes?.(partIds))
-    const roomSessions = new Set([rt.sessionOfRoom(room), ...partIds].filter(Boolean))
-    for (const sid of roomSessions) {
-      delete state.switching[sid]
-      delete state.questions[sid]
-      if (state.views !== undefined) delete state.views[sid]
-      if (state.closedCards !== undefined) delete state.closedCards[sid]
-      if (state.closedCardSeqs !== undefined) delete state.closedCardSeqs[sid]
-      delete state.exchangeTurns[sid]
-      rt.forgetSessionParts?.(sid)
-      rt.forgetSessionTurn?.(sid)
-      rt.forgetHeldSteps?.(sid)
-      rt.forgetSessionModel?.(sid)
+    if (requestId === undefined) {
+      cleanSessions()
+      delete state.rooms[room.id]
+    } else {
+      const removed = { [requestId]: true }
+      await rt.save({ required: true, prepare: () => {
+        if (state.rooms[room.id] !== room) throw new Error('The group chat changed before it could be deleted.')
+        const rooms = { ...state.rooms }
+        delete rooms[room.id]
+        return {
+          snapshot: { rooms, deletedRoomCreations: { ...state.deletedRoomCreations, ...removed } },
+          commit: () => {
+            Object.assign(state.deletedRoomCreations ??= {}, removed)
+            try { cleanSessions() } finally { delete state.rooms[room.id] }
+          },
+        }
+      } })
     }
-    delete state.rooms[id]
-    rt.roomInbox.delete(id)
-    rt.dropGroupLines(id)
+    rt.roomInbox.delete(room.id)
+    rt.dropGroupLines(room.id)
     await archived
     await Promise.allSettled(noteCleanups)
     const failed = await saveForDelete()
     // Armed scheduled tasks refuse a plain archive and would keep delivering into
     // the deleted group; the session-stop that stopActivity runs removes them.
-    await ctx.workspaceRegistry.archiveSession(rt.sessionOfRoom(room), { stopActivity: true })
+    if (!room.taskWorkspacePending) await ctx.workspaceRegistry.archiveSession(rt.sessionOfRoom(room), { stopActivity: true })
       .catch(error => rt.warn('ds-bot: group chat %s not archived: %s', room.name, error))
     if (failed !== undefined) throw failed
   }
@@ -1526,7 +1617,8 @@ export function install(rt) {
         }
         const wasAdmin = room.admin === id
         room.members = room.members.filter(member => member !== id)
-        if (wasAdmin) {
+        if (room.taskGroup === true && room.members.length === 1) room.admin = room.members[0]
+        else if (wasAdmin) {
           room.admin = null
           rt.goalAdminCleared?.(room, 'the admin was deleted')
         }
@@ -1550,7 +1642,7 @@ export function install(rt) {
         delete closedArchive.archiving
       }
       const failed = await saveForDelete()
-      for (const room of touched) await rt.selectRoomSession?.(rt.sessionOfRoom(room), room)
+      for (const room of touched) if (!room.taskWorkspacePending) await rt.selectRoomSession?.(rt.sessionOfRoom(room), room)
       // Same as deleteRoom: stopActivity removes the Session's armed scheduled tasks.
       // Past parts are archived too: a part move can leave tasks on the old Session,
       // which otherwise stays armed and invisible. Already-archived ids are a no-op.

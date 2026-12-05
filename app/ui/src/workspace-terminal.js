@@ -315,6 +315,7 @@ function TerminalPane({
   pendingOutputRef,
   onSendInput,
   onResize,
+  scoped = false,
 }) {
   const paneRef = useRef(null)
   const hostRef = useRef(null)
@@ -372,7 +373,7 @@ function TerminalPane({
       )
 
     const dataSub = xterm.onData((data) => {
-      if (disposed || exitedRef.current || readOnlyRef.current) return
+      if (disposed || exitedRef.current || readOnlyRef.current || (scoped && (!activeRef.current || !paneVisibleRef.current))) return
       if (ptyRef.current) {
         void sendInputRef.current(term.id, data)
       } else {
@@ -467,7 +468,7 @@ function TerminalPane({
         if (consumedFocusNonceRef) consumedFocusNonceRef.current = req.nonce
         onFocusConsumedRef.current?.(req.nonce)
         xterm.focus()
-      } else if (canStealFocusForTerminal(paneRef.current)) {
+      } else if (!scoped && canStealFocusForTerminal(paneRef.current)) {
         xterm.focus()
       }
     }
@@ -480,7 +481,7 @@ function TerminalPane({
       if (writersRef.current.get(term.id) === api) writersRef.current.delete(term.id)
       disposeInstance()
     }
-  }, [term.id, writersRef, pendingOutputRef])
+  }, [term.id, writersRef, pendingOutputRef, scoped])
 
   useEffect(() => {
     const wasActive = prevActiveRef.current
@@ -496,10 +497,10 @@ function TerminalPane({
       if (consumedFocusNonceRef) consumedFocusNonceRef.current = focusRequest.nonce
       onFocusConsumedRef.current?.(focusRequest.nonce)
       api.focus()
-    } else if ((!wasActive || !wasVisible) && canStealFocusForTerminal(paneRef.current)) {
+    } else if (!scoped && (!wasActive || !wasVisible) && canStealFocusForTerminal(paneRef.current)) {
       api.focus()
     }
-  }, [active, paneVisible, focusRequest, consumedFocusNonceRef, term.id, writersRef])
+  }, [active, paneVisible, focusRequest, consumedFocusNonceRef, term.id, writersRef, scoped])
 
   return h('div', {
     ref: paneRef,
@@ -617,7 +618,12 @@ export function WorkspaceTerminal({
   active: paneVisible = true,
   focusNonce: externalFocusNonce = 0,
   onConsumeFocusNonce = null,
+  taskScope = null,
+  preferredId = null,
+  onSelectTerminal = null,
 }) {
+  const request = taskScope?.request ?? call
+  const owns = useCallback(value => (taskScope ? taskScope.owns(value) : !value?.taskId), [taskScope])
   const [state, setState] = useState({ terms: [], activeId: null })
   const [opening, setOpening] = useState(false)
   const [error, setError] = useState('')
@@ -630,6 +636,8 @@ export function WorkspaceTerminal({
   const lastExternalFocusRef = useRef(0)
   const pendingExternalFocusRef = useRef(0)
   const paneVisibleRef = useRef(paneVisible)
+  const visibilityEpoch = useRef(0)
+  if (paneVisibleRef.current !== paneVisible) visibilityEpoch.current += 1
   paneVisibleRef.current = paneVisible
   const onConsumeFocusNonceRef = useRef(onConsumeFocusNonce)
   onConsumeFocusNonceRef.current = onConsumeFocusNonce
@@ -661,24 +669,39 @@ export function WorkspaceTerminal({
   const syncRef = useRef(null)
   const renameDoneRef = useRef(false)
   const { terms, activeId } = state
+  const preferredIdRef = useRef(preferredId)
+  preferredIdRef.current = preferredId
   const termsRef = useRef(terms)
   termsRef.current = terms
 
-  useEffect(() => {
+  useLayoutEffect(() => {
     mountedRef.current = true
     return () => { mountedRef.current = false }
   }, [])
+
+  useEffect(() => {
+    if (activeId) onSelectTerminal?.(activeId)
+  }, [activeId, onSelectTerminal])
+
+  useLayoutEffect(() => {
+    if (!taskScope || paneVisible) return
+    renameDoneRef.current = true
+    setEditingId(null)
+    setShellMenuOpen(false)
+    pendingExternalFocusRef.current = 0
+    setFocusRequest(prev => ({ ...prev, targetId: '' }))
+  }, [paneVisible, taskScope])
 
   // Discover locally installed shells once for the optional shell picker next to `+`.
   useEffect(() => {
     if (readOnly) { setShells([]); return undefined }
     let alive = true
-    void call('terminal-shells').then((res) => {
+    void (taskScope ? request('terminal-shells', {}) : request('terminal-shells')).then((res) => {
       if (!alive || !mountedRef.current) return
       if (Array.isArray(res?.shells)) setShells(res.shells)
     }).catch(() => {})
     return () => { alive = false }
-  }, [readOnly])
+  }, [readOnly, request, taskScope])
 
   // Keep every live xterm instance synced with DS Bot's theme, dark mode, accent, code font, and font size.
   useEffect(() => {
@@ -798,7 +821,7 @@ export function WorkspaceTerminal({
   }, [requestSync, writeOutput])
 
   const applySyncList = useCallback((list, { syncStartEpoch = openEpochRef.current } = {}) => {
-    const items = Array.isArray(list) ? list.filter(item => item && item.id && !closedIdsRef.current.has(item.id)) : []
+    const items = Array.isArray(list) ? list.filter(item => item && item.id && owns(item) && !closedIdsRef.current.has(item.id)) : []
     const serverIds = new Set(items.map(item => item.id))
     const exitStates = new Map()
     for (const item of items) {
@@ -879,11 +902,12 @@ export function WorkspaceTerminal({
     }
     setState((current) => {
       const nextTerms = buildNextTerms(current.terms)
-      const keepActive = current.activeId && !closedIdsRef.current.has(current.activeId) && nextTerms.some(item => item.id === current.activeId)
-      return { terms: nextTerms, activeId: keepActive ? current.activeId : (nextTerms[0]?.id ?? null) }
+      const candidate = current.activeId ?? preferredIdRef.current
+      const keepActive = candidate && !closedIdsRef.current.has(candidate) && nextTerms.some(item => item.id === candidate)
+      return { terms: nextTerms, activeId: keepActive ? candidate : (nextTerms[0]?.id ?? null) }
     })
     return items.length
-  }, [noteParts, writeOutput])
+  }, [noteParts, owns, writeOutput])
 
   const syncTerminals = useCallback(async () => {
     if (readOnly) return null
@@ -900,7 +924,7 @@ export function WorkspaceTerminal({
           syncAgainRef.current = false
           const syncStartEpoch = openEpochRef.current
           const positions = Object.fromEntries(positionsRef.current)
-          const list = await call('terminal-list', { positions })
+          const list = await request('terminal-list', { positions })
           if (!mountedRef.current) return count
           count = Math.max(count, applySyncList(list, { syncStartEpoch }))
           ok = true
@@ -920,7 +944,7 @@ export function WorkspaceTerminal({
     } finally {
       if (syncPromiseRef.current === run) syncPromiseRef.current = null
     }
-  }, [readOnly, applySyncList])
+  }, [readOnly, applySyncList, request])
   syncRef.current = syncTerminals
 
   const handleFocusConsumed = useCallback(() => {
@@ -931,7 +955,9 @@ export function WorkspaceTerminal({
   }, [])
 
   const openNew = useCallback(async ({ focus = false, shell } = {}) => {
-    if (readOnly) return
+    if (readOnly || (taskScope && (!mountedRef.current || !paneVisibleRef.current))) return
+    const startedAt = visibilityEpoch.current
+    const origin = typeof document === 'undefined' ? null : document.activeElement
     openedOnceRef.current = true
     setOpening(true)
     setError('')
@@ -939,18 +965,25 @@ export function WorkspaceTerminal({
     try {
       const { cols, rows } = estimateTerminalDimensions(stageRef.current ?? rootRef.current, readXtermTheme().fontSize)
       const payload = { sessionId, cols, rows, ...(typeof shell === 'string' && shell ? { shell } : {}) }
-      const created = await call('terminal-open', payload)
+      const created = await request('terminal-open', payload)
+      if (!created?.id || !owns(created)) return
       if (!mountedRef.current || closedIdsRef.current.has(created.id)) {
-        if (closedIdsRef.current.has(created.id)) void call('terminal-close', { id: created.id }).catch(() => {})
+        if (closedIdsRef.current.has(created.id)) void request('terminal-close', { id: created.id }).catch(() => {})
+        else if (taskScope) feed?.emit?.('task-terminal-opened', created)
         return
       }
       openEpochRef.current += 1
       openedAtEpochRef.current.set(created.id, openEpochRef.current)
+      if (taskScope && Array.isArray(created.parts)) {
+        noteParts(created.id, created.parts, created.truncated === true)
+      }
       const pendingExit = pendingExitRef.current.get(created.id)
       pendingExitRef.current.delete(created.id)
       knownIdsRef.current.add(created.id)
       if ((pendingExit?.end ?? 0) > (positionsRef.current.get(created.id) ?? 0)) requestSync()
-      if (focus && paneVisibleRef.current) {
+      if (focus && paneVisibleRef.current && (!taskScope || (startedAt === visibilityEpoch.current
+        && (typeof document === 'undefined' || document.activeElement === origin || document.activeElement === document.body
+          || rootRef.current?.contains(document.activeElement))))) {
         setFocusRequest(prev => ({ nonce: prev.nonce + 1, targetId: created.id }))
       }
       const createdTerm = {
@@ -981,7 +1014,7 @@ export function WorkspaceTerminal({
     } finally {
       if (mountedRef.current) setOpening(false)
     }
-  }, [sessionId, readOnly])
+  }, [sessionId, readOnly, request, taskScope, owns, noteParts, requestSync, feed])
   openNewRef.current = openNew
 
   // Load existing live terminals once on mount. The same positional sync repairs every
@@ -992,10 +1025,10 @@ export function WorkspaceTerminal({
     void syncRef.current?.().then((count) => {
       if (!alive || count === null) return
       if (count > 0) openedOnceRef.current = true
-      else if (!openedOnceRef.current && !autoOpenNonceRef.current) void openNewRef.current?.()
+      else if (!taskScope && !openedOnceRef.current && !autoOpenNonceRef.current) void openNewRef.current?.()
     })
     return () => { alive = false }
-  }, [readOnly])
+  }, [readOnly, taskScope])
 
   // Triggered explicitly when the user selects "Terminal" from a menu.
   useEffect(() => {
@@ -1003,12 +1036,12 @@ export function WorkspaceTerminal({
       lastAutoNonceRef.current = 0
       return
     }
-    if (autoOpenNonce === lastAutoNonceRef.current || readOnly) return
+    if (autoOpenNonce === lastAutoNonceRef.current || readOnly || (taskScope && !paneVisible)) return
     lastAutoNonceRef.current = autoOpenNonce
     openedOnceRef.current = true
     onConsumeAutoOpenNonceRef.current?.(autoOpenNonce)
     void openNew({ focus: true })
-  }, [autoOpenNonce, readOnly, openNew])
+  }, [autoOpenNonce, readOnly, openNew, taskScope, paneVisible])
 
   // Triggered explicitly by keyboard shortcut (e.g. Ctrl+`) to focus the active terminal without spawning a new PTY.
   useEffect(() => {
@@ -1017,11 +1050,11 @@ export function WorkspaceTerminal({
       pendingExternalFocusRef.current = 0
       return
     }
-    if (externalFocusNonce === lastExternalFocusRef.current || readOnly) return
+    if (externalFocusNonce === lastExternalFocusRef.current || readOnly || (taskScope && !paneVisible)) return
     lastExternalFocusRef.current = externalFocusNonce
     pendingExternalFocusRef.current = externalFocusNonce
     setFocusRequest(prev => ({ nonce: prev.nonce + 1, targetId: null }))
-  }, [externalFocusNonce, readOnly])
+  }, [externalFocusNonce, readOnly, taskScope, paneVisible])
 
   // Subscribe to live terminal output and exit events on the shared local SSE feed.
   useEffect(() => {
@@ -1039,7 +1072,8 @@ export function WorkspaceTerminal({
         if (data?.resumed !== true || syncFailedRef.current) void syncRef.current?.()
         return
       }
-      if (!data?.id || closedIdsRef.current.has(data.id)) return
+      if (!mountedRef.current || !data?.id || !owns(data) || closedIdsRef.current.has(data.id)) return
+      if (taskScope && event === 'task-terminal-opened') requestSync()
       if (event === 'terminal' && typeof data.chunk === 'string') {
         if (Array.isArray(data.parts)) noteParts(data.id, data.parts)
         else writeOutput(data.id, data.chunk)
@@ -1057,28 +1091,29 @@ export function WorkspaceTerminal({
         }))
       }
     })
-  }, [feed, noteParts, requestSync, writeOutput])
+  }, [feed, noteParts, owns, requestSync, writeOutput])
 
   const sendInput = useCallback(async (id, data) => {
-    if (readOnly || closedIdsRef.current.has(id)) return
+    if (readOnly || (taskScope && (!mountedRef.current || !paneVisibleRef.current || !knownIdsRef.current.has(id))) || closedIdsRef.current.has(id)) return
     setError('')
     try {
-      await call('terminal-input', { id, data })
+      await request('terminal-input', { id, data })
     } catch (failure) {
       if (mountedRef.current && !closedIdsRef.current.has(id)) {
         setError(hostText(failure?.message ?? String(failure)))
       }
     }
-  }, [readOnly])
+  }, [readOnly, request, taskScope])
 
   const resizeTerm = useCallback(async (id, cols, rows) => {
-    if (readOnly || closedIdsRef.current.has(id)) return
+    if (readOnly || (taskScope && (!mountedRef.current || !paneVisibleRef.current || !knownIdsRef.current.has(id))) || closedIdsRef.current.has(id)) return
     try {
-      await call('terminal-resize', { id, cols, rows })
+      await request('terminal-resize', { id, cols, rows })
     } catch { /* terminal closed or non-PTY */ }
-  }, [readOnly])
+  }, [readOnly, request, taskScope])
 
   const closeTerm = useCallback(async (id) => {
+    if (taskScope && (!mountedRef.current || !paneVisibleRef.current || !knownIdsRef.current.has(id))) return
     if (closedIdsRef.current.has(id)) return
     closedIdsRef.current.add(id)
     knownIdsRef.current.delete(id)
@@ -1101,9 +1136,9 @@ export function WorkspaceTerminal({
       return { terms: nextTerms, activeId: nextActive }
     })
     try {
-      await call('terminal-close', { id })
+      await request('terminal-close', { id })
     } catch { /* already closed */ }
-  }, [])
+  }, [request, taskScope])
 
   const selectTerm = useCallback((id) => {
     setFocusRequest(prev => ({ nonce: prev.nonce + 1, targetId: id }))
@@ -1122,7 +1157,7 @@ export function WorkspaceTerminal({
     if (renameDoneRef.current) return
     renameDoneRef.current = true
     setEditingId(prev => (prev === id ? null : prev))
-    if (readOnly) return
+    if (readOnly || (taskScope && (!mountedRef.current || !paneVisibleRef.current || !knownIdsRef.current.has(id)))) return
     const nextTitle = String(rawTitle ?? '').trim().slice(0, 64)
     if (!nextTitle) return
     setState(current => ({
@@ -1130,7 +1165,7 @@ export function WorkspaceTerminal({
       terms: current.terms.map(item => (item.id === id ? { ...item, title: nextTitle, customTitle: true } : item)),
     }))
     try {
-      const res = await call('terminal-rename', { id, title: nextTitle })
+      const res = await request('terminal-rename', { id, title: nextTitle })
       if (mountedRef.current && res?.title) {
         setState(current => ({
           ...current,
@@ -1140,19 +1175,19 @@ export function WorkspaceTerminal({
     } catch (failure) {
       if (mountedRef.current) setError(hostText(failure?.message ?? String(failure)))
     }
-  }, [readOnly])
+  }, [readOnly, request, taskScope])
 
   const active = terms.find(item => item.id === activeId) ?? terms[0] ?? null
 
   const clearOutput = () => {
-    if (!active) return
+    if (!active || (taskScope && (!mountedRef.current || !paneVisibleRef.current))) return
     const id = active.id
     pendingOutputRef.current.delete(id)
     const api = writersRef.current.get(id)
     api?.clear()
     api?.focus()
     if (!readOnly) {
-      void call('terminal-clear', { id }).then((res) => {
+      void request('terminal-clear', { id }).then((res) => {
         const cleared = Number.isSafeInteger(res?.clearedAt) ? res.clearedAt : res?.end
         if (Number.isSafeInteger(cleared) && (positionsRef.current.get(id) ?? 0) < cleared) {
           positionsRef.current.set(id, cleared)
@@ -1181,7 +1216,10 @@ export function WorkspaceTerminal({
                 autoFocus: true,
                 maxLength: 64,
                 onChange: (event) => setEditingTitle(event.target.value),
-                onBlur: (event) => { void commitRename(term.id, event.target.value) },
+                onBlur: (event) => {
+                  if (taskScope) setEditingId(null)
+                  else void commitRename(term.id, event.target.value)
+                },
                 onKeyDown: (event) => {
                   if (isImeComposing(event)) return
                   if (event.key === 'Enter') {
@@ -1279,5 +1317,6 @@ export function WorkspaceTerminal({
             pendingOutputRef,
             onSendInput: sendInput,
             onResize: resizeTerm,
+            scoped: Boolean(taskScope),
           }))))
 }

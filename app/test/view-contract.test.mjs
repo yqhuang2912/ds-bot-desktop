@@ -21,7 +21,10 @@ const realReactDom = require('react-dom')
 // Every entry is also checked for staleness: if a host later implements it, the
 // allowlist entry must be removed so the contract stays accurate.
 const DESKTOP_ACTION_ALLOWLIST = {
+  createRoom: 'Plugin-only ordinary group creation from the DSH conversation launcher. The standalone window creates collaboration tasks.',
   openHarnessOnboarding: 'Plugin-only DSH SettingsShell onboarding dialog; desktop handles API keys via inline ModelKeyCard and Settings → Models (openModels).',
+  openNewConversation: 'Plugin-only DSH conversation launcher. The standalone window opens the collaboration task form.',
+  openNewGroup: 'Plugin-only ordinary group form entry for DSH Web and Desktop.',
   renderUserText: 'Optional override checked by EarlierUser in cells.js; desktop passes renderUserText directly as a component prop.',
   seatAccount: 'Plugin-only DSH settings.launcher seat negotiation; desktop renders AccountLauncher with seat=false inside TeamSidebar.',
 }

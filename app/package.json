@@ -16,6 +16,8 @@
     "start": "electron .",
     "prepack": "npm run build",
     "pack": "electron-builder --dir --publish never",
+    "prepack:local": "npm run build",
+    "pack:local": "electron-builder --dir --publish never --config electron-builder.local.yml",
     "predist": "npm run build",
     "dist": "node scripts/dist.mjs",
     "check-packed": "node scripts/check-packed.mjs",

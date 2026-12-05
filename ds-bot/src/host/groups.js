@@ -36,7 +36,9 @@ import {
   isWorkTool,
 } from './constants.js'
 import { searchGroupBook } from './group-search.js'
+import { isLocalTask } from './folders.js'
 import { parseBook } from './ledger.js'
+import { currentTaskSend, hasTaskSubmissions, settleTaskSend, taskSendSource, taskWorkspaceBusy } from './task-send.js'
 import {
   addressedMembers,
   classifyBotGroupSpeech,
@@ -47,6 +49,7 @@ import {
   isVisibleRoute,
   resolveUserInvite,
   roomCall,
+  roomInvite,
   roomResult,
   roomVisible,
   waitsOnMember,
@@ -74,6 +77,11 @@ const ROOM_CHILD_RELAY_DISCARDED = 'room/child-relay-discarded'
 const TERMINAL_STATUSES = new Set(['done', 'failed', 'stopped'])
 const isPrivateBot = bot => bot?.private === true || bot?.privacy === true
 const roomChainWorkId = roomId => `rw_chain:${roomId}`
+
+function roomUserInvite(room, members, mentions) {
+  if (room.taskGroup === true && !members.some(bot => bot.id === room.admin)) return roomInvite([])
+  return resolveUserInvite({ members, adminId: room.admin, mode: room.taskGroup === true ? 'admin' : room.mode, mentions })
+}
 
 const SHOWN_ONLY = new Set(['working', 'approval'])
 const memberLine = record => record !== undefined && !SHOWN_ONLY.has(record.kind)
@@ -192,7 +200,7 @@ const slotLabel = (slot, self) => {
 
 const adminNote = room => [
   'You are this group\'s admin.',
-  room.mode === 'admin' ? 'Plain messages come to you first: answer them, or assign tasks to members with delegate_work.' : '',
+  room.taskGroup === true || room.mode === 'admin' ? 'Plain messages come to you first: answer them, or assign tasks to members with delegate_work.' : '',
   room.taskGroup === true ? 'When the user asks you to assign a member work, call delegate_work with the goal and acceptance_criteria. Include the user’s exact requirements.' : '',
   'When the user asks, change the group with update_group.',
   'When the user wants this group to reach a goal, set it with group_goal: align with the user first (goal-grill skill), then start it.',
@@ -281,6 +289,7 @@ export function extractGroupSessionLines(events, botNameOf = () => undefined) {
       const files = content.filter(block => block?.type === 'file' && block.attachment !== undefined).map(block => block.attachment)
       const time = Number.isFinite(event.time) ? { time: event.time } : {}
       if (source?.kind === 'user') {
+        if (taskSendSource(source)) continue
         const text = [textOf(content), ...files.map(fileLine)].filter(Boolean).join('\n')
         const via = viaOf(source)
         lines.push({ who: 'User', text, ...(files.length > 0 ? { files } : {}), ...(via === undefined ? {} : { via }), ...time, ...(Number.isInteger(event.seq) ? { eventSeq: event.seq } : {}), ...(typeof event.data?.id === 'string' ? { messageId: event.data.id } : {}) })
@@ -404,6 +413,162 @@ export function install(rt) {
   const { ctx } = rt
 
   const bookOf = roomId => `group-${roomId}`
+  const taskInputs = new WeakMap()
+  const stoppingTasks = new Set()
+  const legacyRoomDelivery = (room, source) => source?.kind === SOURCE_KIND && source.role === 'room'
+    && source.roomId === room.id && !Array.isArray(source.taskInputs)
+
+  const taskInputState = (room) => {
+    let state = taskInputs.get(room)
+    if (state !== undefined) return state
+    state = { pending: new Map(), cancelled: new Set(), legacy: new Map(), legacyEnvironments: new Map() }
+    if (room.taskGroup === true) {
+      for (const line of room.log ?? []) {
+        if (line.taskInput === true) state.pending.set(line.seq, line)
+      }
+      for (const record of rt.ledger.records(bookOf(room.id))) {
+        if (record.taskInput === true) state.pending.set(record.seq, record)
+        if (record.taskInput === undefined && record.who === 'User' && record.botId === undefined && Number.isInteger(record.seq)) {
+          state.legacy.set(record.seq, record)
+          state.pending.set(record.seq, record)
+        }
+        if (record.event !== 'task-input-settled') continue
+        for (const seq of record.inputs) {
+          state.pending.delete(seq)
+          if (record.cancelled) state.cancelled.add(seq)
+        }
+      }
+    }
+    taskInputs.set(room, state)
+    return state
+  }
+  function deliveredLegacyInputs(room, content, candidates, time) {
+    if (candidates.length === 0 || !Array.isArray(content)) return []
+    const text = `\n${textOf(content)}\n`
+    const files = new Set(content.filter(block => block?.type === 'file').map(block => block.attachment?.attachmentId))
+    const matched = []
+    const offsets = new Map()
+    for (const line of candidates) {
+      if (time !== undefined && line.time > time) continue
+      if ((line.files ?? []).some(file => !files.has(file.attachmentId))) continue
+      const excerpt = `\n${lineText(line, memberText(room)(line))}\n`
+      const before = offsets.get(excerpt) ?? text.length
+      if (before === 0) continue
+      const at = text.lastIndexOf(excerpt, before - 1)
+      if (at === -1) continue
+      offsets.set(excerpt, at)
+      matched.push(line.seq)
+    }
+    return matched
+  }
+  const legacyInputs = state => [...state.legacy.values()].reverse()
+
+  function legacySendEnvironments(room, candidates, events) {
+    const posts = events.flatMap(event => {
+      if (event.type !== 'user/message' || !Array.isArray(event.data?.content)) return []
+      const scope = taskSendSource(event.data.source)
+      if (scope?.taskId !== room.id) return []
+      const content = event.data.content
+      const files = content.filter(block => block?.type === 'file' && block.attachment).map(block => block.attachment)
+      const text = [textOf(content), ...files.map(fileLine)].filter(Boolean).join('\n')
+      return [{ time: event.time, id: event.data.id, scope, text, files }]
+    })
+    return new Map(candidates.flatMap(line => {
+      const matching = posts.filter(post => line.messageId !== undefined ? post.id === line.messageId
+        : post.time <= line.time && post.text === line.text
+          && post.files.length === (line.files?.length ?? 0)
+          && post.files.every((file, index) => file.attachmentId === line.files[index].attachmentId))
+      const environments = new Set(matching.map(post => post.scope.environmentId))
+      if (environments.size === 0) return []
+      return [[line.seq, environments.size === 1 ? environments.values().next().value : null]]
+    }))
+  }
+
+  function recoverLegacyTaskInputs(room) {
+    if (room?.taskGroup !== true) return undefined
+    const state = taskInputState(room)
+    if (state.recovery !== undefined) return state.recovery
+    const candidates = legacyInputs(state)
+    if (!candidates.some(line => state.pending.has(line.seq))) return undefined
+    const sessions = new Set([
+      ...Object.values(room.sessions ?? {}),
+      ...Object.values(room.segments ?? {}).flatMap(parts => parts.map(part => part.sessionId)),
+    ].filter(Boolean))
+    const signal = AbortSignal.timeout(HISTORY_TIMEOUT_MS)
+    state.recovery = (async () => {
+      const deliveries = []
+      for (const sessionId of sessions) {
+        const history = await rt.readSessionEvidence(sessionId, signal)
+        if (history.status !== 'ok') continue
+        deliveries.push(...history.events.filter(event =>
+          event.type === 'user/message' && legacyRoomDelivery(room, event.data?.source)))
+      }
+      const received = new Set()
+      for (const { data, time } of deliveries.sort((left, right) => left.time - right.time)) {
+        const exchange = data.source.exchangeId
+        if (received.has(exchange)) continue
+        if (exchange !== undefined) received.add(exchange)
+        settleTaskInputs(room, deliveredLegacyInputs(room, data.content, candidates, time))
+      }
+      const pending = candidates.filter(line => state.pending.has(line.seq))
+      if (pending.length > 0) {
+        const roomSessions = new Set([rt.sessionOfRoom(room), ...(room.parts ?? []).map(part => part.sessionId)].filter(Boolean))
+        const roomEvents = []
+        for (const sessionId of roomSessions) {
+          const history = await rt.readSessionEvidence(sessionId, signal)
+          if (history.status === 'ok') roomEvents.push(...history.events)
+        }
+        state.legacyEnvironments = legacySendEnvironments(room, pending, roomEvents)
+      }
+      rt.publishFeed?.('live', {})
+    })().catch(error => {
+      state.recovery = undefined
+      rt.warn('ds-bot: verifying earlier task messages in %s failed: %s', room.name, error)
+    })
+    return state.recovery
+  }
+  rt.recoverLegacyTaskInputs = recoverLegacyTaskInputs
+  const modelLine = (room, line) => {
+    if (!memberLine(line) || line.event === 'task-input-settled') return false
+    if (room?.taskGroup !== true) return true
+    const { pending, cancelled } = taskInputState(room)
+    return !pending.has(line.seq) && !cancelled.has(line.seq)
+  }
+  rt.groupModelLines = (room, lines) => lines.filter(line => modelLine(room, line))
+  const settleTaskInputs = (room, sequences, { cancelled = false } = {}) => {
+    const { pending, cancelled: cancelledInputs } = taskInputState(room)
+    const inputs = sequences.filter(seq => pending.has(seq))
+    if (inputs.length === 0) return undefined
+    const record = { event: 'task-input-settled', inputs, ...(cancelled ? { cancelled: true } : {}), time: Date.now() }
+    rt.ledger.append(bookOf(room.id), record, { recoverComplete: true })
+    for (const seq of inputs) {
+      pending.delete(seq)
+      if (cancelled) cancelledInputs.add(seq)
+    }
+    return record
+  }
+  rt.cancelledTaskDelivery = (source, content) => {
+    if (source?.kind !== SOURCE_KIND || source.role !== 'room') return false
+    const room = rt.roomOf(source.roomId)
+    if (room?.taskGroup !== true) return false
+    const { legacy, cancelled } = taskInputState(room)
+    if (Array.isArray(source.taskInputs)) return source.taskInputs.some(seq => cancelled.has(seq))
+    if (!content) return false
+    return cancelled.size > 0 && deliveredLegacyInputs(room, content, [...legacy.values()].reverse()).some(seq => cancelled.has(seq))
+  }
+  rt.consumeTaskDelivery = (sessionId, { data, time }) => {
+    const source = data?.source
+    if (source?.kind !== SOURCE_KIND || source.role !== 'room') return
+    const owner = rt.groupOwners.get(sessionId)
+    const room = owner?.roomId === source.roomId ? rt.roomOf(owner.roomId) : undefined
+    if (room?.taskGroup !== true || stoppingTasks.has(room.id)) return
+    settleTaskInputs(room, source.taskInputs ?? deliveredLegacyInputs(room, data.content, legacyInputs(taskInputState(room)), time))
+  }
+  rt.pendingTaskInputSince = (room) => {
+    if (room.taskGroup !== true) return undefined
+    void recoverLegacyTaskInputs(room)
+    return taskInputState(room).pending.values().next().value?.time
+  }
   const writes = () => rt.readOnly?.() === undefined
   const db = () => rt.coordDb ?? null
   const existingDb = () => (typeof rt.existingCoordDb === 'function' ? rt.existingCoordDb() : db())
@@ -785,6 +950,7 @@ export function install(rt) {
     ensureRoomLog(room)
     room.seq += 1
     const record = { ...line, seq: room.seq, time: line.time ?? Date.now() }
+    if (record.taskInput === true) taskInputState(room).pending.set(record.seq, record)
     rt.ledger.append(bookOf(room.id), record, appendOptions)
     rt.roomLineAdded?.(room, record)
     if (!memberLine(record)) return record
@@ -952,7 +1118,11 @@ export function install(rt) {
       return () => roomLineListeners.delete(listener)
     },
     backfillGroupLog,
-    groupLinesAfter: async (roomId, since) => rt.ledger.after(bookOf(roomId), since).filter(memberLine),
+    groupLinesAfter: async (roomId, since) => {
+      const room = rt.roomOf(roomId)
+      await recoverLegacyTaskInputs(room)
+      return rt.ledger.after(bookOf(roomId), since).filter(line => modelLine(room, line))
+    },
     groupLine: async (roomId, seq) => {
       const record = rt.ledger.record(bookOf(roomId), seq)
       return memberLine(record) ? record : undefined
@@ -1000,13 +1170,31 @@ export function install(rt) {
   rt.roomFolderNotice = roomFolderNotice
 
   async function groupSessionFor(room, member) {
+    rt.checkSshMemberRoute?.(room, member)
     room.sessions ??= {}
     const known = room.sessions[member.id]
+    const taskRoom = isLocalTask(rt, room) ? room : undefined
     if (known !== undefined) {
+      if (taskRoom !== undefined) {
+        try {
+          await rt.followTaskMemberFolder(room, known)
+        } catch (error) {
+          if (lostSession(error) && room.sessions?.[member.id] === known) {
+            rt.retireGroupSession(room, member.id)
+            saveSoon()
+          }
+          throw error
+        }
+        if (rt.roomOf(room.id) !== room || !room.members.includes(member.id)) return undefined
+        if (room.sessions[member.id] !== known) return groupSessionFor(room, member)
+      }
+      if (rt.isSshTaskSession?.(known)) rt.prepareSshAgent(await rt.resolveAgent(known))
       await rt.ensureCapabilities(known)
       return { id: known, brief: undefined }
     }
-    const id = await rt.createSession(`${member.name} · ${room.name}`, { dir: rt.workDirOf({ botId: member.id, roomId: room.id }), bot: member })
+    const id = await rt.createSession(`${member.name} · ${room.name}`, {
+      dir: rt.workDirOf({ botId: member.id, roomId: room.id }), bot: member, taskRoom,
+    })
     const gone = rt.roomOf(room.id) !== room || !room.members.includes(member.id) || rt.botOf(member.id) === undefined
     if (gone || room.sessions?.[member.id] !== undefined) {
       void ctx.workspaceRegistry.archiveSession(id, { stopActivity: true })
@@ -1022,11 +1210,12 @@ export function install(rt) {
       await rt.selectSessionModel(id, { ...splitRef(ref), ...(effort === undefined ? {} : { reasoningEffort: effort }) })
         .catch(error => rt.warn('ds-bot: model for %s in %s not applied: %s', member.name, room.name, error))
     }
-    await rt.applyPermission(member, id, room)
+    if (taskRoom === undefined) await rt.applyPermission(member, id, room)
       .catch(error => rt.warn('ds-bot: permission for %s in %s not applied: %s', member.name, room.name, error))
     await rt.save()
-    await rt.resolveAgent(id)
+    const agent = await rt.resolveAgent(id)
       .catch(error => rt.warn('ds-bot: scoped tools for %s in %s not applied: %s', member.name, room.name, error))
+    if (rt.isSshTaskSession?.(id)) rt.prepareSshAgent(agent)
     await rt.ensureCapabilities(id)
     return { id, brief: await rt.ownChatBrief(member) }
   }
@@ -1141,7 +1330,7 @@ export function install(rt) {
     return false
   }
 
-  const openRoomCall = (room, callerBotId, callees, { parentWorkId, callerExchangeId, follows, returnAddress, delegation, delegationRelay } = {}) => {
+  const openRoomCall = (room, callerBotId, callees, { parentWorkId, callerExchangeId, follows, returnAddress, delegation, delegationRelay, sshEnvironmentId } = {}) => {
     const handle = writableDb()
     if (handle === null || !callerBotId || callees.length === 0) return undefined
     const callerBot = rt.botOf(callerBotId)
@@ -1214,6 +1403,7 @@ export function install(rt) {
             calleeBotId: peer.id,
             parentWorkId: parentWork.workId,
             ...(delegation ? { delegation: { ...delegation, callerName: callerBot?.name, calleeName: peer.name } } : {}),
+            ...(sshEnvironmentId === undefined ? {} : { sshEnvironmentId }),
             ...(follows ? { follows } : {}),
           },
         }).work
@@ -1597,6 +1787,36 @@ export function install(rt) {
     if ([...rt.roomProgress.values()].some(round => round.roomId === room.id
       && round.slots.some(slot => slot.id === botId && (slot.status === 'waiting' || slot.status === 'speaking')))) return true
     return false
+  }
+
+  function taskInbox(sessionId) {
+    const agent = ctx.get?.('agents')?.get(sessionId)
+    if (agent?.inbox) return [...(agent.inbox.nextStep ?? []), ...(agent.inbox.nextTurn ?? [])]
+    const retained = ctx.get?.('sessions')?.list?.()?.find(item => item.id === sessionId)
+    const inbox = retained && ctx.get?.('sessionProjections')?.snapshot?.(retained, ['inbox']).values?.inbox
+    return [...(inbox?.['next-step'] ?? []), ...(inbox?.['next-turn'] ?? [])]
+  }
+  const taskWorkPost = post => !isStoppedRelay(post)
+    && (post.botId === undefined || (!post.stopped && !post.done && !post.failed))
+  const taskWorkMessage = ({ source, content }) => {
+    if (source?.kind === 'user') return true
+    if (source?.kind !== SOURCE_KIND) return false
+    if (source.role === 'room' || source.role === 'kickoff') return !rt.cancelledTaskDelivery(source, content)
+    return source.role === 'post' && !source.stopped && !source.done && !source.failed && !isStoppedRelay(source)
+  }
+  rt.taskWorkStopping = roomId => stoppingTasks.has(roomId)
+  rt.assertTaskWorkspaceIdle = (room) => {
+    if (room.taskGroup !== true) return
+    const roomSid = rt.sessionOfRoom(room)
+    const memberSids = room.members.map(id => room.sessions?.[id]).filter(Boolean)
+    if (rt.taskWorkspaceChanging?.(room.id) || stoppingTasks.has(room.id) || hasTaskSubmissions(room)
+      || rt.roomActive(room.id) || taskInputState(room).pending.size > 0
+      || [...(rt.roomInbox.get(room.id) ?? []), ...(laterPosts.get(room.id) ?? [])].some(taskWorkPost)
+      || [roomSid, ...memberSids].some(id => rt.waitsForApproval?.(id) || taskInbox(id).some(taskWorkMessage)
+        || rt.live.get(id)?.turn !== undefined || rt.live.get(id)?.pending !== undefined)
+      || rt.approvalsView?.().some(approval => approval.roomId === room.id)
+      || room.members.some(id => activeInRoom(room, id)) || listActiveRoomWorks(room.id).length > 0
+      || Array.from(rt.switchJobs?.() ?? []).some(job => job.roomId === room.id)) throw taskWorkspaceBusy()
   }
 
   const unreadCount = (room, botId) => unseenLines(room, botId).length
@@ -2173,8 +2393,24 @@ export function install(rt) {
   const delegationReadHeld = work => work?.status === 'needs_verification' && work.pauseReason === ROOM_DELEGATION_SESSION_UNREADABLE
   const delegationDeliveryHeld = work => work?.status === 'needs_verification' && work.pauseReason === ROOM_DELEGATION_DELIVERY_UNVERIFIED
   const matchesDelegationRelay = (relay, messageId, exchangeId) => relay.messageId === messageId && relay.exchangeId === exchangeId
-  const blockedDelegationPost = post => {
+  const delegationCanRun = (room, work) => !work?.meta?.delegation || (
+    rt.matchesDelegationEnvironment?.(room, work.meta.sshEnvironmentId) !== false
+    && (work.meta.sshEnvironmentId === undefined
+      || [work.meta.callerBotId, work.botId].every(id => room.members.includes(id) && rt.botOf(id) !== undefined))
+  )
+  const stopStaleDelegation = (room, work) => {
+    void settleRoomCallWork(room, work.workId, 'stopped', {
+      allowPaused: true,
+      error: { code: 'bot/stale', message: 'The task environment or members changed before the assignment could run.' },
+    }).catch(error => rt.warn('ds-bot: stopping stale assignment %s failed: %s', work.workId, error))
+  }
+  const blockedDelegationPost = (room, post) => {
     const work = getRoomWork(post.delegationWorkId)
+    if (!delegationCanRun(room, work)) {
+      stopStaleDelegation(room, work)
+      return true
+    }
+    if (work?.meta?.sshEnvironmentId !== undefined && TERMINAL_STATUSES.has(work.status)) return true
     const relay = work?.apiMeta?.delegationRelay
     return delegationReadHeld(work) || (relay !== undefined && !matchesDelegationRelay(relay, post.relayMessageId, post.exchangeId))
   }
@@ -2262,6 +2498,7 @@ export function install(rt) {
   const canContinueRoomDelegation = (room, work) => room?.taskGroup === true
     && work?.roomId === room.id && isCallWork(work) && delegationReadHeld(work)
     && hasUndeliveredDelegation(work)
+    && delegationCanRun(room, work)
     && rt.isAdminOf(room, work.meta.callerBotId)
     && [work.meta.callerBotId, work.botId].every(id => room.members.includes(id) && rt.botOf(id) !== undefined)
     && work.pauseDetail?.sessionId === rt.sessionOfRoom(room)
@@ -2290,6 +2527,10 @@ export function install(rt) {
     if (disposed || !writes() || room !== rt.roomOf(room.id) || recoveringDelegationRelays.has(workId)) return
     const work = getRoomWork(workId)
     if (!awaitingDelegationDelivery(work)) return
+    if (!delegationCanRun(room, work)) {
+      stopStaleDelegation(room, work)
+      return
+    }
     const callerId = work.meta.callerBotId
     const canDeliver = [callerId, work.botId].every(id => room.members.includes(id) && rt.botOf(id) !== undefined)
     const relay = work.apiMeta?.delegationRelay
@@ -2609,13 +2850,25 @@ export function install(rt) {
     const peers = room.members.filter(id => id !== member.id).map(rt.botOf).filter(Boolean)
       .map(bot => `${bot.name}${rt.isAdminOf(room, bot.id) ? ' (admin)' : ''}`)
     const leads = rt.isAdminOf(room, member.id)
-    const { all: allUnseen, lines } = unseenWindow(room, member.id)
+    const window = room.taskGroup === true ? { ...room, log: room.log.filter(line => modelLine(room, line)) } : room
+    const { all: allUnseen, lines } = unseenWindow(window, member.id)
     const droppedByDelta = Math.max(0, allUnseen.length - lines.length)
     const earlierAll = lines.filter(line => line.seq < round.startSeq)
     const earlier = earlierAll.slice(-ROOM_EARLIER_MAX)
     const droppedByEarlier = Math.max(0, earlierAll.length - earlier.length)
     const omittedCount = droppedByDelta + droppedByEarlier
-    const current = lines.filter(line => line.seq >= round.startSeq)
+    const inputState = room.taskGroup === true ? taskInputState(room) : undefined
+    const legacy = inputState ? legacyInputs(inputState) : []
+    const alreadyQueued = new Set(!legacy.some(line => inputState.pending.has(line.seq)) ? [] : taskInbox(sessionId)
+      .filter(message => legacyRoomDelivery(room, message.source))
+      .flatMap(message => deliveredLegacyInputs(room, message.content, legacy)))
+    const inputEnvironment = line => line.taskEnvironmentId ?? inputState?.legacyEnvironments.get(line.seq)
+    const taskInputs = inputState ? [...inputState.pending.values()].filter(line => {
+      const environmentId = inputEnvironment(line)
+      return !alreadyQueued.has(line.seq) && (environmentId === undefined
+        || environmentId !== null && currentTaskSend(rt, { taskId: room.id, environmentId }, room))
+    }) : []
+    const current = [...lines.filter(line => line.seq >= round.startSeq), ...taskInputs].sort((left, right) => left.seq - right.seq)
     const owed = results.filter(result => ![...earlier, ...current].some(line => line.seq === result.seq))
     const spokeThisRound = (room.seen[member.id] ?? 0) >= round.startSeq
     const overrideInstructions = slot.resultOnly
@@ -2698,7 +2951,8 @@ export function install(rt) {
       footer,
     ].filter(Boolean).join('\n\n')
     const shown = [...earlier, ...owed.flatMap(result => result.line ?? []), ...current]
-    return { text, images: shown.flatMap(line => line.images ?? []), files: shown.flatMap(line => line.files ?? []), meta: nextMeta }
+    return { text, images: shown.flatMap(line => line.images ?? []), files: shown.flatMap(line => line.files ?? []), meta: nextMeta,
+      taskInputs: taskInputs.map(line => line.seq), taskEnvironmentId: taskInputs.map(inputEnvironment).find(Boolean) }
   }
 
   async function finishedLines(room, slot) {
@@ -2750,7 +3004,7 @@ export function install(rt) {
     })
   }
 
-  async function roomTurn(room, member, sessionId, { text, images = [], files = [], meta }, note, signal, round, slot, said = [], heard = () => {}, onWork = () => {}, onTurn = () => {}, onDelivered = () => {}) {
+  async function roomTurn(room, member, sessionId, { text, images = [], files = [], meta, taskInputs, taskEnvironmentId }, note, signal, round, slot, said = [], heard = () => {}, onWork = () => {}, onTurn = () => {}, onDelivered = () => {}) {
     const by = slot.by
     if (signal.aborted) return null
     const exchangeId = randomUUID()
@@ -2776,6 +3030,15 @@ export function install(rt) {
       const handle = writableDb()
       if (handle !== null) {
         try {
+          const stillRoutable = work => {
+            if (delegationCanRun(room, work)) return true
+            stopStaleDelegation(room, work)
+            return false
+          }
+          if (!stillRoutable(handle.getWork(slot.workId))) {
+            forgetTurn()
+            return { cancelled: true }
+          }
           const work = handle.recordDirectDeliveryAttempt({
             workId: slot.workId,
             idempotencyKey: deliveryKey,
@@ -2788,7 +3051,7 @@ export function install(rt) {
           }
           canEnqueue = () => {
             const current = handle.getWork(slot.workId)
-            cancelled = signal.aborted || current?.status !== 'running' || current.activeDeliveryKey !== deliveryKey
+            cancelled = signal.aborted || current?.status !== 'running' || current.activeDeliveryKey !== deliveryKey || !stillRoutable(current)
             return !cancelled
           }
         } catch (error) {
@@ -2860,6 +3123,7 @@ export function install(rt) {
       signal.addEventListener('abort', onAbort, { once: true })
     })
     try {
+      taskEnvironmentId ??= round.taskEnvironmentId
       await rt.deliver({
         fromId: undefined,
         toId: member.id,
@@ -2868,7 +3132,16 @@ export function install(rt) {
         roomId: room.id,
         exchangeId,
         ...(deliveryKey ? { idempotencyKey: deliveryKey } : {}),
-        ...(canEnqueue === undefined ? {} : { canEnqueue }),
+        taskEnvironmentId,
+        taskInputs,
+        canEnqueue: () => {
+          if (room.taskGroup === true && (signal.aborted || stoppingTasks.has(room.id) || rt.taskWorkspaceChanging?.(room.id)
+            || taskEnvironmentId && !currentTaskSend(rt, { taskId: room.id, environmentId: taskEnvironmentId }, room))) {
+            cancelled = true
+            return false
+          }
+          return canEnqueue?.()
+        },
         note,
         text,
         images,
@@ -3158,6 +3431,7 @@ export function install(rt) {
         if (text === '' || content.some(block => block?.type !== 'text') || text.includes('dsh-session:')) return lines
         lines.push({
           id: message.id, text, source: message.source,
+          taskSend: taskSendSource(message.source),
           ...(typeof message.messageId === 'string' ? { messageId: message.messageId } : {}),
           ...(Number.isInteger(message.eventSeq) ? { eventSeq: message.eventSeq } : {}),
           ...(typeof message.eventSession === 'string' ? { eventSession: message.eventSession } : {}),
@@ -3167,6 +3441,21 @@ export function install(rt) {
     }
     return lines
   }
+
+  const acceptsTaskPost = (room, scope, round) => {
+    if (room.taskGroup === true && (room.taskWorkspacePending || stoppingTasks.has(room.id) || rt.taskWorkspaceChanging?.(room.id))) {
+      if (scope) settleTaskSend(rt, scope, !stoppingTasks.has(room.id))
+      return false
+    }
+    if (!scope) return true
+    const accepted = currentTaskSend(rt, scope, room)
+    if (accepted) round.taskEnvironmentId = scope.environmentId
+    settleTaskSend(rt, scope, !accepted)
+    return accepted
+  }
+  const taskInputFields = (room, scope) => room.taskGroup === true
+    ? { taskInput: true, ...(scope ? { taskEnvironmentId: scope.environmentId } : {}) }
+    : {}
 
   function drainRoomInbox(room, round, agent) {
     if (round.kickoff) return
@@ -3179,7 +3468,7 @@ export function install(rt) {
         rt.warn('ds-bot: retrying group inbox removal in %s: %s', room.name, error)
         return agent.inbox.remove(line.id)
       }
-    })
+    }).filter(line => acceptsTaskPost(room, line.taskSend, round))
     if (lines.length === 0) return
     const roomSid = rt.sessionOfRoom(room)
     round.userMessage = true
@@ -3191,9 +3480,9 @@ export function install(rt) {
         const origin = classified !== undefined ? classified.origin : (viaIsIm(line.via) ? rt.captureImOrigin?.(roomSid) : undefined)
         noteRoomUserOrigin(room, origin)
       }
-      say(room, { who: 'User', text: line.text, ...(line.via ? { via: line.via } : {}), ...(line.eventSeq !== undefined ? { eventSeq: line.eventSeq } : {}), ...(line.eventSession !== undefined ? { eventSession: line.eventSession } : {}), ...(line.messageId !== undefined ? { messageId: line.messageId } : {}) })
+      say(room, { who: 'User', text: line.text, ...taskInputFields(room, line.taskSend), ...(line.via ? { via: line.via } : {}), ...(line.eventSeq !== undefined ? { eventSeq: line.eventSeq } : {}), ...(line.eventSession !== undefined ? { eventSession: line.eventSession } : {}), ...(line.messageId !== undefined ? { messageId: line.messageId } : {}) })
       const mentions = mentionsIn(line.text, members)
-      const invite = resolveUserInvite({ members, adminId: room.admin, mode: room.mode, mentions })
+      const invite = roomUserInvite(room, members, mentions)
       const speakers = addressedMembers(invite, members)
       const note = mentions.all || mentions.found.length > 0 ? 'the user mentioned you' : 'new message from the user'
       callIn(round, speakers, note, undefined, { ordered: invite.ordered === true })
@@ -3281,6 +3570,7 @@ export function install(rt) {
     const consumedFinished = slot.finished
       ? { names: [...(slot.finished.names ?? [])], results: [...(slot.finished.results ?? [])] }
       : undefined
+    await recoverLegacyTaskInputs(room)
     const prompt = roomPrompt(room, member, round, slot, await finishedLines(room, slot), session.id)
     round.shown?.push(member.id)
     const text = session.brief === undefined ? prompt.text : `${session.brief}\n\n${prompt.text}`
@@ -3304,7 +3594,7 @@ export function install(rt) {
       posted.push(postInRound(room, member, body, Date.now() - startedAt, claims, changes, route, presented))
     }
     const reply = await roomTurn(
-      room, member, session.id, { text, images: prompt.images, files: prompt.files, meta: prompt.meta }, slot.note ?? 'your turn', signal, round, slot, said,
+      room, member, session.id, { ...prompt, text }, slot.note ?? 'your turn', signal, round, slot, said,
       line => publish(line, undefined, undefined, { interim: true }),
       onWork,
       (turnNumber) => { finishedTurn = turnNumber },
@@ -3489,7 +3779,7 @@ export function install(rt) {
 
     // User message -> `invite`.
     const mentions = mentionsIn(opener.text ?? '', everyone, opener.references)
-    const invite = resolveUserInvite({ members: everyone, adminId: room.admin, mode: room.mode, mentions })
+    const invite = roomUserInvite(room, everyone, mentions)
     return at(addressedMembers(invite, everyone), 'invite', invite.ordered === true)
   }
   const openingSpeakers = (room, opener) => openingCall(room, opener).speakers
@@ -3562,7 +3852,7 @@ export function install(rt) {
     }
     const members = room.members.map(rt.botOf).filter(Boolean)
     for (const post of posts) {
-      if (post.logged !== undefined || isStoppedRelay(post) || blockedDelegationPost(post)) continue
+      if (post.logged !== undefined || isStoppedRelay(post) || blockedDelegationPost(room, post)) continue
       const resumedIds = post.resumedWorkIds ?? takePendingResumedWorks(post.exchangeId)
       if (post.resumedPause === true || resumedIds !== undefined) {
         for (const wId of resumedIds ?? []) {
@@ -3596,13 +3886,14 @@ export function install(rt) {
         continue
       }
       if (post.botId !== undefined) continue
+      if (!acceptsTaskPost(room, post.taskSend, round)) continue
       noteRoomUserOrigin(room, viaIsIm(post.via) ? rt.captureImOrigin?.(rt.sessionOfRoom(room)) : undefined)
       const text = [post.text, ...(post.files ?? []).map(fileLine)].filter(Boolean).join('\n')
-      say(room, { who: 'User', text, ...(post.files === undefined ? {} : { files: post.files }), ...(post.via === undefined ? {} : { via: post.via }), session: true, ...(post.eventSeq !== undefined ? { eventSeq: post.eventSeq } : {}), ...(post.eventSession !== undefined ? { eventSession: post.eventSession } : {}), ...(post.messageId !== undefined ? { messageId: post.messageId } : {}) })
+      say(room, { who: 'User', text, ...taskInputFields(room, post.taskSend), ...(post.files === undefined ? {} : { files: post.files }), ...(post.via === undefined ? {} : { via: post.via }), session: true, ...(post.eventSeq !== undefined ? { eventSeq: post.eventSeq } : {}), ...(post.eventSession !== undefined ? { eventSession: post.eventSession } : {}), ...(post.messageId !== undefined ? { messageId: post.messageId } : {}) })
       round.userMessage = true
       rt.goalUserMessage?.(room.id)
       const mentions = mentionsIn(post.text ?? '', members)
-      const invite = resolveUserInvite({ members, adminId: room.admin, mode: room.mode, mentions })
+      const invite = roomUserInvite(room, members, mentions)
       callIn(round, addressedMembers(invite, members), mentions.all || mentions.found.length > 0 ? 'the user mentioned you' : 'new message from the user', undefined, { ordered: invite.ordered === true })
       resumePausedRoomWorks(room, round, { reason: 'user_message' })
     }
@@ -3720,7 +4011,7 @@ export function install(rt) {
   }
 
   async function runRoundFrom(room, queued, agent, key, signal, holder) {
-    const filtered = queued.filter(post => !isStoppedRelay(post) && !blockedDelegationPost(post))
+    const filtered = queued.filter(post => !isStoppedRelay(post) && !blockedDelegationPost(room, post))
     if (queued.length > 0 && filtered.length === 0) return
     const posts = filtered.length > 0 ? filtered : [{ text: '' }]
     for (const post of [...posts]) {
@@ -3738,11 +4029,17 @@ export function install(rt) {
 
     for (const post of posts.filter(item => !item.kickoff && !event(item) && item.logged === undefined)) {
       const readings = post.images === undefined ? [] : await rt.imagesForGroup(post.images, rt.sessionOfRoom(room))
+      if (signal.aborted) return
+      if (!acceptsTaskPost(room, post.taskSend, holder)) {
+        posts.splice(posts.indexOf(post), 1)
+        continue
+      }
       const text = [post.text, ...readings, ...(post.files ?? []).map(fileLine)].filter(Boolean).join('\n')
       const who = post.botId ? rt.botOf(post.botId)?.name ?? post.name ?? 'Bot' : 'User'
       const presented = presentedFiles(post.presented)
       say(room, {
         who,
+        ...(userPost(post) ? taskInputFields(room, post.taskSend) : {}),
         ...(post.botId ? { botId: post.botId } : {}),
         ...(post.botId && post.exchangeId ? { exchangeId: post.exchangeId } : {}),
         ...(post.route ? { route: post.route } : {}),
@@ -3758,6 +4055,7 @@ export function install(rt) {
       })
       post._afterSeq = room.seq + 1
     }
+    if (posts.length === 0 && filtered.some(post => post.taskSend)) return
     await rt.save({ required: posts.some(post => post.delegationWorkId !== undefined) })
 
     const userPosts = posts.filter(userPost)
@@ -3779,6 +4077,7 @@ export function install(rt) {
 
     const round = {
       roomId: room.id,
+      taskEnvironmentId: holder.taskEnvironmentId,
       members: room.members,
       startSeq,
       goalRevision: room.goal?.revision,
@@ -3886,7 +4185,7 @@ export function install(rt) {
     if (hasUserPost) resumePausedRoomWorks(room, round, { reason: 'user_message' })
     if (round.batches === 0) round.batches = 1
 
-    const soleAdmin = room.mode === 'admin' && admin !== undefined
+    const soleAdmin = (room.taskGroup === true || room.mode === 'admin') && admin !== undefined
       && !kickoff && !open.some(post => post.goal !== undefined)
       && hasUserPost
       && round.slots.length === 1 && round.slots[0].id === admin.id
@@ -4090,16 +4389,17 @@ export function install(rt) {
       const { room, error } = rt.pickRoom(args.group, self)
       if (error) return error
       ensureRoomLog(room)
+      await recoverLegacyTaskInputs(room)
       if (args.seq !== undefined) {
         const seq = Number(args.seq)
         const line = room.log.find(entry => entry.seq === seq)
-        if (line !== undefined) return lineText(line, memberText(room)(line))
+        if (line !== undefined && modelLine(room, line)) return lineText(line, memberText(room)(line))
         let kept = await rt.groupLine(room.id, seq).catch(() => undefined)
         if (kept === undefined && Number.isInteger(seq) && seq >= 1 && seq <= room.seq) {
           await backfillGroupLog(room.id, seq - 1).catch(() => {})
           kept = await rt.groupLine(room.id, seq).catch(() => undefined)
         }
-        return kept === undefined ? `"${room.name}" has no message ${args.seq}.` : lineText(kept, headOf(kept.text ?? '', GROUP_LINE_READ))
+        return !modelLine(room, kept) ? `"${room.name}" has no message ${args.seq}.` : lineText(kept, headOf(kept.text ?? '', GROUP_LINE_READ))
       }
       if (typeof args.query === 'string' && args.query.trim() !== '') {
         const terms = args.query.trim().toLowerCase().split(/\s+/).filter(Boolean)
@@ -4107,7 +4407,7 @@ export function install(rt) {
           const lower = text.toLowerCase()
           return terms.find(term => lower.includes(term)) ?? terms[0] ?? ''
         }
-        const found = await rt.searchGroupLog(room.id, args.query).catch(() => [])
+        const found = (await rt.searchGroupLog(room.id, args.query).catch(() => [])).filter(line => modelLine(room, line))
         return found.length === 0 ? `Nothing said in "${room.name}" has "${args.query}".` : `In "${room.name}" (newest first):\n${found.map(line => `#${line.seq} ${lineText(line, excerpt(line.text ?? '', matchTerm(line.text ?? ''), TEXT_KEPT))}`).join('\n')}`
       }
       const short = (line) => {
@@ -4123,7 +4423,7 @@ export function install(rt) {
           const collected = []
           for (let i = all.length - 1; i >= 0; i -= 1) {
             const record = all[i]
-            if (!memberLine(record) || !Number.isInteger(record.seq) || record.seq >= before) continue
+            if (!modelLine(room, record) || !Number.isInteger(record.seq) || record.seq >= before) continue
             collected.push(record)
             if (collected.length > ROOM_READ_MAX) break
           }
@@ -4141,7 +4441,7 @@ export function install(rt) {
         const footer = hasMore ? `\n(Older messages exist; pass before_seq: ${page[0].seq} to read earlier.)` : ''
         return `Earlier in "${room.name}" before #${before} (oldest first):\n${body}${footer}`
       }
-      const lines = room.log.slice(-ROOM_READ_MAX)
+      const lines = room.log.filter(line => modelLine(room, line)).slice(-ROOM_READ_MAX)
       if (lines.length === 0) return `"${room.name}" has no messages yet.`
       let hasEarlier = false
       if (lines[0].seq > 1) {
@@ -4182,7 +4482,7 @@ export function install(rt) {
   rt.reportsToAnotherRoomMember = reportsToAnotherRoomMember
 
   async function postToRoom(room, sender, text, extra = {}, files = []) {
-    const { imOrigin, callerOrigin, conditionalDelegateTarget, ...postExtra } = extra
+    const { imOrigin, callerOrigin, conditionalDelegateTarget, sshDelegation, ...postExtra } = extra
     const notDirectReport = () => conditionalDelegateTarget !== undefined
       && reportsToAnotherRoomMember(rt.roomOf(room.id), sender.id, conditionalDelegateTarget)
     if (notDirectReport()) return { notDirectReport: true }
@@ -4218,7 +4518,11 @@ export function install(rt) {
       if (notDirectReport()) return { notDirectReport: true }
       const { speakers } = openingCall(room, { ...postExtra, botId: sender.id, text })
       if (rt.roomOf(room.id) !== room || speakers.length !== 1
-        || !canDelegateRoomWork(room, sender.id, speakers[0].id)) return { targetUnavailable: true }
+        || !canDelegateRoomWork(room, sender.id, speakers[0].id)
+        || rt.matchesDelegationEnvironment?.(room, sshDelegation?.environmentId) === false
+        || (sshDelegation && (sshDelegation.signal?.aborted || room.sessions?.[sender.id] !== sshDelegation.sessionId))) {
+        return { targetUnavailable: true }
+      }
       let opened
       try {
         opened = openRoomCall(room, sender.id, speakers, {
@@ -4228,6 +4532,7 @@ export function install(rt) {
           returnAddress: postExtra.returnAddress,
           delegation: postExtra.delegation,
           delegationRelay,
+          sshEnvironmentId: sshDelegation?.environmentId,
         })
       } catch (error) {
         rt.warn('ds-bot: saving delegation in %s failed: %s', room.name, error?.message ?? error)
@@ -4659,13 +4964,15 @@ export function install(rt) {
   }
   rt.stopMemberWork = stopMemberWork
 
-  async function cancelRoomQueues(room) {
+  async function cancelRoomQueues(room, { includeUsers = false } = {}) {
     const cancelPending = (list) => {
       const kept = []
       for (const post of list) {
         if (isBotPendingPost(post)) {
           rememberStoppedRelay(post.exchangeId)
           rememberStoppedRelay(post.reportId)
+        } else if (includeUsers && post.botId === undefined) {
+          if (post.taskSend) settleTaskSend(rt, post.taskSend)
         } else {
           kept.push(post)
         }
@@ -4686,14 +4993,20 @@ export function install(rt) {
             const src = message?.source
             const cancelable = src?.kind === SOURCE_KIND
               && ((src.role === 'post' && src.stopped !== true) || (src.role === 'goal' && src.goal !== 'draft'))
-            if (!cancelable) continue
+            if (!cancelable && !(includeUsers && src?.kind === 'user')) continue
             rememberStoppedRelay(src.exchangeId)
             rememberStoppedRelay(src.reportId)
-            roomAgent.inbox.remove(message.id)
+            if (roomAgent.inbox.remove(message.id) && includeUsers) {
+              const scope = taskSendSource(src)
+              if (scope) settleTaskSend(rt, scope)
+            }
           }
         }
+        if (includeUsers) await ctx.sessions.flush(roomAgent.session)
       }
-    } catch {}
+    } catch (error) {
+      if (includeUsers) throw error
+    }
   }
 
   async function stopOtherRoomWork(roomId, keepBotId) {
@@ -4728,6 +5041,34 @@ export function install(rt) {
     await rt.load()
     const room = rt.roomOf(roomId)
     if (room === undefined) return false
+    if (room.taskGroup !== true) return stopRoomWorkFor(room)
+    await recoverLegacyTaskInputs(room)
+    if (rt.taskWorkspaceChanging?.(roomId) || stoppingTasks.has(roomId) || hasTaskSubmissions(room)) throw taskWorkspaceBusy()
+    stoppingTasks.add(roomId)
+    try {
+      ensureRoomLog(room)
+      const { pending, cancelled } = taskInputState(room)
+      const inputs = [...pending.values()]
+      const record = settleTaskInputs(room, [...pending.keys()], { cancelled: true })
+      if (record) {
+        try {
+          await rt.ledger.written(bookOf(roomId), record)
+        } catch (error) {
+          for (const line of inputs) {
+            cancelled.delete(line.seq)
+            pending.set(line.seq, line)
+          }
+          throw error
+        }
+      }
+      const stopped = await stopRoomWorkFor(room, { includeUsers: true })
+      return stopped || record !== undefined
+    } finally {
+      stoppingTasks.delete(roomId)
+    }
+  }
+
+  async function stopRoomWorkFor(room, { includeUsers = false } = {}) {
     const failures = []
     const attempt = async (work) => {
       try {
@@ -4740,6 +5081,9 @@ export function install(rt) {
     }
     const round = rt.roomActive(room.id)
     if (round) await attempt(async () => rt.stopRoomRound(room.id))
+    if (includeUsers) {
+      for (const id of Object.values(room.sessions ?? {})) rt.cancelApprovals?.(id)
+    }
     const memberResults = await Promise.allSettled(room.members.map(botId => stopMemberWork(room.id, botId, { wake: false })))
     let stopped = false
     for (const result of memberResults) {
@@ -4758,7 +5102,16 @@ export function install(rt) {
       resetRoomChainProgress(room)
     }
     stopRoomReports(room.id)
-    await cancelRoomQueues(room)
+    await cancelRoomQueues(room, { includeUsers })
+    if (includeUsers) {
+      for (const id of Object.values(room.sessions ?? {})) {
+        const messages = taskInbox(id).filter(message => message.source?.kind === SOURCE_KIND && message.source.role === 'room')
+        if (messages.length === 0) continue
+        const agent = await rt.resolveAgent(id)
+        for (const message of messages) agent.inbox.remove(message.id)
+        await ctx.sessions.flush(agent.session)
+      }
+    }
     rt.goalUserStopped?.(room.id)
     void settleRoomReports(room.id).catch(error => rt.warn('ds-bot: settling reports in %s failed: %s', room.name, error))
     if (failures.length > 0) throw failures[0]
@@ -4830,13 +5183,17 @@ export function install(rt) {
   }
   rt.lateRoomFailure = lateRoomFailure
 
-  async function greetRoom(roomId) {
+  async function greetRoom(roomId, environmentId) {
     const room = rt.roomOf(roomId)
-    if (!room?.admin) return
+    if (!room?.admin || room.taskWorkspacePending) return
+    const scope = environmentId ? { taskId: roomId, environmentId } : undefined
     const agent = await rt.resolveAgent(rt.sessionOfRoom(room))
+    if (room.creationRequestId !== undefined && rt.roomOf(room.id) !== room) return
+    if (scope && !currentTaskSend(rt, scope, room)) return
     agent.followup(createUserMessage({
       content: [{ type: 'text', text: '[Group chat created]' }],
-      source: { kind: SOURCE_KIND, form: 'relay', role: 'kickoff', exchangeId: randomUUID(), senderName: 'You', roomId: room.id },
+      source: { kind: SOURCE_KIND, form: 'relay', role: 'kickoff', exchangeId: randomUUID(), senderName: 'You', roomId: room.id,
+        ...(scope ? { taskEnvironmentId: environmentId } : {}) },
     }))
     await ctx.sessions.flush(agent.session)
   }

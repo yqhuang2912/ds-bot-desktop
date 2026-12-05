@@ -42,6 +42,7 @@ import { subframeNavigationAllowed } from './frame-navigation.mjs'
 import { zoomKey, zoomLevel } from './zoom-keys.mjs'
 import { matchForwardedShortcut } from './shortcut-match.mjs'
 import { detectInstalledApps, openInExternalApp, OpenInAppStore, withinRoot } from './open-in-app.mjs'
+import appMetadata from '../package.json' with { type: 'json' }
 
 installSocketTosGuard()
 
@@ -90,6 +91,7 @@ const SHORT_DRIVE_BYTES = 5e9
 
 const here = dirname(fileURLToPath(import.meta.url))
 const assets = join(here, '..', 'assets')
+const upstreamUpdatesDisabled = appMetadata.dsBotUpdates === 'disabled'
 // Drawn by scripts/icon.mjs. Windows takes the .ico for its several sizes.
 const iconFile = join(assets, process.platform === 'win32' ? 'icon.ico' : 'icon.png')
 // Linux (X11) drops _NET_WM_ICON when the image is too big for one X property: a
@@ -539,11 +541,13 @@ async function prepare() {
 }
 
 async function loadModules() {
-  const [browser, views, sources, cookies, cookieFiles, downloads, firstRun, hostProcess, imports, flows, moves, profile, updatesModule, macUpdaterModule, updatePrefsModule, boot, updater] = await Promise.all([
+  const [browser, views, sources, cookies, cookieFiles, downloads, firstRun, hostProcess, imports, flows, moves, profile, boot, updateModules] = await Promise.all([
     import('./bot-browser.mjs'), import('./bot-views.mjs'), import('./browser-sources.mjs'), import('./cookie-import.mjs'),
     import('./cookie-parse.mjs'), import('./downloads.mjs'), import('./first-run.mjs'), import('./host-process.mjs'),
-    import('./import.mjs'), import('./import-flow.mjs'), import('./move-data.mjs'), import('./profile.mjs'), import('./updates.mjs'),
-    import('./mac-updater.mjs'), import('./update-prefs.mjs'), import('@deepseek-ai/dsh-app-boot'), import('electron-updater'),
+    import('./import.mjs'), import('./import-flow.mjs'), import('./move-data.mjs'), import('./profile.mjs'), import('@deepseek-ai/dsh-app-boot'),
+    upstreamUpdatesDisabled ? undefined : Promise.all([
+      import('./updates.mjs'), import('./mac-updater.mjs'), import('./update-prefs.mjs'), import('electron-updater'),
+    ]),
   ])
   ;({ BotBrowserGuests, partitionOf } = browser)
   ;({ BotViews, isBotId } = views)
@@ -557,11 +561,14 @@ async function loadModules() {
   ;({ ImportFlow } = flows)
   ;({ copyData, copyReason, moveProblem } = moves)
   ;({ BUNDLES, CHECK_PROFILE, INSTALL_ANCHOR, PROFILE, RETIRED_BUNDLES } = profile)
-  ;({ watchReleases, watchUpdates, RELEASE_PAGE } = updatesModule)
-  ;({ createMacUpdater, resolveMacAppBundle } = macUpdaterModule)
-  ;({ readAutoUpdate, writeAutoUpdate } = updatePrefsModule)
   ;({ getDshRuntimeVersion } = boot)
-  electronUpdater = updater.default
+  if (updateModules !== undefined) {
+    const [updatesModule, macUpdaterModule, updatePrefsModule, updater] = updateModules
+    ;({ watchReleases, watchUpdates, RELEASE_PAGE } = updatesModule)
+    ;({ createMacUpdater, resolveMacAppBundle } = macUpdaterModule)
+    ;({ readAutoUpdate, writeAutoUpdate } = updatePrefsModule)
+    electronUpdater = updater.default
+  }
   browserGuests = new BotBrowserGuests({
     session,
     origin: () => origin,
@@ -1828,6 +1835,7 @@ const updatePrefsFile = () => join(app.getPath('userData'), 'update-prefs.json')
 // translocated macOS installs and Linux debs ask to download the new version. Throwaway runs
 // check only a given feed and never ask.
 function startUpdates() {
+  if (upstreamUpdatesDisabled) return undefined
   const feed = process.env.DS_BOT_UPDATE_URL || undefined
   const throwaway = Boolean(process.env.DS_BOT_HOME)
   if (!app.isPackaged || (throwaway && feed === undefined)) return undefined
@@ -2296,8 +2304,8 @@ async function fail(error) {
 // version that cannot install itself (macOS, a Linux deb); one that can is downloading already,
 // and installs once it is downloaded, unless the user has tried again meanwhile.
 async function offerUpdate(mine) {
-  if (updates?.state()?.autoUpdate === false) return
-  const found = await Promise.race([updates?.latest() ?? null, sleep(UPDATE_CHECK_WAIT_MS).then(() => null)])
+  if (updates === undefined || updates.state().autoUpdate === false) return
+  const found = await Promise.race([updates.latest(), sleep(UPDATE_CHECK_WAIT_MS).then(() => null)])
   const still = () => failed && mine === attempt && updates?.state()?.autoUpdate !== false
   offered = found ?? undefined
   if (!found || !still()) return
@@ -2318,13 +2326,13 @@ async function offerUpdate(mine) {
 // The banner's buttons: 〔下载〕 and 「手动下载」 open the release page; 〔重试〕 after a failed
 // download checks again.
 function updateAct(name) {
-  if (!failed) return
+  if (!failed || updates === undefined) return
   if (name === 'manualDownload' || offered?.page) {
     const page = offered?.page ?? RELEASE_PAGE
     if (!process.env.DS_BOT_HOME) void electronShell.openExternal(page)
     return
   }
-  if (updates === undefined || updates.state().phase !== 'failed') return
+  if (updates.state().phase !== 'failed') return
   updates.check()
   void offerUpdate(attempt).catch((error) => { console.error(error) })
 }

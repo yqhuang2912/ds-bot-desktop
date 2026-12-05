@@ -11,7 +11,7 @@ export function createFeedController({
   openFeed,
   read,
   onNoteLive,
-  isCovered = snap => snap.inbox === true || Boolean(snap.newChat) || snap.chatCovered === true,
+  isCovered = snap => snap.inbox === true || snap.chatCovered === true,
   reconnectNoticeMs = DEFAULT_RECONNECT_NOTICE_MS,
 } = {}) {
   const { roster, ui } = store

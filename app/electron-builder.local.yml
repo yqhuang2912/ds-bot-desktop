@@ -1,0 +1,6 @@
+extends: ./electron-builder.yml
+directories:
+  output: dist-pack/local
+extraMetadata:
+  dsBotUpdates: disabled
+publish: null

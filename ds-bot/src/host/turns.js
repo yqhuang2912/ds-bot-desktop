@@ -14,6 +14,7 @@ import { presentedFiles } from '../shared/group-replies.js'
 import { localTeamCall } from './local-agents/engines.js'
 import { reminderText } from './schedules.js'
 import { usageChunk } from './usage.js'
+import { taskSendSource } from './task-send.js'
 
 // Failures only the user can fix: a key, a sign-in, a balance. They block the Bot
 // until it is fixed (`bot.blocked`, for the repair card).
@@ -812,6 +813,10 @@ export function install(rt) {
     for (const job of rt.switchJobs()) {
       if (job.roomId !== undefined) add(job.roomId, job.botId, { since: job.since, switching: true, ...(job.folder === true ? { folder: true } : {}), ...(job.botId === undefined ? { self: true } : {}) })
     }
+    for (const room of Object.values(state.rooms ?? {})) {
+      const since = rt.pendingTaskInputSince?.(room)
+      if (since !== undefined) add(room.id, room.admin ?? room.members[0], { since })
+    }
     return rooms
   }
 
@@ -1272,6 +1277,7 @@ export function install(rt) {
       }
       case 'user/message': {
         const source = event.data?.source
+        rt.consumeTaskDelivery?.(id, event)
         // Forward every user/message (including silent notes with coordNoteSeq) to dsh-adapter
         // before filtering pure context notices so SQLite inbox acks happen at durable commit time.
         rt.notifyTurnLifecycle?.({
@@ -1473,8 +1479,10 @@ export function install(rt) {
             const content = Array.isArray(event.data.content) ? event.data.content : []
             const images = content.filter(block => block?.type === 'image' && !block.offloaded).map(block => block.attachment)
             const files = content.filter(block => block?.type === 'file' && block.attachment !== undefined).map(block => block.attachment)
+            const taskSend = taskSendSource(source)
             queueRoomMessage(rt.roomOf(id).id, {
               text: textOf(event.data.content),
+              ...(taskSend ? { taskSend } : {}),
               ...(images.length > 0 ? { images } : {}),
               ...(files.length > 0 ? { files } : {}),
               ...(viaOf(source) ? { via: viaOf(source) } : {}),

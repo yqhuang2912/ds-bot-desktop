@@ -1,4 +1,6 @@
-import { createElement as h, useCallback, useEffect, useState } from 'react'
+import { createElement as h, useCallback, useEffect, useRef, useState } from 'react'
+import { ROOM_MAX_MEMBERS, ROOM_NAME_MAX } from '../host/constants.js'
+import { taskRoomIssue } from '../shared/task-room.js'
 import { accountManagerOf, isMainOf } from './sources.js'
 import { PlusIcon, ChevronRightIcon, PencilIcon } from './icons.js'
 import { AdminStar, BotAvatar, BotMark, RoomAvatar } from './mark.js'
@@ -7,7 +9,7 @@ import { Segmented, useLinger } from './motion.js'
 import { ExtraFolders, FolderMenu } from './folder-menu.js'
 import { PermissionPicker } from './permission-picker.js'
 import { ChatBackgroundSection } from './appearance-page.js'
-import { t } from './i18n.js'
+import { hostText, t } from './i18n.js'
 import { ApprovalSettings } from './approval-settings.js'
 import { SelectMenu } from './select-menu.js'
 
@@ -20,7 +22,7 @@ export const ROOM_MODES = [
 export const shownMode = (room, roster) => (roster.byId[room.admin] ? room.mode : 'everyone')
 
 export function roomSubtitle(room, roster) {
-  const admin = roster.byId[room.admin]
+  const admin = room.members.includes(room.admin) ? roster.byId[room.admin] : undefined
   return [t('{count} members', { count: room.members.length }), admin ? t('Admin {name}', { name: admin.name }) : t('No admin')].join(' · ')
 }
 
@@ -119,9 +121,12 @@ export function GroupSettingsForm({ room, roster, actions, run, onDeleted }) {
     const timer = setTimeout(() => setConfirming(false), 4000)
     return () => clearTimeout(timer)
   }, [confirming])
+  const taskGroup = room.taskGroup === true
   const members = room.members.map(id => roster.byId[id]).filter(Boolean)
-  const outside = roster.bots.filter(bot => !room.members.includes(bot.id))
-  const admin = roster.byId[room.admin]
+  const outside = roster.bots.filter(bot => !room.members.includes(bot.id) && (!taskGroup || bot.private !== true))
+  const admin = members.find(bot => bot.id === room.admin)
+  const taskIssue = taskRoomIssue(room, id => roster.byId[id])
+  const canAdd = outside.length > 0 && (!taskGroup || (members.length < ROOM_MAX_MEMBERS && (members.length === 0 || !taskIssue)))
   const mode = shownMode(room, roster)
   const modeHint = ROOM_MODES.find(([id]) => id === mode)?.[2] ?? ''
   const update = patch => (readOnly ? undefined : run(actions.updateRoom(room.id, patch)))
@@ -146,7 +151,7 @@ export function GroupSettingsForm({ room, roster, actions, run, onDeleted }) {
         h(InlineText, { label: t('Group name'), value: room.named ? room.name : '', placeholder: t('Name after members'), maxLength: 60, disabled: readOnly, onSave: name => update({ name }) })),
       h(Row, { label: t('Notice'), hint: t('Every member reads it before speaking in this group.'), stack: true },
         h(InlineText, { label: t('Group notice'), value: room.notice, multiline: true, maxLength: 2000, disabled: readOnly, placeholder: t('Shared instructions every member reads before speaking…'), onSave: notice => update({ notice }) }))),
-    h(Card, { title: t('Who answers') },
+    taskGroup ? null : h(Card, { title: t('Who answers') },
       h('div', { className: 'bt-set-row bt-bs-row bt-bs-stack' },
         h(Segmented, { label: t('Who answers'), value: mode }, ROOM_MODES.map(([id, label]) => h('button', {
           key: id, type: 'button', 'aria-pressed': mode === id, disabled: readOnly || (id === 'admin' && !admin),
@@ -155,7 +160,7 @@ export function GroupSettingsForm({ room, roster, actions, run, onDeleted }) {
         }, t(label)))),
         h('span', { key: mode, className: 'bt-set-hint bt-veil' }, `${t(modeHint)} ${t('@mentions always pick who answers.')}`))),
     h(Card, { title: t('Working folder') },
-      h('div', { className: 'bt-set-row bt-bs-row' },
+      room.taskWorkspaceManaged ? null : h('div', { className: 'bt-set-row bt-bs-row' },
         h('span', { className: 'bt-set-copy' }, h('span', { className: 'bt-bs-label' }, t('Folder'))),
         h(FolderMenu, { value: room.workDir, group: true, actions, run, disabled: readOnly, onPick: workDir => update({ workDir }) })),
       h(ExtraFolders, { value: room.extraDirs, group: true, actions, run, disabled: readOnly, onSave: extraDirs => update({ extraDirs }) })),
@@ -171,26 +176,27 @@ export function GroupSettingsForm({ room, roster, actions, run, onDeleted }) {
             h('span', { className: 'bt-row-title' }, member.name),
             leads ? h('span', { className: 'bt-tag' }, t('Admin')) : null),
           leads
-            ? h('button', { type: 'button', className: 'bt-mini', disabled: readOnly, title: t('Leave the group without an admin'), onClick: () => update({ admin: null }) }, t('Unset'))
-            : h('button', { type: 'button', className: 'bt-mini', disabled: readOnly, onClick: () => update({ admin: member.id }) }, t('Make admin')),
-          members.length > 2 ? h('button', { type: 'button', className: 'bt-x', disabled: readOnly, 'aria-label': t('Remove {name} from the group', { name: member.name }), title: t('Remove from group'), onClick: () => update({ remove: [member.id] }) }, '×') : null,
+            ? (taskGroup ? null : h('button', { type: 'button', className: 'bt-mini', disabled: readOnly, title: t('Leave the group without an admin'), onClick: () => update({ admin: null }) }, t('Unset')))
+            : h('button', { type: 'button', className: 'bt-mini', disabled: readOnly || (taskGroup && member.private === true), onClick: () => update({ admin: member.id }) }, t('Make admin')),
+          (taskGroup ? (members.length > 1 && (members.length === 2 || (!leads && !taskIssue))) : members.length > 2)
+            ? h('button', { type: 'button', className: 'bt-x', disabled: readOnly, 'aria-label': t('Remove {name} from the group', { name: member.name }), title: t('Remove from group'), onClick: () => update({ remove: [member.id] }) }, '×') : null,
           managerLabel ? h('span', { className: 'bt-set-hint bt-gs-manager' }, managerLabel) : null,
           room.taskGroup === true && !leads
             ? h(MemberSupervisor, { key: room.id, room, member, members, update, readOnly })
             : null)
       }),
-      adding && !readOnly
+      adding && !readOnly && canAdd
         ? [...outside.map(bot => h('button', { key: bot.id, type: 'button', className: 'bt-set-row bt-bs-row bt-gs-pick', onClick: () => { setAdding(false); void update({ add: [bot.id] }) } },
             h(BotMark, { bot, size: 22 }),
             h('span', { className: 'bt-set-copy' }, h('span', { className: 'bt-bs-label' }, bot.name)),
             h('span', { className: 'bt-set-hint' }, t('Add')))),
           h('button', { key: 'cancel', type: 'button', className: 'bt-set-row bt-bs-row bt-gs-add', onClick: () => setAdding(false) }, t('Cancel'))]
-        : outside.length > 0
+        : canAdd
           ? h('button', { type: 'button', className: 'bt-set-row bt-bs-row bt-gs-add', disabled: readOnly, onClick: () => { if (!readOnly) setAdding(true) } }, h(PlusIcon), t('Add member'))
           : null,
       h('div', { className: 'bt-set-row bt-gs-note' }, h('span', { className: 'bt-set-hint' },
-        // The host checks for two members on every change, even a rename.
-        members.length < 2 ? t('Add a Bot first: a group chat needs at least two.')
+        taskIssue ? t(taskIssue)
+          : !taskGroup && members.length < 2 ? t('Add a Bot first: a group chat needs at least two.')
           : admin ? t('{name} leads this group: it can call members with @Name, change the group, and post here.', { name: admin.name })
             : t('No admin yet. An admin can call members with @Name, change the group, and post here.')))),
     h(ChatBackgroundSection, { owner: room, ownerKind: 'room', actions, run, Section: Card, disabled: readOnly }),
@@ -205,45 +211,78 @@ export function GroupSettingsForm({ room, roster, actions, run, onDeleted }) {
         h('span', { className: 'bt-chevron' }, h(ChevronRightIcon)))))
 }
 
-// A new group chat from Settings: its admin first, then the other members, then a name
-// if the member names will not do.
-export function NewGroupForm({ roster, actions, run, onCreated, onCancel, taskGroup }) {
-  const [admin, setAdmin] = useState(null)
-  const [members, setMembers] = useState([])
-  const [name, setName] = useState('')
+export function NewGroupForm({ roster, actions, onCreated, onCancel, sectionId, taskGroup = true }) {
+  const pending = taskGroup ? actions.pendingTaskCreation?.() : undefined
+  const [selectedAdmin, setAdmin] = useState(pending?.admin ?? null)
+  const [selectedMembers, setMembers] = useState(() => pending?.members ?? [])
+  const [name, setName] = useState(pending?.name ?? '')
   const [busy, setBusy] = useState(false)
-  const toggle = id => setMembers(list => (list.includes(id) ? list.filter(item => item !== id) : [...list, id]))
+  const [error, setError] = useState('')
+  const submitting = useRef(false)
+  const candidates = roster.bots.filter(bot => bot.private !== true)
+  const minimum = taskGroup ? 1 : 2
+  const onlyCandidate = taskGroup && !pending && candidates.length === 1 ? candidates[0].id : undefined
+  const members = onlyCandidate ? [onlyCandidate] : selectedMembers.filter(id => candidates.some(bot => bot.id === id))
+  const adminChoices = taskGroup ? candidates.filter(bot => members.includes(bot.id)) : candidates
+  const admin = taskGroup && members.length === 1 ? members[0] : (adminChoices.some(bot => bot.id === selectedAdmin) ? selectedAdmin : null)
+  const full = members.length >= (taskGroup ? ROOM_MAX_MEMBERS : ROOM_MAX_MEMBERS - 1)
+  const blocked = Boolean(roster.readOnly) || busy || (!pending && (admin === null || (!taskGroup && members.length === 0)))
+  const toggle = id => {
+    if (taskGroup && selectedAdmin === id) setAdmin(null)
+    setMembers(list => (list.includes(id) ? list.filter(item => item !== id) : [...list, id]))
+  }
   const pickAdmin = (id) => { setAdmin(id); setMembers(list => list.filter(item => item !== id)) }
   const create = async () => {
-    if (busy || admin === null || members.length === 0) return
+    if (blocked || submitting.current) return
+    if (pending && actions.pendingTaskCreation?.()?.requestId !== pending.requestId) return
+    submitting.current = true
+    setError('')
     setBusy(true)
-    let room
-    const done = await run(actions.createRoom([admin, ...members], {
-      admin, greet: true,
-      ...(taskGroup ? { taskGroup: true } : {}),
-      ...(name.trim() ? { name: name.trim() } : {}),
-    }).then((value) => { room = value }))
-    if (done && room) onCreated(room)
-    else setBusy(false)
+    try {
+      const options = {
+        admin,
+        ...(sectionId ? { sectionId } : {}),
+        ...(name.trim() ? { name: name.trim() } : {}),
+      }
+      if (taskGroup) await actions.createTaskRoom(members, options, onCreated)
+      else onCreated(await actions.createRoom([admin, ...members], { ...options, greet: true }))
+    } catch (failure) {
+      setError(hostText(failure?.message ?? String(failure)))
+      submitting.current = false
+      setBusy(false)
+    }
   }
-  const chip = (bot, on, onClick, role) => h('button', {
-    key: bot.id, type: 'button', role, className: 'bt-ng-chip', 'aria-checked': on, onClick,
+  const chip = (bot, on, onClick, role, disabled = false) => h('button', {
+    key: bot.id, type: 'button', role, className: 'bt-ng-chip', 'aria-label': bot.name, 'aria-checked': on, onClick, disabled: busy || Boolean(pending) || disabled,
   }, h(BotAvatar, { bot, size: 22, badge: false, live: false }), h('span', { className: 'bt-ng-name' }, bot.name), on && role === 'radio' ? h(AdminStar) : null)
-  return h('div', { className: 'bt-set-card bt-ng' },
+  if (roster.readOnly || (!pending && candidates.length < minimum)) return h('div', { className: 'bt-set-card bt-ng' },
     h('div', { className: 'bt-set-row bt-bs-row bt-bs-stack' },
-      h('span', { className: 'bt-set-copy' }, h('span', { className: 'bt-bs-label bt-ng-label' }, h(AdminStar), t('Choose the group admin'))),
-      h('div', { className: 'bt-ng-picks', role: 'radiogroup', 'aria-label': t('Group admin') },
-        roster.bots.map(bot => chip(bot, admin === bot.id, () => pickAdmin(bot.id), 'radio')))),
-    admin === null ? null : h('div', { className: 'bt-set-row bt-bs-row bt-bs-stack bt-ng-step' },
-      h('span', { className: 'bt-set-copy' }, h('span', { className: 'bt-bs-label' }, t('Who to chat with…'))),
-      h('div', { className: 'bt-ng-picks', role: 'group', 'aria-label': t('Members') },
-        roster.bots.filter(bot => bot.id !== admin).map(bot => chip(bot, members.includes(bot.id), () => toggle(bot.id), 'checkbox')))),
-    admin === null || members.length === 0 ? null : h('label', { className: 'bt-set-row bt-bs-row bt-ng-step' },
-      h('span', { className: 'bt-set-copy' }, h('span', { className: 'bt-bs-label' }, t('Name'))),
-      h('input', { className: 'bt-bs-input', value: name, maxLength: 60, placeholder: t('Name after members'), onChange: event => setName(event.target.value) })),
+      h('span', { className: 'bt-set-hint', role: 'status' }, roster.readOnly ? hostText(roster.readOnly) : t(taskGroup ? 'A task needs at least one non-private Bot.' : 'Add a Bot first: a group chat needs at least two.'))),
     h('div', { className: 'bt-set-row bt-task-foot' },
       h('button', { type: 'button', className: 'bt-soft bt-soft-sm', onClick: onCancel }, t('Cancel')),
-      h('button', { type: 'button', className: 'bt-send bt-soft-sm', disabled: busy || admin === null || members.length === 0, onClick: () => void create() }, t('Create group chat'))))
+      candidates.length < minimum ? h('button', { type: 'button', className: 'bt-soft bt-soft-sm', onClick: () => actions.openSettings('bots') }, t('Manage team')) : null))
+  const memberPicker = h('div', { className: 'bt-set-row bt-bs-row bt-bs-stack bt-ng-step' },
+    h('span', { className: 'bt-set-copy' }, h('span', { className: 'bt-bs-label' }, t('Members'))),
+    h('div', { className: 'bt-ng-picks', role: 'group', 'aria-label': t('Members') },
+      candidates.filter(bot => taskGroup || bot.id !== admin).map(bot => {
+        const selected = members.includes(bot.id)
+        return chip(bot, selected, () => toggle(bot.id), 'checkbox', Boolean(onlyCandidate) || (full && !selected))
+      })))
+  const adminLabel = t(taskGroup ? 'Account manager' : 'Admin')
+  const adminPicker = h('div', { className: 'bt-set-row bt-bs-row bt-bs-stack' },
+    h('span', { className: 'bt-set-copy' }, h('span', { className: 'bt-bs-label bt-ng-label' }, h(AdminStar), adminLabel)),
+    h('div', { className: 'bt-ng-picks', role: 'radiogroup', 'aria-label': adminLabel },
+      adminChoices.map(bot => chip(bot, admin === bot.id, () => taskGroup ? setAdmin(bot.id) : pickAdmin(bot.id), 'radio', taskGroup && members.length === 1))))
+  return h('div', { className: 'bt-set-card bt-ng', 'aria-busy': busy || undefined },
+    taskGroup ? memberPicker : adminPicker,
+    taskGroup ? (members.length > 0 ? adminPicker : null) : (admin === null ? null : memberPicker),
+    members.length > 0 || pending ? h('label', { className: 'bt-set-row bt-bs-row bt-ng-step' },
+      h('span', { className: 'bt-set-copy' }, h('span', { className: 'bt-bs-label' }, t(taskGroup ? 'Task name (optional)' : 'Group name'))),
+      h('input', { className: 'bt-bs-input', value: name, maxLength: ROOM_NAME_MAX, disabled: busy || Boolean(pending), placeholder: t('Name after members'), onChange: event => setName(event.target.value) })) : null,
+    error ? h('div', { className: 'bt-error', role: 'alert' }, error) : null,
+    h('div', { className: 'bt-set-row bt-task-foot' },
+      h('button', { type: 'button', className: 'bt-soft bt-soft-sm', onClick: onCancel }, t('Cancel')),
+      h('button', { type: 'button', className: 'bt-send bt-soft-sm', disabled: blocked, onClick: () => void create() }, busy ? t('Creating…') : t(pending ? 'Retry' : taskGroup ? 'Create task' : 'Create group chat'))))
 }
 
 export const GROUP_SETTINGS_CSS = `
@@ -253,6 +292,7 @@ export const GROUP_SETTINGS_CSS = `
 .bt-ng-picks{display:flex;flex-wrap:wrap;gap:6px}
 .bt-ng-chip{display:inline-flex;align-items:center;gap:6px;height:32px;padding:0 10px 0 5px;border-radius:999px;border:.5px solid var(--bt-line);background:var(--bt-card);color:var(--bt-ink-2);font:inherit;font-size:13px;cursor:pointer;transition:background-color .12s ease,color .12s ease,border-color .12s ease,scale .3s cubic-bezier(.34,1.56,.64,1)}
 .bt-ng-chip:hover{background:var(--bt-hover);color:var(--bt-ink)}
+.bt-ng-chip:disabled{opacity:.5;cursor:default}
 .bt-ng-chip:active{scale:.96}
 .bt-ng-chip[aria-checked=true]{background:var(--bt-active);border-color:var(--bt-line-2);color:var(--bt-ink)}
 .bt-ng-chip .bt-admin-star{animation:bt-check-pop .4s cubic-bezier(.34,1.56,.64,1)}

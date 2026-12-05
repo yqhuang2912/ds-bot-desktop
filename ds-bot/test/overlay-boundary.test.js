@@ -238,7 +238,7 @@ const collect = (tree, match, out = []) => {
   return out
 }
 
-test('OverlayBoundary isolates a crashing NewChat, dismisses it, notifies the user, and recovers when reopened', () => {
+test('OverlayBoundary isolates a crashing task settings route and recovers when reopened', () => {
   const errors = []
   const { react, render } = createRuntime()
   const { OverlayBoundary, teamActions, createSource, EMPTY_ROSTER, clientErrors, clearClientErrors } = loadModule(react, {
@@ -248,7 +248,7 @@ test('OverlayBoundary isolates a crashing NewChat, dismisses it, notifies the us
 
   const roster = createSource({ ...EMPTY_ROSTER, ready: true })
   const ui = createSource({
-    details: 'bot-chief', view: 'details', newChat: 'new', newChatSection: 'sec-1',
+    details: 'bot-chief', view: 'details', settings: { page: 'groups', id: 'new:task-group', sectionId: 'sec-1' },
     exchange: ['a', 'b'], menu: null, palette: null, toast: null, paste: {},
   })
   const actions = teamActions({
@@ -257,9 +257,9 @@ test('OverlayBoundary isolates a crashing NewChat, dismisses it, notifies the us
   })
 
   let shouldCrash = true
-  function FlakyNewChat() {
+  function FlakyTaskForm() {
     if (shouldCrash) throw new Error('Minified React error #310')
-    return react.createElement('div', { className: 'bt-newchat-ok' }, 'New chat open')
+    return react.createElement('div', { className: 'bt-new-task-ok' }, 'Task form open')
   }
   function HealthySibling() {
     return react.createElement('div', { className: 'bt-panel-ok' }, 'Panel intact')
@@ -270,35 +270,32 @@ test('OverlayBoundary isolates a crashing NewChat, dismisses it, notifies the us
     return react.createElement(react.Fragment, null,
       react.createElement(OverlayBoundary, { name: 'panel', actions },
         react.createElement(HealthySibling)),
-      state.newChat ? react.createElement(OverlayBoundary, {
-        name: 'new-chat',
-        reset: `${state.newChat}:${state.newChatSection ?? ''}`,
-        onDismiss: () => actions.closeNewChat(),
+      state.settings ? react.createElement(OverlayBoundary, {
+        name: 'settings',
+        reset: `${state.settings.page}:${state.settings.id}:${state.settings.sectionId ?? ''}`,
+        onDismiss: () => actions.closeSettings(),
         actions,
-      }, react.createElement(FlakyNewChat)) : null)
+      }, react.createElement(FlakyTaskForm)) : null)
   }
 
-  // First render: FlakyNewChat throws, OverlayBoundary catches it without crashing the shell.
   const afterCrash = render(renderShell())
   assert.equal(collect(afterCrash, n => n.props?.className === 'bt-panel-ok').length, 1, 'sibling overlay stays mounted')
-  assert.equal(collect(afterCrash, n => n.props?.className === 'bt-newchat-ok').length, 0)
-  assert.equal(ui.getSnapshot().newChat, null, 'crashed NewChat is dismissed')
-  assert.equal(ui.getSnapshot().newChatSection, null, 'newChatSection is cleared with newChat')
+  assert.equal(collect(afterCrash, n => n.props?.className === 'bt-new-task-ok').length, 0)
+  assert.equal(ui.getSnapshot().settings, null)
   assert.equal(ui.getSnapshot().details, 'bot-chief', 'open details panel is preserved')
   assert.deepEqual(ui.getSnapshot().exchange, ['a', 'b'], 'open exchange dialog is preserved')
   assert.equal(ui.getSnapshot().toast?.text, 'This view closed because of an error.')
-  assert.ok(clientErrors().some(entry => entry.text.includes('overlay:new-chat: Minified React error #310')))
+  assert.ok(clientErrors().some(entry => entry.text.includes('overlay:settings: Minified React error #310')))
   assert.equal(errors.length, 1)
 
   // Re-render while dismissed unmounts the boundary cleanly.
   render(renderShell())
 
-  // Clicking "+" again opens NewChat with a fresh boundary.
   shouldCrash = false
-  actions.openNewChat('new')
-  assert.equal(ui.getSnapshot().newChat, 'new')
+  actions.openNewTask()
+  assert.equal(ui.getSnapshot().settings.id, 'new:task-group')
   const reopened = render(renderShell())
-  assert.equal(collect(reopened, n => n.props?.className === 'bt-newchat-ok').length, 1, 'reopening via + works immediately')
+  assert.equal(collect(reopened, n => n.props?.className === 'bt-new-task-ok').length, 1, 'reopening via + works immediately')
 })
 
 test('OverlayBoundary stays quiet during linger after a crash and resets only on explicit reopen', () => {
@@ -376,7 +373,7 @@ test('Overlays wraps every overlay and watcher child in an OverlayBoundary', () 
   const ui = {
     pendingOpen: { target: 'bot-1', id: 'bot-1', name: 'Chief', slow: false },
     details: 'bot-1', view: 'details', renaming: false, tab: null, side: null, task: null,
-    newChat: 'new', newChatSection: null,
+    inbox: true,
     palette: { query: '', token: 1 },
     groupSearch: { roomId: 'room-1', token: 2 },
     exchange: ['bot-1', 'bot-2'],
@@ -412,7 +409,7 @@ test('Overlays wraps every overlay and watcher child in an OverlayBoundary', () 
   }
   const names = children.map(child => child.props.name)
   assert.deepEqual(names, [
-    'notifications', 'opening', 'panel', 'new-chat', 'palette',
+    'notifications', 'opening', 'panel', 'inbox', 'palette',
     'group-search', 'exchange', 'voice', 'menu', 'settings', 'memory',
   ])
   const openingBoundary = children.find(child => child.props.name === 'opening')
@@ -542,20 +539,19 @@ test('SettingsShell wraps its SettingsDialog portal in an OverlayBoundary', () =
   assert.equal(boundaries.length, 1)
 })
 
-test('teamActions.closeNewChat and closeExchange only dismiss their own overlay', () => {
+test('teamActions.closeSettings and closeExchange only dismiss their own overlay', () => {
   const { react } = createRuntime()
   const { teamActions, createSource, EMPTY_ROSTER } = loadModule(react)
 
   const roster = createSource({ ...EMPTY_ROSTER, ready: true })
-  const ui = createSource({ details: 'bot-1', view: 'details', newChat: 'new', newChatSection: 'sec-1', exchange: ['a', 'b'] })
+  const ui = createSource({ details: 'bot-1', view: 'details', settings: { page: 'groups', id: 'new:task-group', sectionId: 'sec-1' }, exchange: ['a', 'b'] })
   const actions = teamActions({
     call: async () => ({}), after: p => p, partFor: id => id,
     roster, ui, live: createSource({}), cards: createSource({}), heldCards: createSource({}), turnClock: createSource({}),
   })
 
-  actions.closeNewChat()
-  assert.equal(ui.getSnapshot().newChat, null)
-  assert.equal(ui.getSnapshot().newChatSection, null)
+  actions.closeSettings()
+  assert.equal(ui.getSnapshot().settings, null)
   assert.equal(ui.getSnapshot().details, 'bot-1')
   assert.deepEqual(ui.getSnapshot().exchange, ['a', 'b'])
 

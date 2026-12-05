@@ -336,10 +336,10 @@ export function createWorkspaceSearcher({ withinRoot, isProtectedData }) {
     }
   }
 
-  const cancel = (searchId) => {
+  const cancel = (searchId, environmentId) => {
     if (typeof searchId !== 'string' || searchId === '') return { ok: true, cancelled: false }
     const session = sessions.get(searchId)
-    if (!session) return { ok: true, cancelled: false }
+    if (!session || session.environmentId !== environmentId) return { ok: true, cancelled: false }
     session.cancelled = true
     sessions.delete(searchId)
     return { ok: true, cancelled: true }
@@ -353,6 +353,7 @@ export function createWorkspaceSearcher({ withinRoot, isProtectedData }) {
 
   const search = async ({
     realRoot,
+    environmentId,
     query = '',
     includeHidden = false,
     respectGitignore = true,
@@ -372,7 +373,7 @@ export function createWorkspaceSearcher({ withinRoot, isProtectedData }) {
     let session
     if (typeof searchId === 'string' && searchId !== '') {
       session = sessions.get(searchId)
-      if (!session || session.root !== realRoot) {
+      if (!session || session.root !== realRoot || session.environmentId !== environmentId) {
         throw Object.assign(new Error('Search session expired'), { code: 'bot/stale' })
       }
     } else {
@@ -407,6 +408,7 @@ export function createWorkspaceSearcher({ withinRoot, isProtectedData }) {
       session = {
         id,
         root: realRoot,
+        environmentId,
         tokens,
         includeHidden: includeHidden === true,
         respectGitignore: respectGitignore !== false,

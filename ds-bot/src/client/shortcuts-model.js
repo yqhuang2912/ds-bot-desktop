@@ -84,7 +84,7 @@ export const SHORTCUT_DEFS = [
   { id: 'memory', group: 'panels', hosts: DESKTOP_ONLY, label: 'Open memory', defaultBinding: b('KeyE', { mod: true, shift: true }), requiresMemory: true, allowInModal: ['memory'] },
 
   // Conversation
-  { id: 'new-chat', group: 'conversation', hosts: DESKTOP_ONLY, label: 'New chat', defaultBinding: b('KeyN', { mod: true }), allowInModal: ['settings'] },
+  { id: 'new-chat', group: 'conversation', hosts: DESKTOP_ONLY, label: 'New task', classicLabel: 'New session', defaultBinding: b('KeyN', { mod: true }), allowInModal: ['settings'] },
   { id: 'focus-composer', group: 'conversation', hosts: DESKTOP_ONLY, label: 'Focus message input', defaultBinding: b('KeyL', { mod: true }) },
   {
     id: 'group-search',

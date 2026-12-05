@@ -13,6 +13,7 @@ import { ChangesReview } from './changes-review.js'
 import { FilePreview } from './file-preview.js'
 import { defaultSlots, RIGHT_PANE_TAB_SLOT, SlotErrorBoundary, useSlotEntries } from './slots.js'
 import { createChunkLoader, createRetryableLazy } from './retryable-lazy.js'
+import { workbenchText as text } from './task-workbench-text.js'
 const WorkspaceTerminal = createRetryableLazy(
   createChunkLoader(() => import('./workspace-terminal.js'), /\/workspace-terminal(?:-[^/?#]+)?\.js(?:$|[?#])/i),
   mod => mod.WorkspaceTerminal,
@@ -175,6 +176,7 @@ function TreeBranch({
   filter,
   sessionId = '',
   rootPath = '',
+  allowNativeDrag = true,
   onToggleDir,
   onSelectFile,
   onContextMenu,
@@ -182,7 +184,7 @@ function TreeBranch({
   if (depth >= MAX_TREE_DEPTH) return []
   const needle = filter.trim().toLowerCase()
   const rows = []
-  const canDragOut = Boolean(rootPath && typeof window !== 'undefined' && typeof window.dsBotApp?.startDrag === 'function')
+  const canDragOut = Boolean(allowNativeDrag && rootPath && typeof window !== 'undefined' && typeof window.dsBotApp?.startDrag === 'function')
   const startDragPath = (event, relPath) => {
     if (!canDragOut) return
     event.preventDefault()
@@ -220,6 +222,7 @@ function TreeBranch({
           filter,
           sessionId,
           rootPath,
+          allowNativeDrag,
           onToggleDir,
           onSelectFile,
           onContextMenu,
@@ -443,16 +446,16 @@ function FileTreeContextMenu({ menu, expanded, isSearchMode = false, openApps = 
         isSearchMode && onOpenSearchDir
           ? { key: 'open-in-tree', icon: FolderIcon, label: t('Open'), onClick: run(() => onOpenSearchDir(entry.path)) }
           : { key: 'toggle', icon: ChevronRightIcon, label: isOpen ? t('Collapse') : t('Expand'), onClick: run(() => onToggleDir(entry.path)) },
-        { key: 'reveal', icon: FolderIcon, label: t('Show in folder'), onClick: run(() => onReveal(entry.path, activeMenu.root)) },
+        ...(onReveal ? [{ key: 'reveal', icon: FolderIcon, label: t('Show in folder'), onClick: run(() => onReveal(entry.path, activeMenu.root)) }] : []),
         ...appItems,
         { sep: true },
         { key: 'copy-path', icon: CopyIcon, label: t('Copy path'), onClick: run(() => onCopyPath(entry.path, activeMenu.root)) },
         { key: 'copy-rel', icon: CopyIcon, label: t('Copy relative path'), onClick: run(() => onCopyRelativePath(entry.path)) },
       ]
     : [
-        { key: 'open', icon: FileIcon, label: t('Open'), onClick: run(() => onOpen(entry.path)) },
-        { key: 'reveal', icon: FolderIcon, label: t('Show in folder'), onClick: run(() => onReveal(entry.path, activeMenu.root)) },
-        { key: 'open-app', icon: OpenExternalIcon, label: t('Open in default app'), onClick: run(() => onOpenDefault(entry.path, activeMenu.root)) },
+        ...(onOpen ? [{ key: 'open', icon: FileIcon, label: t('Open'), onClick: run(() => onOpen(entry.path)) }] : []),
+        ...(onReveal ? [{ key: 'reveal', icon: FolderIcon, label: t('Show in folder'), onClick: run(() => onReveal(entry.path, activeMenu.root)) }] : []),
+        ...(onOpenDefault ? [{ key: 'open-app', icon: OpenExternalIcon, label: t('Open in default app'), onClick: run(() => onOpenDefault(entry.path, activeMenu.root)) }] : []),
         ...appItems,
         { sep: true },
         { key: 'copy-path', icon: CopyIcon, label: t('Copy path'), onClick: run(() => onCopyPath(entry.path, activeMenu.root)) },
@@ -627,14 +630,23 @@ function searchIncompleteMessage(searchState) {
   return t('Results may be incomplete')
 }
 
-function FileTree({ sessionId, feed, actions, selectedPath, revealDir = null, revealNonce = 0, onOpenFile, active = true }) {
+function FileTree({ sessionId, feed, actions, selectedPath, revealDir = null, revealNonce = 0, onOpenFile, active = true, taskScope = null, fileControls = null }) {
+  const request = taskScope?.request ?? call
+  const canSearch = !taskScope || taskScope.can('workspace-search')
+  const canWatch = !taskScope || taskScope.can('workspace-watch')
+  const canOpen = !taskScope || (taskScope.local && taskScope.can('workspace-open'))
   const [rootInfo, setRootInfo] = useState({ root: '', rootName: '', missing: false, truncated: false })
   const [childrenByPath, setChildrenByPath] = useState({})
   const [truncatedDirs, setTruncatedDirs] = useState(() => new Set())
   const [expanded, setExpanded] = useState(() => new Set())
   const [loadingDirs, setLoadingDirs] = useState(() => new Set())
-  const [includeHidden, setIncludeHidden] = useState(false)
-  const [filter, setFilter] = useState('')
+  const [localIncludeHidden, setLocalIncludeHidden] = useState(false)
+  const [localFilter, setLocalFilter] = useState('')
+  const includeHidden = fileControls?.includeHidden ?? localIncludeHidden
+  const setIncludeHidden = fileControls?.setIncludeHidden ?? setLocalIncludeHidden
+  const filter = canSearch ? (fileControls ? fileControls.filter ?? '' : localFilter) : ''
+  const setFilter = fileControls?.setFilter ?? setLocalFilter
+  const projectRefreshNonce = fileControls?.refreshNonce ?? 0
   const [searchRefreshNonce, setSearchRefreshNonce] = useState(0)
   const [searchState, setSearchState] = useState({
     query: '',
@@ -667,6 +679,7 @@ function FileTree({ sessionId, feed, actions, selectedPath, revealDir = null, re
   const syncedDirsKeyRef = useRef('')
   const prevSessionRef = useRef(sessionId)
   const prevActiveRef = useRef(active)
+  const prevProjectRefresh = useRef(projectRefreshNonce)
 
   const rootPathRef = useRef('')
   rootPathRef.current = rootInfo.root
@@ -699,7 +712,7 @@ function FileTree({ sessionId, feed, actions, selectedPath, revealDir = null, re
     if (!silent) setLoadingDirs(current => new Set(current).add(dirPath))
     try {
       const expectedRoot = dirPath !== '' && rootPathRef.current ? rootPathRef.current : undefined
-      const res = await call('workspace-list', { sessionId, path: dirPath, includeHidden: showHidden, ...(expectedRoot ? { expectedRoot } : {}) })
+      const res = await request('workspace-list', { sessionId, path: dirPath, includeHidden: showHidden, ...(expectedRoot ? { expectedRoot } : {}) })
       if (genRef.current !== gen) return { ok: false, stale: false }
       if (dirPath === '') {
         rootPathRef.current = res.root ?? ''
@@ -767,7 +780,7 @@ function FileTree({ sessionId, feed, actions, selectedPath, revealDir = null, re
         })
       }
     }
-  }, [sessionId, includeHidden])
+  }, [sessionId, includeHidden, request])
 
   const refreshTree = useCallback(async ({ silent = false, reset = false } = {}) => {
     const gen = ++genRef.current
@@ -825,9 +838,13 @@ function FileTree({ sessionId, feed, actions, selectedPath, revealDir = null, re
   useEffect(() => {
     const sessionChanged = prevSessionRef.current !== sessionId
     prevSessionRef.current = sessionId
+    if (prevProjectRefresh.current !== projectRefreshNonce) {
+      prevProjectRefresh.current = projectRefreshNonce
+      setRevealNotice('')
+    }
     setMenu(null)
     void refreshTree({ silent: false, reset: sessionChanged })
-  }, [sessionId, includeHidden, refreshTree])
+  }, [sessionId, includeHidden, refreshTree, projectRefreshNonce])
 
   useEffect(() => {
     setRevealNotice('')
@@ -838,7 +855,7 @@ function FileTree({ sessionId, feed, actions, selectedPath, revealDir = null, re
   // Load installed editors/terminals and workspace-root default when the Electron bridge is available.
   useEffect(() => {
     const bridge = typeof window !== 'undefined' ? window.dsBotApp?.openInApp : null
-    if (!bridge || typeof bridge.list !== 'function' || !rootInfo.root) {
+    if (taskScope || !bridge || typeof bridge.list !== 'function' || !rootInfo.root) {
       setOpenApps([])
       setDirDefaults({})
       return undefined
@@ -852,14 +869,14 @@ function FileTree({ sessionId, feed, actions, selectedPath, revealDir = null, re
       setDirDefaults(prev => ({ ...prev, '': rootDefault }))
     }).catch(() => {})
     return () => { alive = false }
-  }, [sessionId, rootInfo.root])
+  }, [sessionId, rootInfo.root, taskScope])
 
   // Load the per-directory default app for the right-clicked entry's own folder (via Host canonicalization).
   const menuDirRel = menu?.entry
     ? (menu.entry.kind === 'dir' ? (menu.entry.path || '') : parentRelDir(menu.entry.path))
     : null
   useEffect(() => {
-    if (menuDirRel === null || menuDirRel === '') return undefined
+    if (taskScope || menuDirRel === null || menuDirRel === '') return undefined
     const bridge = typeof window !== 'undefined' ? window.dsBotApp?.openInApp : null
     const expectedRoot = menu?.root || rootInfo.root
     if (!bridge || typeof bridge.list !== 'function' || !expectedRoot) return undefined
@@ -870,7 +887,7 @@ function FileTree({ sessionId, feed, actions, selectedPath, revealDir = null, re
       setDirDefaults(prev => (prev[menuDirRel] === dirDefault ? prev : { ...prev, [menuDirRel]: dirDefault }))
     }).catch(() => {})
     return () => { alive = false }
-  }, [menuDirRel, menu?.root, sessionId, rootInfo.root])
+  }, [menuDirRel, menu?.root, sessionId, rootInfo.root, taskScope])
 
   // When returning from a hidden tab (e.g. Preview/Terminal), refresh once cleanly.
   useEffect(() => {
@@ -890,7 +907,7 @@ function FileTree({ sessionId, feed, actions, selectedPath, revealDir = null, re
   // renew the watch and refresh on unresumed SSE `hello` reconnects (e.g. after >30 s orphan
   // watch cleanup or Host restart), skip redundant reloads on resumed 6 s rotations, and release on unload.
   useEffect(() => {
-    if (!active) return undefined
+    if (!active || !canWatch) return undefined
     let alive = true
     let activeWatchId = null
     let watchGen = 0
@@ -900,14 +917,14 @@ function FileTree({ sessionId, feed, actions, selectedPath, revealDir = null, re
       const myWatchGen = ++watchGen
       const initialDirs = [...expandedRef.current].sort()
       syncedDirsKeyRef.current = initialDirs.join('\0')
-      void call('workspace-watch', {
+      void request('workspace-watch', {
         sessionId,
         dirs: initialDirs,
         ...(rootInfo.root ? { expectedRoot: rootInfo.root } : {}),
       })
         .then((res) => {
           if (!alive || myWatchGen !== watchGen) {
-            if (res?.watchId) void call('workspace-unwatch', { watchId: res.watchId }).catch(() => {})
+            if (res?.watchId) void request('workspace-unwatch', { watchId: res.watchId }).catch(() => {})
             return
           }
           const prevWatchId = activeWatchId
@@ -915,7 +932,7 @@ function FileTree({ sessionId, feed, actions, selectedPath, revealDir = null, re
           watchIdRef.current = activeWatchId
           watchRecursiveRef.current = res?.recursive === true
           if (prevWatchId && prevWatchId !== activeWatchId) {
-            void call('workspace-unwatch', { watchId: prevWatchId }).catch(() => {})
+            void request('workspace-unwatch', { watchId: prevWatchId }).catch(() => {})
           }
           // Sync folders expanded while the initial non-recursive watch request was still in flight.
           if (activeWatchId && !watchRecursiveRef.current) {
@@ -923,7 +940,7 @@ function FileTree({ sessionId, feed, actions, selectedPath, revealDir = null, re
             const currentKey = currentDirs.join('\0')
             if (currentKey !== syncedDirsKeyRef.current) {
               syncedDirsKeyRef.current = currentKey
-              void call('workspace-watch', {
+              void request('workspace-watch', {
                 sessionId,
                 watchId: activeWatchId,
                 dirs: currentDirs,
@@ -947,6 +964,8 @@ function FileTree({ sessionId, feed, actions, selectedPath, revealDir = null, re
         }
         if (event !== 'workspace-changed') return
         const ids = Array.isArray(data?.watchIds) ? data.watchIds : (data?.watchId ? [data.watchId] : [])
+        if (taskScope && !taskScope.owns(data)
+          && (data?.taskId || data?.environmentId || !activeWatchId || !ids.includes(activeWatchId))) return
         if (activeWatchId && ids.length > 0 && !ids.includes(activeWatchId)) return
         if (!activeWatchId && data?.root && rootPathRef.current && data.root !== rootPathRef.current) return
         void refreshTreeRef.current({ silent: true, reset: false })
@@ -961,7 +980,7 @@ function FileTree({ sessionId, feed, actions, selectedPath, revealDir = null, re
           method: 'POST',
           credentials: 'same-origin',
           headers: { 'content-type': 'application/json' },
-          body: JSON.stringify({ endpoint: 'workspace-unwatch', payload: { watchId: toClose } }),
+          body: JSON.stringify({ endpoint: 'workspace-unwatch', payload: taskScope?.payload('workspace-unwatch', { watchId: toClose }) ?? { watchId: toClose } }),
           keepalive: true,
         })
       } catch { /* unload best-effort */ }
@@ -981,9 +1000,9 @@ function FileTree({ sessionId, feed, actions, selectedPath, revealDir = null, re
       const toClose = activeWatchId ?? watchIdRef.current
       watchIdRef.current = null
       syncedDirsKeyRef.current = ''
-      if (toClose) void call('workspace-unwatch', { watchId: toClose }).catch(() => {})
+      if (toClose) void request('workspace-unwatch', { watchId: toClose }).catch(() => {})
     }
-  }, [sessionId, active, rootInfo.root, feed])
+  }, [sessionId, active, rootInfo.root, feed, taskScope, request, canWatch])
 
   // On platforms without recursive fs.watch (e.g. Linux), keep expanded directories registered with the watch.
   useEffect(() => {
@@ -992,12 +1011,12 @@ function FileTree({ sessionId, feed, actions, selectedPath, revealDir = null, re
     const currentKey = currentDirs.join('\0')
     if (currentKey === syncedDirsKeyRef.current) return
     syncedDirsKeyRef.current = currentKey
-    void call('workspace-watch', {
+    void request('workspace-watch', {
       sessionId,
       watchId: watchIdRef.current,
       dirs: currentDirs,
     }).catch(() => {})
-  }, [sessionId, active, expanded])
+  }, [sessionId, active, expanded, request])
 
   // Reveal a referenced folder in the tree: consume each `revealNonce` once so later
   // Hide-dotfiles toggles never replay an old dotfolder reveal.
@@ -1092,7 +1111,7 @@ function FileTree({ sessionId, feed, actions, selectedPath, revealDir = null, re
     }
     void run()
     return () => { alive = false }
-  }, [revealDir, revealNonce, includeHidden, loadDir, flashHighlightedDir])
+  }, [revealDir, revealNonce, includeHidden, loadDir, flashHighlightedDir, setFilter, setIncludeHidden])
 
   const toggleDir = useCallback((dirPath) => {
     setRevealNotice('')
@@ -1124,14 +1143,14 @@ function FileTree({ sessionId, feed, actions, selectedPath, revealDir = null, re
     const sid = searchIdRef.current
     searchIdRef.current = null
     if (sid) {
-      void call('workspace-search', { sessionId, searchId: sid, cancel: true }).catch(() => {})
+      void request('workspace-search', { sessionId, searchId: sid, cancel: true }).catch(() => {})
     }
     if (markCancelled) {
       setSearchState(cur => (cur.searching
         ? { ...cur, searching: false, done: true, cancelled: true, incomplete: true, incompleteReasons: [...new Set([...cur.incompleteReasons, 'cancelled'])] }
         : cur))
     }
-  }, [sessionId])
+  }, [sessionId, request])
 
   // Full-workspace search via `workspace-search`: streams batches progressively without an
   // artificial match cap, respects `.gitignore`, reports incomplete results, and cancels cleanly.
@@ -1173,10 +1192,10 @@ function FileTree({ sessionId, feed, actions, selectedPath, revealDir = null, re
           const payload = nextSearchId
             ? { sessionId, searchId: nextSearchId, ...(expectedRoot ? { expectedRoot } : {}) }
             : { sessionId, query: trimmed, includeHidden, ...(expectedRoot ? { expectedRoot } : {}) }
-          const res = await call('workspace-search', payload, controller?.signal)
+          const res = await request('workspace-search', payload, controller?.signal)
           if (searchRunRef.current !== runId) {
             if (res?.searchId && !res.done) {
-              void call('workspace-search', { sessionId, searchId: res.searchId, cancel: true }).catch(() => {})
+              void request('workspace-search', { sessionId, searchId: res.searchId, cancel: true }).catch(() => {})
             }
             return
           }
@@ -1219,21 +1238,22 @@ function FileTree({ sessionId, feed, actions, selectedPath, revealDir = null, re
         cancelActiveSearch(false)
       }
     }
-  }, [filter, sessionId, includeHidden, rootInfo.root, searchRefreshNonce, cancelActiveSearch])
+  }, [filter, sessionId, includeHidden, rootInfo.root, searchRefreshNonce, projectRefreshNonce, cancelActiveSearch, request])
 
   const openFileTarget = useCallback((path) => {
     setRevealNotice('')
-    onOpenFile(rootPathRef.current ? { path, root: rootPathRef.current } : path)
+    onOpenFile?.(rootPathRef.current ? { path, root: rootPathRef.current } : path)
   }, [onOpenFile])
 
   const openSearchDir = useCallback((dirPath) => {
     setFilter('')
     actions?.revealFolder?.({ path: dirPath, sessionId })
-  }, [actions, sessionId])
+  }, [actions, sessionId, setFilter])
 
   const runOpenAction = useCallback((path, action, capturedRoot) => {
     const expectedRoot = capturedRoot || rootPathRef.current || undefined
-    void call('workspace-open', {
+    if (!canOpen) return
+    void request('workspace-open', {
       sessionId,
       path,
       action,
@@ -1243,10 +1263,10 @@ function FileTree({ sessionId, feed, actions, selectedPath, revealDir = null, re
         void refreshTreeRef.current({ silent: false, reset: false })
       }
       const msg = hostText(failure?.message ?? String(failure))
-      if (actions?.reportError) actions.reportError(failure, 'workspace-open')
+      if (!taskScope && actions?.reportError) actions.reportError(failure, 'workspace-open')
       else setError(msg)
     })
-  }, [sessionId, actions])
+  }, [sessionId, actions, request, taskScope, canOpen])
 
   const copyPath = useCallback((path, relativeOnly, capturedRoot) => {
     const text = relativeOnly ? path : joinDisplayPath(capturedRoot || rootPathRef.current, path)
@@ -1257,7 +1277,7 @@ function FileTree({ sessionId, feed, actions, selectedPath, revealDir = null, re
 
   const openInAppTarget = useCallback((appId, relPath = '', capturedRoot = '', entryKind = 'dir') => {
     const bridge = typeof window !== 'undefined' ? window.dsBotApp?.openInApp : null
-    if (!bridge || typeof bridge.open !== 'function') return
+    if (taskScope || !bridge || typeof bridge.open !== 'function') return
     const root = capturedRoot || rootPathRef.current
     if (!root) return
     const targetDirRel = entryKind === 'dir' ? (relPath || '') : parentRelDir(relPath)
@@ -1270,7 +1290,7 @@ function FileTree({ sessionId, feed, actions, selectedPath, revealDir = null, re
       if (actions?.reportError) actions.reportError(failure, 'open-in-app')
       else setError(msg)
     })
-  }, [sessionId, actions])
+  }, [sessionId, actions, taskScope])
 
   const closeAppMenu = useCallback(() => setAppMenuOpen(false), [])
   const rootDefaultAppId = dirDefaults[''] ?? null
@@ -1279,7 +1299,7 @@ function FileTree({ sessionId, feed, actions, selectedPath, revealDir = null, re
     ? dirDefaults[menuDirRel]
     : (defaultApp?.id ?? null)
 
-  const canDragOut = Boolean(rootInfo.root && typeof window !== 'undefined' && typeof window.dsBotApp?.startDrag === 'function')
+  const canDragOut = Boolean(!taskScope && rootInfo.root && typeof window !== 'undefined' && typeof window.dsBotApp?.startDrag === 'function')
   const isSearchingMode = filter.trim() !== ''
   const rootEntries = childrenByPath[''] ?? []
   const rows = isSearchingMode
@@ -1327,13 +1347,14 @@ function FileTree({ sessionId, feed, actions, selectedPath, revealDir = null, re
       filter: '',
       sessionId,
       rootPath: rootInfo.root,
+      allowNativeDrag: !taskScope,
       onToggleDir: toggleDir,
       onSelectFile: openFileTarget,
       onContextMenu: (entry, x, y, trigger) => setMenu({ entry, x, y, trigger, root: rootPathRef.current }),
     })
 
   return h('div', { className: 'dsb-ft' },
-    h('div', { className: 'dsb-ft-bar' },
+    !fileControls ? h('div', { className: 'dsb-ft-bar' },
       h('span', { className: 'dsb-ft-root', title: rootInfo.root }, rootInfo.rootName || t('Workspace')),
       h('div', { className: 'dsb-ft-actions' },
         defaultApp ? h('div', { className: 'dsb-ft-openapp' },
@@ -1381,10 +1402,19 @@ function FileTree({ sessionId, feed, actions, selectedPath, revealDir = null, re
             void refreshTree({ silent: false, reset: false })
             if (isSearchingMode) setSearchRefreshNonce(n => n + 1)
           },
-        }, h(RefreshIcon)))),
-    h('div', { className: 'dsb-ft-search' },
+        }, h(RefreshIcon)))) : null,
+    canSearch && (!fileControls || fileControls.filter !== null) ? h('div', {
+      className: 'dsb-ft-search',
+      onKeyDown: fileControls && (event => {
+        if (event.key !== 'Escape' || event.nativeEvent.isComposing) return
+        event.preventDefault()
+        event.stopPropagation()
+        fileControls.closeFilter()
+      }),
+    },
       h('span', { className: 'dsb-ft-search-ico', 'aria-hidden': true }, h(SearchIcon)),
       h('input', {
+        ref: fileControls?.filterInput,
         type: 'search',
         className: 'dsb-ft-search-input',
         value: filter,
@@ -1400,8 +1430,11 @@ function FileTree({ sessionId, feed, actions, selectedPath, revealDir = null, re
           type: 'button',
           className: 'dsb-ft-search-cancel',
           onClick: () => cancelActiveSearch(true),
-        }, t('Cancel'))
-        : null),
+        }, t('Cancel')) : null,
+      fileControls ? h('button', {
+        type: 'button', className: 'bt-icon-btn dsb-task-filter-close',
+        'aria-label': text('Close file filter'), title: text('Close file filter'), onClick: fileControls.closeFilter,
+      }, t('Close')) : null) : null,
     isSearchingMode && (searchState.searching || searchState.incomplete || searchState.entries.length > 0)
       ? h('div', { className: 'dsb-ft-search-status', role: 'status' },
         searchState.searching
@@ -1426,11 +1459,11 @@ function FileTree({ sessionId, feed, actions, selectedPath, revealDir = null, re
       isSearchMode: isSearchingMode,
       openApps,
       defaultAppId: menuDefaultAppId,
-      onOpen: openFileTarget,
+      onOpen: onOpenFile ? openFileTarget : null,
       onToggleDir: toggleDir,
       onOpenSearchDir: openSearchDir,
-      onReveal: (path, root) => runOpenAction(path, 'reveal', root),
-      onOpenDefault: (path, root) => runOpenAction(path, 'open', root),
+      onReveal: canOpen ? (path, root) => runOpenAction(path, 'reveal', root) : null,
+      onOpenDefault: canOpen ? (path, root) => runOpenAction(path, 'open', root) : null,
       onOpenInApp: openInAppTarget,
       onCopyPath: (path, root) => copyPath(path, false, root),
       onCopyRelativePath: path => copyPath(path, true),
@@ -1444,8 +1477,23 @@ function FileTree({ sessionId, feed, actions, selectedPath, revealDir = null, re
  * mounted while their tabs stay open so expanded folders, preview state, live PTY sessions,
  * and plugin state survive switching across Details, Side chat, Browser, and workspace tabs.
  */
-export function WorkspacePaneBody({ sessionId, panel, team, registry = defaultSlots, readOnly = false, visible = true, terminalFocusNonce = 0, onConsumeTerminalFocus = null }) {
+export function WorkspaceTerminalPane({ resetKey, ...props }) {
+  return h(SlotErrorBoundary, {
+    slotName: 'workspace:terminal',
+    resetKey,
+    onError: () => { WorkspaceTerminal.reset?.() },
+  },
+  h(Suspense, { fallback: h('div', { className: 'dsb-rp-empty', role: 'status' }, t('Loading…')) },
+    h(WorkspaceTerminal, props)))
+}
+
+export function WorkspacePaneBody({ sessionId, panel, team, registry = defaultSlots, readOnly = false, visible = true, terminalFocusNonce = 0, onConsumeTerminalFocus = null, taskScope = null, fileControls = null }) {
   const { actions, chat: feed } = team
+  const request = taskScope?.request ?? call
+  const canList = !taskScope || taskScope.can('workspace-list')
+  const canRead = !taskScope || taskScope.can('workspace-read')
+  const canWatch = !taskScope || taskScope.can('workspace-watch')
+  const canChanges = !taskScope || taskScope.can('workspace-changes')
   const [fileStates, setFileStates] = useState({})
   const fileStatesRef = useRef(fileStates)
   fileStatesRef.current = fileStates
@@ -1454,13 +1502,15 @@ export function WorkspacePaneBody({ sessionId, panel, team, registry = defaultSl
   const pluginEntries = useSlotEntries(registry, RIGHT_PANE_TAB_SLOT)
   const fileReqsRef = useRef(new Map())
   const loadedKeysRef = useRef(new Map())
+  const projectRefreshNonce = fileControls?.refreshNonce ?? 0
+  const prevProjectRefresh = useRef(projectRefreshNonce)
   const autoRefreshRef = useRef(autoRefresh)
   autoRefreshRef.current = autoRefresh
   const previewWatchRootRef = useRef('')
 
   const openIds = useMemo(() => openTabIds(panel), [panel])
   const openSet = useMemo(() => new Set(openIds), [openIds])
-  const previewEntries = useMemo(() => resolveOpenPreviews(panel), [panel])
+  const previewEntries = useMemo(() => (canRead ? resolveOpenPreviews(panel) : []), [panel, canRead])
   const previewEntriesRef = useRef(previewEntries)
   previewEntriesRef.current = previewEntries
   const changes = panel?.changes ?? null
@@ -1468,7 +1518,7 @@ export function WorkspacePaneBody({ sessionId, panel, team, registry = defaultSl
 
   const hasFiles = openSet.has('files')
   const hasChanges = openSet.has('changes') && Boolean(changes)
-  const hasTerminal = openSet.has('terminal')
+  const hasTerminal = !taskScope && openSet.has('terminal')
 
   const pluginTabs = useMemo(() => resolvePluginTabs(pluginEntries), [pluginEntries])
   const pluginById = useMemo(() => new Map(pluginTabs.map(tab => [tab.id, tab])), [pluginTabs])
@@ -1496,7 +1546,7 @@ export function WorkspacePaneBody({ sessionId, panel, team, registry = defaultSl
   }, [])
 
   const loadPreviewEntry = useCallback((entry, { silent = false, retry = false } = {}) => {
-    const reqId = (fileReqsRef.current.get(entry.id) ?? 0) + 1
+    const reqId = {}
     fileReqsRef.current.set(entry.id, reqId)
     const effectiveSessionId = entry.sessionId ?? sessionId
     const entryKey = `${effectiveSessionId ?? ''}:${entry.root ?? ''}:${entry.path}`
@@ -1515,7 +1565,7 @@ export function WorkspacePaneBody({ sessionId, panel, team, registry = defaultSl
       }))
     }
     const expectedRoot = !retry && entry.root ? entry.root : undefined
-    void call('workspace-read', { sessionId: effectiveSessionId, path: entry.path, ...(expectedRoot ? { expectedRoot } : {}) })
+    void request('workspace-read', { sessionId: effectiveSessionId, path: entry.path, ...(expectedRoot ? { expectedRoot } : {}) })
       .then((res) => {
         if (fileReqsRef.current.get(entry.id) !== reqId) return
         if (res?.kind === 'dir') {
@@ -1537,7 +1587,7 @@ export function WorkspacePaneBody({ sessionId, panel, team, registry = defaultSl
       })
       .catch((failure) => {
         if (fileReqsRef.current.get(entry.id) !== reqId) return
-        if (failure?.code === 'bot/refused' && entry.fallback !== null) {
+        if (!taskScope && failure?.code === 'bot/refused' && entry.fallback !== null) {
           void Promise.resolve().then(() => entry.fallback()).catch(() => {
             actions.notice?.(t('Could not save this file'))
           })
@@ -1556,12 +1606,16 @@ export function WorkspacePaneBody({ sessionId, panel, team, registry = defaultSl
           },
         }))
       })
-  }, [sessionId, actions])
+  }, [sessionId, actions, taskScope, request])
+  useLayoutEffect(() => () => {
+    if (taskScope) fileReqsRef.current.clear()
+  }, [taskScope])
   const loadPreviewEntryRef = useRef(loadPreviewEntry)
   loadPreviewEntryRef.current = loadPreviewEntry
 
-  // Load newly opened or changed preview tabs, and prune closed preview tab state.
   useEffect(() => {
+    const refresh = prevProjectRefresh.current !== projectRefreshNonce
+    prevProjectRefresh.current = projectRefreshNonce
     const activeIds = new Set(previewEntries.map(entry => entry.id))
     for (const id of [...loadedKeysRef.current.keys()]) {
       if (!activeIds.has(id)) {
@@ -1579,11 +1633,11 @@ export function WorkspacePaneBody({ sessionId, panel, team, registry = defaultSl
     for (const entry of previewEntries) {
       const effectiveSessionId = entry.sessionId ?? sessionId
       const entryKey = `${effectiveSessionId ?? ''}:${entry.root ?? ''}:${entry.path}`
-      if (loadedKeysRef.current.get(entry.id) !== entryKey) {
+      if (refresh || loadedKeysRef.current.get(entry.id) !== entryKey) {
         loadPreviewEntry(entry, { silent: false, retry: false })
       }
     }
-  }, [previewEntries, sessionId, loadPreviewEntry])
+  }, [previewEntries, sessionId, loadPreviewEntry, projectRefreshNonce])
 
   // Watch the active preview tab's workspace so external edits show "Updated · Reload"
   // or auto-refresh silently when enabled, even if the Files tab is hidden or closed.
@@ -1597,7 +1651,7 @@ export function WorkspacePaneBody({ sessionId, panel, team, registry = defaultSl
     : ''
   const activePreviewWatchParent = parentRelDir(activePreviewRelPath)
   useEffect(() => {
-    if (!visible || !activePreviewId || !activePreviewPath) return undefined
+    if (!visible || !activePreviewId || !activePreviewPath || !canWatch) return undefined
     let alive = true
     let watchId = null
     let watchReq = 0
@@ -1616,15 +1670,15 @@ export function WorkspacePaneBody({ sessionId, panel, team, registry = defaultSl
       const req = ++watchReq
       const prevWatchId = watchId
       watchId = null
-      if (prevWatchId) void call('workspace-unwatch', { watchId: prevWatchId }).catch(() => {})
-      void call('workspace-watch', {
+      if (prevWatchId) void request('workspace-unwatch', { watchId: prevWatchId }).catch(() => {})
+      void request('workspace-watch', {
         sessionId: activePreviewSessionId,
         dirs,
         ...(activePreviewRoot ? { expectedRoot: activePreviewRoot } : {}),
       })
         .then((res) => {
           if (!alive || req !== watchReq) {
-            if (res?.watchId) void call('workspace-unwatch', { watchId: res.watchId }).catch(() => {})
+            if (res?.watchId) void request('workspace-unwatch', { watchId: res.watchId }).catch(() => {})
             return
           }
           watchId = res?.watchId ?? null
@@ -1644,7 +1698,7 @@ export function WorkspacePaneBody({ sessionId, panel, team, registry = defaultSl
       const prevState = fileStatesRef.current[entry.id]
       if (!prevState?.data || prevState.updated) return
       const effectiveSessionId = entry.sessionId ?? sessionId
-      void call('workspace-read', { sessionId: effectiveSessionId, path: entry.path })
+      void request('workspace-read', { sessionId: effectiveSessionId, path: entry.path })
         .then((res) => {
           if (!alive) return
           const latest = fileStatesRef.current[entry.id]
@@ -1678,6 +1732,9 @@ export function WorkspacePaneBody({ sessionId, panel, team, registry = defaultSl
           return
         }
         if (event !== 'workspace-changed') return
+        const ids = Array.isArray(data?.watchIds) ? data.watchIds : (data?.watchId ? [data.watchId] : [])
+        if (taskScope && !taskScope.owns(data)
+          && (data?.taskId || data?.environmentId || !watchId || !ids.includes(watchId))) return
         const entries = previewEntriesRef.current
         const states = fileStatesRef.current
         for (const entry of entries) {
@@ -1699,9 +1756,9 @@ export function WorkspacePaneBody({ sessionId, panel, team, registry = defaultSl
       alive = false
       watchReq += 1
       off()
-      if (watchId) void call('workspace-unwatch', { watchId }).catch(() => {})
+      if (watchId) void request('workspace-unwatch', { watchId }).catch(() => {})
     }
-  }, [visible, activePreviewId, activePreviewPath, activePreviewWatchParent, activePreviewSessionId, activePreviewRoot, sessionId, feed])
+  }, [visible, activePreviewId, activePreviewPath, activePreviewWatchParent, activePreviewSessionId, activePreviewRoot, sessionId, feed, canWatch, taskScope, request])
 
   // Lazily mount plugin tabs only once opened/activated, keep them mounted while open,
   // and unmount them as soon as their tab is closed or unregistered.
@@ -1755,16 +1812,18 @@ export function WorkspacePaneBody({ sessionId, panel, team, registry = defaultSl
   return h('div', { className: 'dsb-ws-body' },
     hasFiles
       ? h('div', { className: 'dsb-ws-pane', hidden: !visible || activeTab !== 'files' },
-        h(FileTree, {
+        canList ? h(FileTree, {
           sessionId,
           feed,
           actions,
+          taskScope,
+          fileControls,
           selectedPath: selectedFilePath,
           revealDir: panel?.revealDir ?? null,
           revealNonce: panel?.revealNonce ?? 0,
-          onOpenFile: openWorkspaceFile,
+          onOpenFile: canRead ? openWorkspaceFile : null,
           active: visible && activeTab === 'files',
-        }))
+        }) : h('div', { className: 'dsb-rp-empty', role: 'status' }, text('Files are unavailable for this task')))
       : null,
     previewEntries.map((entry) => {
       const state = fileStates[entry.id] ?? { data: null, loading: true, error: '', updated: false }
@@ -1789,26 +1848,22 @@ export function WorkspacePaneBody({ sessionId, panel, team, registry = defaultSl
     }),
     hasChanges
       ? h('div', { className: 'dsb-ws-pane', hidden: !visible || activeTab !== 'changes' },
-        h(ChangesReview, { changes, onOpenFile: openWorkspaceFile }))
+        canChanges ? h(ChangesReview, { changes, request, onOpenFile: canRead ? openWorkspaceFile : null })
+          : h('div', { className: 'dsb-rp-empty', role: 'status' }, text('Changes are unavailable for this task')))
       : null,
     hasTerminal
       ? h('div', { className: 'dsb-ws-pane', hidden: !visible || activeTab !== 'terminal' },
-        h(SlotErrorBoundary, {
-          slotName: 'workspace:terminal',
+        h(WorkspaceTerminalPane, {
           resetKey: `terminal:${sessionId ?? ''}`,
-          onError: () => { WorkspaceTerminal.reset?.() },
-        },
-        h(Suspense, { fallback: h('div', { className: 'dsb-rp-empty', role: 'status' }, t('Loading…')) },
-          h(WorkspaceTerminal, {
-            sessionId,
-            feed,
-            readOnly,
-            autoOpenNonce: terminalNonce,
-            onConsumeAutoOpenNonce: consumeAutoOpenNonce,
-            active: visible && activeTab === 'terminal',
-            focusNonce: terminalFocusNonce,
-            onConsumeFocusNonce: onConsumeTerminalFocus,
-          }))))
+          sessionId,
+          feed,
+          readOnly,
+          autoOpenNonce: terminalNonce,
+          onConsumeAutoOpenNonce: consumeAutoOpenNonce,
+          active: visible && activeTab === 'terminal',
+          focusNonce: terminalFocusNonce,
+          onConsumeFocusNonce: onConsumeTerminalFocus,
+        }))
       : null,
     mountedPlugins.map(plugin => h('div', {
       key: plugin.id,

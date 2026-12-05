@@ -1,9 +1,10 @@
 import { hostText, t } from './i18n.js'
 import { markNoted, noteClientError } from './diagnostics.js'
+import { TASK_SEND_CHANGED } from '../shared/task-send.js'
 
 const ROUTE = 'api/bot'
 // Refusals carry a message meant for the user, who sees it where they acted.
-const REFUSALS = new Set(['bot/refused', 'bot/invalid', 'bot/read-only', 'bot/not-found', 'bot/browser-off'])
+const REFUSALS = new Set(['bot/refused', 'bot/invalid', 'bot/read-only', 'bot/not-found', 'bot/browser-off', TASK_SEND_CHANGED])
 
 export const call = async (endpoint, payload, signal) => {
   let response

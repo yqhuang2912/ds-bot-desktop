@@ -522,9 +522,7 @@ test('SHELL_CSS uses container queries on narrow cards and responsive Segmented 
   assert.match(SHELL_CSS, /\.bt-seg\[data-layout=grid-3\]\{display:grid;grid-template-columns:repeat\(3,minmax\(0,1fr\)\)\}/)
   assert.match(SHELL_CSS, /\.bt-seg\[data-layout\] button\{[^}]*justify-content:safe center/)
   assert.doesNotMatch(SHELL_CSS, /\.bt-seg\.bt-permissions button\{/)
-  assert.match(SHELL_CSS, /\.bt-drop-list:not\(\[data-glide\]\)>\.bt-option:not\(\[aria-selected=true\]\):hover\{background:var\(--bt-hover\)\}/)
-  assert.match(SHELL_CSS, /\.bt-drop-list\{[^}]*overflow:hidden;isolation:isolate;contain:layout paint/)
-  assert.match(SHELL_CSS, /\.bt-palette-list>\.bt-thumb,\.bt-drop-list>\.bt-thumb\{[^}]*will-change:transform/)
+  assert.match(SHELL_CSS, /\.bt-palette-list>\.bt-thumb\{[^}]*will-change:transform/)
 })
 
 test('useGlide QUICK_EDGES keeps equal-height list thumbs steady without overshoot or mid-flight inversion', () => {

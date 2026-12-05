@@ -4,6 +4,7 @@ import { chatOfSession } from '../../../ds-bot/src/client/draft-keep.js'
 import { t } from '../../../ds-bot/src/client/i18n.js'
 import { currentPart } from '../../../ds-bot/src/client/text.js'
 import { TextSelectionAction } from '../../../ds-bot/src/client/text-annotation.js'
+import { taskRoomIssue } from '../../../ds-bot/src/shared/task-room.js'
 import { Transcript, adaptRoomItem, adaptRoomItems, mergeIncrementalItems, mergeLatestPage } from './chat-transcript.js'
 import {
   ComposerArea,
@@ -226,7 +227,7 @@ const TextSelectionOverlay = memo(function TextSelectionOverlay({ sessionId, con
 // One conversation in the main view, split into `Transcript` (subscribes to the live
 // streaming session log) and `ComposerArea` (composer, docks, and queue, isolated from
 // streaming frames so streaming tokens never re-render the input or docks).
-export function Chat({ sessionId, team, registry, classic = false, onViewingSubagentChange }) {
+export function Chat({ sessionId, team, registry, classic = false, workspaceUnavailable = false, workspaceUninitialized = false, onViewingSubagentChange }) {
   const { actions, hooks, chat: feed } = team
   const roster = hooks.useRoster(value => value)
   const bot = roster.byId[sessionId]
@@ -365,6 +366,7 @@ export function Chat({ sessionId, team, registry, classic = false, onViewingSuba
 
   // Shown at once: the message can arrive on the follow/feed before the request returns.
   const send = useCallback(async (text, items = [], options = {}) => {
+    const taskSend = actions.captureTaskSend?.(activeSessionId)
     transcriptRef.current?.followBottom?.()
     const myGen = sendGen.current
     const sendMode = options?.mode === 'steer' ? 'steer' : (options?.mode === 'queue' ? 'queue' : undefined)
@@ -398,9 +400,10 @@ export function Chat({ sessionId, team, registry, classic = false, onViewingSuba
       })
       if (!forceReupload) lastHadPreStaged = hadPreStaged
       const sendOpts = {
+        ...(taskSend ? { taskSend } : {}),
         ...(imageIds.length > 0 ? { images: imageIds } : {}),
         ...(fileIds.length > 0 ? { files: fileIds } : {}),
-        ...(sendMode === 'steer' ? { mode: 'steer' } : {}),
+        ...(sendMode ? { mode: sendMode } : {}),
       }
       if (Object.keys(sendOpts).length > 0) {
         await actions.send(activeSessionId, text, sendOpts)
@@ -448,7 +451,8 @@ export function Chat({ sessionId, team, registry, classic = false, onViewingSuba
   // Only lock the composer while waiting for an initial model assignment (no model set yet).
   // Once a Bot has a model (even if kickoff was held after a blocking failure), keep input editable.
   const waitingForModel = bot?.waiting === true && !bot?.model
-  const locked = waitingForModel || readOnly
+  const taskIssue = taskRoomIssue(room, id => roster.byId[id])
+  const locked = waitingForModel || readOnly || Boolean(taskIssue) || workspaceUnavailable
   const useSessionQueues = hooks.useSessionQueues ?? NO_OBJ_HOOK
 
   // Once an optimistic message lands in the live Queue Dock, drop its faded pending bubble
@@ -573,6 +577,9 @@ export function Chat({ sessionId, team, registry, classic = false, onViewingSuba
     name,
     locked,
     waitingForModel,
+    taskIssue,
+    workspaceUnavailable, workspaceUninitialized,
+    roomId,
     readOnly,
     viewingSubagent,
     dmWriting,

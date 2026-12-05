@@ -935,6 +935,9 @@ export class LocalAgentAdapter extends LlmAdapter {
     }
     const sessionId = options.sessionId
     if (sessionId === undefined) throw new LlmError('a local agent request needs a session', 'INVALID_REQUEST')
+    if (this.deps.isSshTaskSession?.(sessionId)) {
+      throw new LlmError('Local agent CLIs are unavailable in SSH tasks', 'INVALID_REQUEST')
+    }
     const preset = this.deps.presetFor(sessionId)
     const live = await this.liveFor(options, preset)
 

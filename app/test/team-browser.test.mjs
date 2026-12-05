@@ -539,7 +539,7 @@ test('paintMode syncs data-ds-dark-theme and html[data-ds-theme-source] for Elec
   assert.match(indexHtml, /img-src 'self' data: blob: https: http:\/\/127\.0\.0\.1:\* http:\/\/localhost:\*/)
 })
 
-test('setSurface clears stale shown in read-only Classic mode, reports errors, closes deleted-bot panel, and scopes stopAgent', async () => {
+test('setSurface clears stale chats without provisioning Classic, and deleted Bots close the panel', async () => {
   const calls = []
   let botsList = [{ id: 'b1', name: 'Alpha', sessionId: 'b1', parts: ['b1'] }]
   let rosterRevision = 1
@@ -584,15 +584,21 @@ test('setSurface clears stale shown in read-only Classic mode, reports errors, c
     assert.equal(readHook(team.hooks.useSurface).mode, 'agent')
     assert.equal(readHook(team.hooks.useShown), null)
 
-    // Writable switch when add-agent rejects reports error through toast instead of throwing unhandled rejection.
+    // Switching to Classic is navigation. Only its explicit session command creates an Agent.
     readOnly = null
     rosterRevision = 2
     await team.actions.refreshLocale()
     await team.actions.setSurface('bot')
     assert.equal(readHook(team.hooks.useShown), 'b1')
+    await team.actions.createClassicSession()
+    await team.actions.addAgent()
+    await team.actions.newAgentSession('absent')
+    assert.equal(calls.filter(([endpoint]) => endpoint === 'add-agent' || endpoint === 'agent-session').length, 0)
     await team.actions.setSurface('agent')
     assert.equal(readHook(team.hooks.useShown), null)
-    assert.ok(readHook(team.hooks.useUi).toast, 'failed addAgent surfaces error toast')
+    assert.equal(calls.filter(([endpoint]) => endpoint === 'add-agent').length, 0)
+    await assert.rejects(team.actions.createClassicSession(), /host refused/)
+    assert.equal(calls.filter(([endpoint]) => endpoint === 'add-agent').length, 1)
 
     // Deleting a Bot while right panel is open on its details/browser without workspace tabs closes the panel.
     await team.actions.setSurface('bot')
@@ -883,6 +889,112 @@ test('sidebar toggles cleanly between shown and 0px hidden, persists width, and 
   assert.doesNotMatch(macosCss, /\.bt-title-toggle|\.bt-leftcol/)
 })
 
+test('task file and changes deep links reopen the side panel without changing the terminal or other tasks', async () => {
+  const { sandbox, exports, readHook } = createHarness()
+  sandbox.__testCall = async (endpoint) => endpoint === 'state' ? {
+    revision: 1,
+    mainBotId: 'b1',
+    bots: [{ id: 'b1', name: 'Alpha', sessions: ['b1'] }],
+    rooms: ['task-a', 'task-b'].map(id => ({
+      id, name: id, taskGroup: true, members: ['b1'], admin: 'b1',
+    })),
+    agents: [],
+  } : {}
+  const team = exports.createTeam()
+  const stop = team.start()
+  const panel = taskId => readHook(team.hooks.useUi).taskPanels?.[taskId]
+  try {
+    await tick()
+    team.actions.openSession('task-a')
+    team.actions.toggleTaskTerminal('task-a', { focus: false })
+    team.actions.updateTaskPanel('task-a', prev => ({ ...prev, workbenchOpen: false }))
+    assert.equal(panel('task-a').workbenchOpen, false)
+    assert.equal(panel('task-a').terminalFocusNonce, 0)
+    assert.equal(panel('task-a').terminalOpen, true)
+
+    team.actions.openFile({ sessionId: 'task-a', path: 'example.txt', line: 4 })
+    const preview = panel('task-a').tab
+    assert.equal(panel('task-a').previews[preview].line, 4)
+    assert.equal(panel('task-a').workbenchOpen, true)
+    assert.equal(panel('task-a').terminalOpen, true)
+
+    team.actions.openSession('task-b')
+    team.actions.openFiles()
+    assert.deepEqual(plain(panel('task-b').tabs), ['files'])
+    assert.equal(panel('task-b').terminalOpen, undefined)
+    team.actions.openFile({ sessionId: 'task-a', path: 'other.txt' })
+    assert.deepEqual(plain(panel('task-b').tabs), ['files'])
+
+    team.actions.openSession('task-a')
+    assert.equal(panel('task-a').tab, preview)
+    assert.equal(panel('task-a').terminalOpen, true)
+    team.actions.openFiles()
+    assert.equal(panel('task-a').tab, 'files')
+    assert.equal(panel('task-a').previews[preview].path, 'example.txt')
+    team.actions.updateTaskPanel('task-a', prev => ({ ...prev, workbenchOpen: false }))
+    await team.actions.openChanges({ sessionId: 'task-a', seq: 5 })
+    assert.equal(panel('task-a').tab, 'changes')
+    assert.equal(panel('task-a').workbenchOpen, true)
+    assert.equal(panel('task-a').terminalOpen, true)
+
+    team.actions.updateTaskPanel('task-a', prev => ({ ...prev, workbenchOpen: false }))
+    team.actions.toggleTaskTerminal('task-a', { forceOpen: true })
+    assert.equal(panel('task-a').workbenchOpen, true)
+    assert.equal(panel('task-a').terminalOpen, true)
+    assert.equal(panel('task-a').tab, 'changes')
+    team.actions.toggleTaskTerminal('task-a', { focus: false })
+    assert.equal(panel('task-a').terminalOpen, false)
+    assert.equal(panel('task-a').workbenchOpen, true)
+
+    team.actions.updateTaskPanel('task-a', prev => ({ ...prev, workbenchOpen: false }))
+    team.actions.setRightPanelTab('terminal')
+    assert.equal(panel('task-a').workbenchOpen, true)
+    assert.equal(panel('task-a').terminalOpen, true)
+    assert.ok(panel('task-a').terminalNonce > 0)
+    assert.equal(panel('task-a').tab, 'changes')
+
+    team.actions.updateTaskPanel('task-a', prev => ({ ...prev, workbenchOpen: false }))
+    const previousNonce = panel('task-a').terminalNonce
+    team.actions.newTerminal()
+    assert.equal(panel('task-a').workbenchOpen, true)
+    assert.equal(panel('task-a').terminalOpen, true)
+    assert.ok(panel('task-a').terminalNonce > previousNonce)
+    assert.equal(panel('task-a').tab, 'changes')
+    assert.equal(panel('task-b').terminalOpen, undefined)
+  } finally {
+    stop()
+  }
+})
+
+test('task binding refuses a pending approval without affecting another task', async () => {
+  const { sandbox, exports } = createHarness()
+  const requested = []
+  sandbox.__testCall = async (endpoint, body) => {
+    if (endpoint === 'state') return {
+      revision: 1,
+      bots: [{ id: 'b1', name: 'Alpha', sessions: ['b1'] }],
+      rooms: ['task-a', 'task-b'].map(id => ({
+        id, name: id, taskGroup: true, members: ['b1'], admin: 'b1',
+      })),
+      work: { approvals: [{ id: 'approval-1', botId: 'b1', roomId: 'task-b' }] },
+    }
+    if (endpoint === 'update-room') requested.push(body.id)
+    return {}
+  }
+  const team = exports.createTeam()
+  const stop = team.start()
+  try {
+    await tick()
+    assert.throws(() => team.actions.assertTaskBindingAvailable('task-b'), { code: 'bot/busy' })
+    await assert.rejects(team.actions.updateRoom('task-b', { workDir: '/other' }), { code: 'bot/busy' })
+    await team.actions.updateRoom('task-a', { workDir: '/other' })
+    await team.actions.updateRoom('task-b', { name: 'Renamed' })
+    assert.deepEqual(requested, ['task-a', 'task-b'])
+  } finally {
+    stop()
+  }
+})
+
 test('App unmounts .dsb-mobile-menu while narrow drawer is open and restores focus only on dismiss', async () => {
   const appStubs = {
     'characters.js': 'export const maskOf = () => ""',
@@ -917,6 +1029,7 @@ test('App unmounts .dsb-mobile-menu while narrow drawer is open and restores foc
     'shortcuts-model.js': 'export const SHORTCUT_BY_ID = {}; export const isCommandAvailable = () => false; export const isShortcutRecording = () => false; export const shortcutsStore = { getSnapshot: () => ({}), subscribe: () => () => {} }; export const visibleClassicSessions = () => []; export const visibleSidebarTargets = () => globalThis.__testSidebarTargets ?? []',
     'sidebar-slots.js': 'export const useSidebarPanel = (_registry, id) => globalThis.__testSidebarPanels?.get(id); export const SidebarFooterActions = () => null; export const SidebarMainPanel = () => null; export const SidebarSlotRows = () => null',
     'slots.js': 'export const RIGHT_PANE_TAB_SLOT = "rp"; export const ShellOverlayHost = () => null; export const slots = {}; export const useSlotEntries = () => []',
+    'task-workbench.js': 'export const TaskWorkbench = () => null',
     'team.js': 'export const createTeam = () => globalThis.__testTeam',
     'window-title.js': 'export const conversationTitleOf = () => ""; export const useWindowTitle = () => {}',
   }
@@ -1023,13 +1136,14 @@ test('App unmounts .dsb-mobile-menu while narrow drawer is open and restores foc
       setSidebarPref() {},
       setSidebarWidth() {},
       setLeftDrawer() {},
+      setTaskWorkspaceScope() {},
       toggleLeftHidden() {},
       openSession(id) { shownId = id },
       openAgent() {},
       openInbox() { inboxOpens += 1 },
       openSettings() { settingsOpens += 1 },
       selectPanel() {},
-      openNewChat() {},
+      openNewTask() {},
       openPalette() {},
       openAgentSession() {},
       newAgentSession() {},

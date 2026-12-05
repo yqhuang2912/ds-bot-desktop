@@ -6,19 +6,15 @@ import { botPendingOf, dmMarkState, lastTurnFailed, latestTurnOf, useBotApproval
 import { GlobeIcon, Favicon, PanelClose, PanelMenu, menuItemFor } from './browser-pane.js'
 import { browserPaneMode } from './browser-plugin-mode.js'
 import { drawerMenuKeys } from './side-model.js'
-import { BotSettingsForm, InlineText } from './bot-settings.js'
 import { GroupSettingsForm, GroupTodos, ROOM_MODES, memberManagerLabel, roomSubtitle, shownMode } from './group-settings.js'
-import { ModelMenu, modelOf } from './model-menu.js'
-import { FolderMenu } from './folder-menu.js'
 import { MemoryRow } from './memory-panel.js'
 import { ScheduleSummary } from './schedules.js'
 import { useGlide, useMorph } from './motion.js'
 import { MemberApprovals, MemberState, StopMemberWork, StopRoomWork, useMemberWork, workState } from './member-status.js'
 import { canSetGoal, goalView, hasGoalAdmin } from './goal.js'
-import { PermissionPicker, presetDanger, presetName } from './permission-picker.js'
+import { presetDanger, presetName } from './permission-picker.js'
 import { TaskBoard, useRoomDelegations } from './task-board.js'
 import { DetailsTaskList, isActiveTask, taskCountsOf, tasksForChat } from './bot-tasks.js'
-import { BotConnectors } from './connectors.js'
 import { ComputerView } from './computer.js'
 import { useEscape } from './overlay-hooks.js'
 import { t } from './i18n.js'
@@ -28,16 +24,6 @@ const TAB_LABELS = { details: 'Details', tasks: 'Tasks', browser: 'Browser', com
 const hostOf = (url) => { try { return new URL(url).hostname.replace(/^www\./, '') } catch { return '' } }
 const shortUrl = url => String(url ?? '').replace(/^https?:\/\//i, '').replace(/^www\./i, '').replace(/\/$/, '')
 const EMPTY_TABS = { ids: [], active: null }
-
-// The Bot's permission preset, from the presets DeepSeek Harness offers.
-function PermissionRow({ bot, roster, actions, run }) {
-  const catalog = roster.permissions
-  if (!catalog?.options?.length) return null
-  return h('div', { className: 'bt-drawer-permission' },
-    h('div', { className: 'bt-section-title' }, t('Permissions')),
-    // A Bot without its own preset may run on another one set in DSH, so its first pick always applies.
-    h(PermissionPicker, { catalog, saved: bot.permission ?? catalog.defaultPreset, repick: bot.permission === undefined, wide: true, onPick: permission => run(actions.updateBot(bot.id, { permission })) }))
-}
 
 // The current part's turns, speed, cache hits and context, refreshed when a turn starts or ends.
 export function RunStats({ bot, part, running, actions }) {
@@ -107,49 +93,15 @@ function BrowserCards({ bot, sessionId, roster, actions, useBrowserTabs, useBrow
     h('button', { type: 'button', className: 'bt-bcard-new', style: { animationDelay: `${state.ids.length * 30}ms` }, onClick: () => actions.browserNewTab(sessionId) }, h(PlusIcon), t('New tab')))
 }
 
-// A saved value shows as soon as it is typed and until the host has answered, so the
-// old text does not flash back between the blur and the roster update. `save` returns
-// the promise of the save.
-function useSaved(value, save) {
-  const [pending, setPending] = useState(null)
-  const commit = (next) => {
-    setPending({ next })
-    return Promise.resolve(save(next)).then(
-      (ok) => { setPending(null); return ok },
-      () => { setPending(null); return false },
-    )
-  }
-  return [pending ? pending.next : value, commit]
-}
-
-// The Bot's label under its name, a field that reads as plain text until it is hovered.
-function BotLabel({ bot, actions, run }) {
-  const [role, save] = useSaved(bot.role ?? '', next => run(actions.updateBot(bot.id, { role: next })))
-  return h(InlineText, { label: t('Label'), value: role, placeholder: t('Add a label'), maxLength: 24, className: 'bt-drawer-role-input', onSave: save })
-}
-
-// About: a Bot's instructions or a group's notice in the overview, folded to five lines.
-// With `onSave` the Bot's text is edited in place: a click turns it into a field, and an
-// empty one is a field already.
-function About({ text, title = 'About', label, placeholder, onSave }) {
+function About({ text, title = 'About' }) {
   const [open, setOpen] = useState(false)
-  const [editing, setEditing] = useState(false)
-  const [shown, save] = useSaved(text, next => onSave(next))
-  const long = shown.split('\n').length > 5 || shown.length > 240
+  const long = text.split('\n').length > 5 || text.length > 240
   const body = useRef(null)
   useMorph(body, open)
-  const field = onSave !== undefined && (editing || shown === '')
-  // A click that ends a text selection is a copy, not an edit.
-  const edit = () => { if (!window.getSelection?.()?.toString()) setEditing(true) }
   return h('div', null,
     h('div', { className: 'bt-section-title' }, t(title)),
-    field
-      ? h(InlineText, { label, value: shown, multiline: true, placeholder, autoFocus: editing, className: 'bt-input bt-input-area', onSave: save, onDone: () => setEditing(false) })
-      : h('div', {
-          ref: body, className: 'bt-about', 'data-open': open || undefined,
-          ...(onSave ? { role: 'button', tabIndex: 0, title: t('Edit'), 'data-editable': '', onClick: edit, onKeyDown: (event) => { if (event.key === 'Enter' || event.key === ' ') { event.preventDefault(); setEditing(true) } } } : {}),
-        }, shown),
-    long && !field ? h('button', { type: 'button', className: 'bt-more', onClick: () => setOpen(value => !value) }, open ? t('Show less') : t('Show more')) : null)
+    h('div', { ref: body, className: 'bt-about', 'data-open': open || undefined }, text),
+    long ? h('button', { type: 'button', className: 'bt-more', onClick: () => setOpen(value => !value) }, open ? t('Show less') : t('Show more')) : null)
 }
 
 // A group's face in its details: its first members side by side, each on a disc that
@@ -241,10 +193,10 @@ export function DetailsDrawer({ sessionId, startRenaming, startTab, hasStrip, ba
       : 'details',
   )
   const room = roster.roomsById[sessionId]
-  // The info pane swaps its overview for the Bot or group settings view in place.
-  const [view, setView] = useState(startTab === 'settings' && (owner || room) ? 'settings' : 'overview')
-  const [editing, setEditing] = useState(Boolean(startRenaming && (roster.byId[sessionId] || roster.roomsById[sessionId])))
-  const [draftName, setDraftName] = useState(roster.byId[sessionId]?.name ?? (roster.roomsById[sessionId]?.named ? roster.roomsById[sessionId].name : ''))
+  const [view, setView] = useState(startTab === 'settings' && room ? 'settings' : 'overview')
+  const canRename = Boolean(room && !roster.readOnly)
+  const [editing, setEditing] = useState(Boolean(startRenaming && canRename))
+  const [draftName, setDraftName] = useState(room?.named ? room.name : '')
   const cancellingRename = useRef(false)
   const cancelRename = () => { cancellingRename.current = true; setEditing(false) }
   useEscape(cancelRename, editing)
@@ -291,14 +243,14 @@ export function DetailsDrawer({ sessionId, startRenaming, startTab, hasStrip, ba
     .then(() => { setError(''); return true })
     .catch(failure => { setError(failure?.message ?? String(failure)); return false })
   const errorLine = error ? h('div', { className: 'bt-error', role: 'alert', style: { padding: 0 } }, error) : null
-  if ((bot || room) && view === 'settings') {
+  if (room && view === 'settings') {
     return [
       h('div', { key: 'head', className: 'bt-subhead', 'data-move': move, 'data-window-drag': !hasStrip || undefined },
         h('button', { type: 'button', className: 'bt-icon-btn', 'aria-label': t('Back to details'), onClick: () => setView('overview') }, h(ChevronLeftIcon)),
-        h('span', { className: 'bt-subhead-title' }, bot ? t('Settings') : t('Group settings')),
+        h('span', { className: 'bt-subhead-title' }, t('Group settings')),
         hasStrip ? null : h(PanelClose, { className: 'bt-icon-btn', label: t('Close details'), backToChat, onClick: close })),
       h('div', { key: 'set-body', className: 'bt-drawer-body bt-set-body', 'data-move': move }, errorLine,
-        bot ? h(BotSettingsForm, { bot, roster, actions, run }) : h(GroupSettingsForm, { room, roster, actions, run, onDeleted: close })),
+        h(GroupSettingsForm, { room, roster, actions, run, onDeleted: close })),
     ]
   }
   // The `+` button opens Browser, a new side chat, and workspace tabs; it hides
@@ -311,7 +263,7 @@ export function DetailsDrawer({ sessionId, startRenaming, startTab, hasStrip, ba
     canFiles: actions.canOpenFiles?.() === true,
   }).map(key => menuItemFor(key, actions, sessionId))
   const top = h('div', { className: 'bt-drawer-top', 'data-move': side, 'data-window-drag': !hasStrip || undefined },
-    bot || room ? h('button', { type: 'button', className: 'bt-round', 'aria-label': bot ? t('Edit Bot') : t('Group settings'), title: bot ? t('Edit Bot') : t('Group settings'), 'data-info-row': 'settings', onClick: () => setView('settings') }, h(GearIcon)) : null,
+    bot || room ? h('button', { type: 'button', className: 'bt-round', 'aria-label': bot ? t('Edit Bot') : t('Group settings'), title: bot ? t('Edit Bot') : t('Group settings'), 'data-info-row': 'settings', onClick: () => (bot ? actions.openSettings('bots', bot.id) : setView('settings')) }, h(GearIcon)) : null,
     more.length > 0 ? h('span', { 'data-info-row': 'more' }, h(PanelMenu, { items: more, className: 'bt-round', 'aria-label': t('New tab') })) : null,
     hasStrip ? null : h(PanelClose, { className: 'bt-round', label: t('Close details'), backToChat, onClick: close }))
   if (!bot && !room) {
@@ -323,20 +275,19 @@ export function DetailsDrawer({ sessionId, startRenaming, startTab, hasStrip, ba
     if (cancellingRename.current) { cancellingRename.current = false; return }
     setEditing(false)
     const next = draftName.trim()
-    if (next === current || (room && !room.named && next === '')) return
-    if (bot && next) await run(actions.updateBot(bot.id, { name: next }))
+    if (!canRename || next === current || (!room.named && next === '')) return
     // An empty group name goes back to naming the group after its members.
-    if (room) await run(actions.updateRoom(room.id, { name: next }))
+    await run(actions.updateRoom(room.id, { name: next }))
   }
-  const subtitle = bot ? undefined : roomSubtitle(room, roster)
+  const subtitle = bot ? bot.role : roomSubtitle(room, roster)
   return [h(Fragment, { key: 'top' }, top),
     h('div', { key: 'id', className: 'bt-drawer-id', 'data-move': side },
       bot ? h(BotAvatar, { bot, size: 64, state: botMarkState, main: isMainBot, badge: false, gaze: true, pokeable: true })
         : h(MemberPile, { room, roster }),
-      editing
+      canRename && editing
         ? h('input', {
-            className: 'bt-drawer-name-input', autoFocus: true, value: draftName, 'aria-label': bot ? t('Bot name') : t('Group name'),
-            placeholder: room ? t('Name after members') : undefined,
+            className: 'bt-drawer-name-input', autoFocus: true, value: draftName, 'aria-label': t('Group name'),
+            placeholder: t('Name after members'),
             onChange: event => setDraftName(event.target.value), onBlur: saveName,
             onKeyDown: (event) => {
               if (event.key === 'Enter' && !event.nativeEvent?.isComposing && event.keyCode !== 229) void saveName()
@@ -348,12 +299,10 @@ export function DetailsDrawer({ sessionId, startRenaming, startTab, hasStrip, ba
               }
             },
           })
-        : h('button', { type: 'button', className: 'bt-drawer-name', 'aria-label': t('Rename {name}', { name: current }), title: t('Rename'), onClick: () => { cancellingRename.current = false; setDraftName(room && !room.named ? '' : current); setEditing(true) } }, current),
-      bot
-        ? (roster.readOnly
-            ? (bot.role ? h('span', { className: 'bt-drawer-role' }, bot.role) : null)
-            : h(BotLabel, { key: `role:${bot.id}`, bot, actions, run }))
-        : subtitle ? h('span', { className: 'bt-drawer-role' }, subtitle) : null),
+        : canRename
+          ? h('button', { type: 'button', className: 'bt-drawer-name', 'aria-label': t('Rename {name}', { name: current }), title: t('Rename'), onClick: () => { cancellingRename.current = false; setDraftName(room.named ? current : ''); setEditing(true) } }, current)
+          : h('span', { className: 'bt-drawer-name' }, current),
+      subtitle ? h('span', { className: 'bt-drawer-role' }, subtitle) : null),
     tabs.length > 1 ? h('div', { key: 'tabs', ref: glide.box, className: 'bt-tabs', role: 'tablist', 'data-move': side },
       h('span', { ref: glide.thumb, className: 'bt-thumb', 'aria-hidden': true }),
       tabs.map(key => h('button', { key, type: 'button', role: 'tab', className: 'bt-tab', 'aria-selected': activeTab === key, onClick: () => setTab(key) },
@@ -366,22 +315,7 @@ export function DetailsDrawer({ sessionId, startRenaming, startTab, hasStrip, ba
       bot && activeTab === 'computer' ? h(ComputerView, { bot, actions, hooks: { useComputer } }) : null,
       bot && activeTab === 'details' ? [
         h(RunStats, { key: 'stats', bot, part, running, actions }),
-        h('div', { key: 'model', className: 'bt-drawer-model' },
-          h('div', { className: 'bt-section-title' }, t('Model')),
-          h(ModelMenu, { bot, roster, actions, run, wide: true, inline: true }),
-          modelOf(bot, roster) ? null : h('div', { className: 'bt-note' }, t('Pick a model and {name} can start.', { name: bot.name })),
-        ),
-        h(PermissionRow, { key: 'permission', bot, roster, actions, run }),
-        h(BotConnectors, { key: 'connectors', bot, roster, actions, run }),
-        h('div', { key: 'folder', className: 'bt-drawer-model' },
-          h('div', { className: 'bt-section-title' }, t('Working folder')),
-          h(FolderMenu, { value: bot.workDir, actions, run, wide: true, onPick: workDir => run(actions.updateBot(bot.id, { workDir })) })),
-        roster.readOnly
-          ? (bot.instructions ? h(About, { key: `about:${bot.id}`, text: bot.instructions }) : null)
-          : h(About, {
-              key: `about:${bot.id}`, text: bot.instructions ?? '', label: t('Instructions'), placeholder: t('What this Bot is responsible for…'),
-              onSave: instructions => run(actions.updateBot(bot.id, { instructions })),
-            }),
+        bot.instructions ? h(About, { key: `about:${bot.id}`, text: bot.instructions }) : null,
         roster.memory === false ? null : h(MemoryRow, { key: 'memory', owner: { id: bot.id, name: bot.name }, actions }),
         usage ? h('div', { key: 'usage' }, h('div', { className: 'bt-section-title' }, t('Usage')),
           h('div', { className: 'bt-kv' }, h('span', null, bot.name), h('span', null, usage))) : null,

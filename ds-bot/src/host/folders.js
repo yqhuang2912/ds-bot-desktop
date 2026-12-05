@@ -23,17 +23,25 @@ export const expandHome = text => (text === '~' ? homedir() : /^~[\\/]/.test(tex
 // its own: a blank value counts as unset.
 export const dshHomeOf = value => resolve(expandHome(value?.trim() ? value : join(homedir(), '.dsh')))
 
+export const isLocalTask = (rt, room) => room?.taskGroup === true
+  && (rt.taskWorkbenchConnection?.(room) ?? room.workbenchConnection ?? 'local') === 'local'
+
 export function install(rt) {
   const { ctx, state } = rt
 
   const teamFolder = () => ctx.workspaceRegistry.get?.(state.workspaceId)?.path
   // The desktop app names the folder the user chose for the Bots' files.
   const defaultTeamFolder = () => rt.config.workspace ?? (process.env.DS_BOT_WORKSPACE?.trim() || join(rt.home, 'workspace'))
+  const localTaskFolder = room => room.taskWorkspacePending ? undefined : room.workDir
+    ?? teamFolder() ?? (state.workspaceId ? undefined : resolve(defaultTeamFolder()))
   // A member's own pick inside one group, made with working_directory there: a path,
   // or null for the team workspace, which a missing entry would read as the Bot's
   // folder. A group's folder outranks it; without one the Bot's folder is the default.
   const workDirOf = ({ botId, roomId } = {}) => {
     const room = rt.roomOf(roomId)
+    if (room?.taskWorkspacePending) return undefined
+    if (room?.sshWorkbench) return rt.sshLocalDirectory()
+    if (isLocalTask(rt, room)) return localTaskFolder(room)
     if (room?.workDir !== undefined) return room.workDir
     if (room !== undefined && botId !== undefined && Object.hasOwn(room.memberDirs ?? {}, botId)) return room.memberDirs[botId] ?? undefined
     return rt.botOf(botId)?.workDir
@@ -68,6 +76,12 @@ export function install(rt) {
     const taskEntry = rt.taskBySession?.(id)?.task
     if (taskEntry?.workDir !== undefined) return taskEntry.workDir ?? teamFolder()
     return workDirOf({ botId: rt.selfOf?.(id), roomId: rt.groupOwners?.get(id)?.roomId ?? rt.taskOwners?.get(id)?.roomId }) ?? teamFolder()
+  }
+  const taskMemberAtRoot = async (session, root) => {
+    const cwd = session?.header?.cwd
+    if (cwd === undefined || await real(cwd) !== root) return false
+    const current = sessionFolder(session)
+    return current === cwd || (current !== undefined && await real(current) === root)
   }
   // The desktop app runs its own DSH and names the user's, which Bots must not write either.
   const dataRoots = () => [rt.dshHome, rt.home, process.env.DS_BOT_USER_DSH_HOME?.trim()].filter(Boolean)
@@ -148,7 +162,13 @@ export function install(rt) {
     const clash = await rt.privateClash(path)
     if (clash) throw new Error(`${text} is in or around the folder of ${clash.name}, a private Bot, so it cannot be the team workspace`)
     const workspace = await ctx.workspaceRegistry.resolveByPath(path) ?? await ctx.workspaceRegistry.create(path, 'DS Bot')
+    await Promise.all(Object.values(state.rooms ?? {}).filter(room => room.workDir === undefined && isLocalTask(rt, room))
+      .map(room => rt.recoverLegacyTaskInputs?.(room)))
+    const affected = Object.values(state.rooms ?? {}).filter(room => room.workDir === undefined
+      && (isLocalTask(rt, room) && localTaskFolder(room) !== path || rt.taskWorkspaceChanging?.(room.id)))
+    for (const room of affected) rt.assertTaskWorkspaceIdle(room)
     state.workspaceId = workspace.id
+    for (const room of affected) rt.invalidateLocalTaskSendEnvironment?.(room.id)
     await rt.save()
     return path
   }
@@ -282,5 +302,5 @@ export function install(rt) {
     }
   }
 
-  Object.assign(rt, { teamFolder, defaultTeamFolder, workDirOf, sessionFolder, isFolder, real, realBeyond, folderAt, cleanWorkDir, workFolder, guarded, inData, setTeamWorkspace, approveFolder, folderEndpoint })
+  Object.assign(rt, { teamFolder, defaultTeamFolder, localTaskFolder, workDirOf, sessionFolder, taskMemberAtRoot, isFolder, real, realBeyond, folderAt, cleanWorkDir, workFolder, guarded, inData, setTeamWorkspace, approveFolder, folderEndpoint })
 }
