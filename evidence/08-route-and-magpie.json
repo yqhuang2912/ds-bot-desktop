@@ -1,7 +1,7 @@
 {
   "appBase": "56dd2605144bcec341dc520cc1864ba34d7da697",
   "modelId": "deepseek-v4.1-flash",
-  "run": "/Users/mac021/workspace/university/ds-bot-collab/devconfig/step08-peer-mention/desktop-ZIQmVV",
+  "run": "desktop-ZIQmVV",
   "processes": [
     {
       "pid": 31824,

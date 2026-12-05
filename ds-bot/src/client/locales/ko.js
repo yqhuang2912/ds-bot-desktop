@@ -2540,6 +2540,7 @@ export const KO = {
   "Stop generating": "생성 중지",
   "Image": "이미지",
   "File too large (max {size})": "파일이 너무 큽니다 (최대 {size})",
+  "Attachments exceed the total limit of {size}": "첨부 파일의 총 크기가 한도 {size}을 초과합니다",
   "Lines {start}–{end} of {total}": "{start}–{end}행 / 총 {total}행",
   "{done} / {total}": "{done} / {total}",
   "Keyboard shortcuts": "키보드 단축키",

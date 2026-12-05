@@ -18,6 +18,7 @@ import { within } from './folders.js'
 import { readWorktree } from './workspace-git.js'
 import { createWorkspaceSearcher } from './workspace-search.js'
 import { isInjectedGitConfigEnvKey } from './git-config-env.js'
+import { taskWorkspaceProject } from './task-workspace-project.js'
 import { parseXlsxBuffer } from './xlsx-preview.js'
 
 const MAX_LIST_ENTRIES = 500
@@ -676,6 +677,10 @@ export function install(rt) {
     return room?.id === taskId && room?.taskGroup === true ? room : undefined
   }
   const taskConnection = room => rt.taskWorkbenchConnection?.(room) ?? room.workbenchConnection ?? 'local'
+  const localProject = ({ taskId, root }, managed) => {
+    const room = taskRoom(taskId)
+    return taskWorkspaceProject(room, root, managed ?? (room?.taskWorkspaceTargets?.local?.managed === true))
+  }
   const roomForSession = sessionId => rt.roomOf(sessionId) ?? rt.roomOf(
     rt.groupOwners?.get(sessionId)?.roomId ?? rt.taskOwners?.get(sessionId)?.roomId ?? rt.pastOwners?.get(sessionId)?.roomId,
   )
@@ -824,7 +829,7 @@ export function install(rt) {
         }
       } catch (error) {
         if (error.code !== 'EEXIST') throw error
-        if (!(await lstat(root)).isDirectory()) throw conflict()
+        if (!(await lstat(root)).isDirectory() || rootKeyOf(await realpath(root)) !== rootKeyOf(root)) throw conflict()
       }
       const place = await inspectTaskFolder(root)
       if ((await inspectTaskFolder(sharedRoot)).identity !== parent.identity) throw unavailable()
@@ -979,7 +984,8 @@ export function install(rt) {
     if (discover && body.candidateConnection !== undefined) return rt.taskWorkspacePlan(room, body.candidateConnection)
     if (room.taskWorkspacePending) {
       if (discover && body.environmentId === undefined && body.connection === undefined) {
-        return { status: 'uninitialized', taskId: room.id, connection: null, root: null, environmentId: null, terminalAllowed: false, capabilities: {} }
+        return { status: 'uninitialized', taskId: room.id, connection: null, root: null, environmentId: null,
+          ...taskWorkspaceProject(room, null), terminalAllowed: false, capabilities: {} }
       }
       rt.assertTaskWorkspaceInitialized(room)
     }
@@ -1418,11 +1424,13 @@ export function install(rt) {
     })
   }
 
-  async function describeTaskEnvironment({ root, terminalAllowed }, signal) {
+  async function describeTaskEnvironment(environment, signal, managed) {
+    const { root, terminalAllowed } = environment
     return {
       connection: 'local',
       status: 'ready',
       root,
+      ...localProject(environment, managed),
       terminalAllowed,
       git: await readWorktree(root, signal),
       capabilities: {
@@ -1506,6 +1514,7 @@ export function install(rt) {
       return {
         root: realRoot,
         rootName: basename(realRoot) || realRoot,
+        ...(environment ? localProject(environment) : {}),
         path: toPosixRel(realRoot, dirPath),
         entries: items,
         truncated,
@@ -1860,7 +1869,7 @@ export function install(rt) {
       if (environment) await resolveTaskEnvironment(scope)
       assertLaunchActive()
       const id = `term-${randomUUID()}`
-      const title = basename(cwd) || cwd
+      const title = environment ? localProject(environment).projectName : basename(cwd) || cwd
 
       const subprocess = ctx.get?.('subprocess')
       let record
@@ -2174,8 +2183,8 @@ export function install(rt) {
     initializeLocalTaskFolder,
     assertLocalTaskIdentity,
     prepareLocalTaskEnvironment,
-    describeLocalTaskEnvironment: async (environment, signal) => ({
-      ...await describeTaskEnvironment(environment, signal), ...taskScope(environment),
+    describeLocalTaskEnvironment: async (environment, signal, managed) => ({
+      ...await describeTaskEnvironment(environment, signal, managed), ...taskScope(environment),
     }),
   })
   rt.resolveLocalTaskRoot = async room => (await resolveTaskEnvironment({ taskId: room.id })).root

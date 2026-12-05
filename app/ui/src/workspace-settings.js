@@ -43,7 +43,7 @@ function RootForm({ currentRoot, readOnly, onDone, onCancel }) {
     event.preventDefault()
     if (!readOnly && root.trim()) void run(signal => call('workspace-root-save', { root: root.trim() }, signal), onDone)
   } },
-  h('label', null, text('Shared workspace root'),
+  h('label', null, text('Local workspace root'),
     h('input', { className: 'bt-input dsb-ws-path', value: root, autoFocus: true, required: true, disabled: busy || readOnly,
       onChange: event => setRoot(event.target.value), spellCheck: false })),
   folders.data?.picker === 'native' ? h('button', { type: 'button', className: 'bt-soft', disabled: busy || readOnly,
@@ -91,8 +91,12 @@ function ConnectionEditor({ entry, requireRoot, readOnly, onDone, onCancel }) {
   const field = (name, label, props = {}) => h('label', null, label,
     h('input', { className: 'bt-input', name, defaultValue: entry?.[name] ?? '', required: true, disabled: locked,
       autoComplete: 'off', spellCheck: false, ...props }))
+  const taskNames = (entry?.tasks ?? []).map(task => task.name).filter(Boolean)
   return h('form', { className: 'dsb-ws-form', onSubmit: save },
     h('h3', null, text(entry ? 'Edit SSH connection' : 'New SSH connection')),
+    occupied ? h('p', { className: 'bt-set-hint' }, text('In use by {tasks}', {
+      tasks: taskNames.length === entry.usageCount ? taskNames.join(', ') : text('{n} tasks', { n: entry.usageCount }),
+    })) : null,
     field('label', t('Name'), { autoFocus: true }),
     h('div', { className: 'dsb-ws-host-fields' },
       field('username', text('SSH user'), { readOnly: occupied }),
@@ -105,7 +109,6 @@ function ConnectionEditor({ entry, requireRoot, readOnly, onDone, onCancel }) {
       h('label', { className: 'dsb-ws-check' },
         h('input', { type: 'checkbox', name: 'terminalAllowed', defaultChecked: entry?.terminalAllowed ?? false, disabled: locked }),
         text('Allow terminal access'))),
-    occupied ? h('p', { className: 'bt-set-hint' }, text('In use by {tasks}', { tasks: (entry.tasks ?? []).map(task => task.name || task.id).join(', ') || entry.usageCount })) : null,
     h(Problem, { error }),
     h('footer', null,
       entry && !occupied ? h('button', { type: 'button', className: 'bt-soft dsb-ws-delete', disabled: locked,

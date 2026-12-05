@@ -693,7 +693,7 @@ test('the column draws its first mount in place and slides in lockstep without o
   assert.doesNotMatch(SHELL_CSS, /@keyframes bt-leftcol-in/)
   assert.doesNotMatch(SHELL_CSS, /\.bt-leftcol\[data-entering\]/)
   assert.doesNotMatch(SHELL_CSS, /\[class\*="_centerCol"\]\{[^}]*margin-left/)
-  assert.match(SHELL_CSS, /\.bt-leftcol\[data-leaving\]\{pointer-events:none\}/)
+  assert.match(SHELL_CSS, /\.bt-leftcol\[data-leaving\]\{[^}]*pointer-events:none(?:;|\})/)
 })
 
 test('slide spring keeps open .bt-pane pinned before first frame, settles cleanly on grip pointercancel, reconciles aborted drag widths, and stays flush with non-zero collapsedWidth', () => {

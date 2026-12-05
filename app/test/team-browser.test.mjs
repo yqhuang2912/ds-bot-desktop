@@ -995,7 +995,7 @@ test('task binding refuses a pending approval without affecting another task', a
   }
 })
 
-test('App unmounts .dsb-mobile-menu while narrow drawer is open and restores focus only on dismiss', async () => {
+test('App keeps the narrow drawer launcher anchored, inert while open, and restores focus on dismiss', async () => {
   const appStubs = {
     'characters.js': 'export const maskOf = () => ""',
     'enter-key.js': 'export const sendsOnEnter = () => true',
@@ -1241,28 +1241,32 @@ test('App unmounts .dsb-mobile-menu while narrow drawer is open and restores foc
     return tree
   }
 
-  // 1. Narrow closed: mobile menu button is mounted, scrim is absent.
   let tree = render()
   let menuBtn = findAll(tree, n => n.type === 'button' && n.props?.className === 'dsb-mobile-menu')
   assert.equal(menuBtn.length, 1)
   assert.equal(menuBtn[0].props['aria-expanded'], false)
-  assert.equal(findAll(tree, n => n.props?.className === 'dsb-drawer-scrim').length, 0)
+  assert.equal(menuBtn[0].props.inert, false)
+  assert.equal(findAll(tree, n => n.props?.className === 'dsb-drawer-scrim')[0].props['data-leaving'], true)
   assert.equal(focusCalls, 0)
 
-  // 2. Open drawer: mobile menu button unmounts so it cannot bleed through or trap tab focus.
   menuBtn[0].props.onClick()
   tree = render()
-  assert.equal(findAll(tree, n => n.type === 'button' && n.props?.className === 'dsb-mobile-menu').length, 0)
-  let scrim = findAll(tree, n => n.props?.className === 'dsb-drawer-scrim')
+  menuBtn = findAll(tree, n => n.type === 'button' && n.props?.className === 'dsb-mobile-menu')
+  assert.equal(menuBtn.length, 1)
+  assert.equal(menuBtn[0].props['aria-expanded'], true)
+  assert.equal(menuBtn[0].props.inert, true)
+  const scrim = findAll(tree, n => n.props?.className === 'dsb-drawer-scrim')
   assert.equal(scrim.length, 1)
+  assert.equal(scrim[0].props['data-leaving'], undefined)
 
-  // 3. Dismiss via scrim click: button remounts and restores keyboard focus.
   scrim[0].props.onClick()
   tree = render()
-  assert.equal(findAll(tree, n => n.type === 'button' && n.props?.className === 'dsb-mobile-menu').length, 1)
+  menuBtn = findAll(tree, n => n.type === 'button' && n.props?.className === 'dsb-mobile-menu')
+  assert.equal(menuBtn.length, 1)
+  assert.equal(menuBtn[0].props.inert, false)
+  assert.equal(findAll(tree, n => n.props?.className === 'dsb-drawer-scrim')[0].props['data-leaving'], true)
   assert.equal(focusCalls, 1)
 
-  // 4. Re-open and dismiss via Escape: button remounts and restores focus.
   findAll(tree, n => n.type === 'button' && n.props?.className === 'dsb-mobile-menu')[0].props.onClick()
   tree = render()
   assert.equal(typeof sandbox.__testEscape, 'function')
@@ -1329,7 +1333,7 @@ test('App unmounts .dsb-mobile-menu while narrow drawer is open and restores foc
   tree = render()
   findAll(tree, n => n.type === 'button' && n.props?.className === 'dsb-mobile-menu')[0].props.onClick()
   tree = render()
-  assert.equal(findAll(tree, n => n.type === 'button' && n.props?.className === 'dsb-mobile-menu').length, 0)
+  assert.equal(findAll(tree, n => n.type === 'button' && n.props?.className === 'dsb-mobile-menu')[0].props.inert, true)
   doc.activeElement = { closest: sel => sel.includes('.dsb-side') }
   findAll(tree, n => n.type?.name === 'ClassicSidebar')[0].props.actions.toggleSidebar()
   tree = render()
@@ -1340,7 +1344,7 @@ test('App unmounts .dsb-mobile-menu while narrow drawer is open and restores foc
   // holds focus must keep focus in the composer (never steal it to .dsb-mobile-menu).
   surfaceMode = 'bot'
   tree = render()
-  const composerEl = { closest: () => null }
+  const composerEl = { closest: selector => selector === '[data-bt-composer-input]' ? composerEl : null }
   doc.activeElement = composerEl
   sandbox.__testMatchShortcut = () => 'sidebar'
   const fireKey = () => {
@@ -1350,7 +1354,8 @@ test('App unmounts .dsb-mobile-menu while narrow drawer is open and restores foc
   }
   fireKey()
   tree = render()
-  assert.equal(findAll(tree, n => n.type === 'button' && n.props?.className === 'dsb-mobile-menu').length, 0)
+  assert.equal(findAll(tree, n => n.type === 'button' && n.props?.className === 'dsb-mobile-menu')[0].props.inert, true)
+  assert.equal(doc.activeElement, composerEl)
   fireKey()
   tree = render()
   assert.equal(findAll(tree, n => n.type === 'button' && n.props?.className === 'dsb-mobile-menu').length, 1)

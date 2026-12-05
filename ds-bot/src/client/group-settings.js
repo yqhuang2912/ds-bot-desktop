@@ -221,8 +221,8 @@ export function NewGroupForm({ roster, actions, onCreated, onCancel, sectionId, 
   const submitting = useRef(false)
   const candidates = roster.bots.filter(bot => bot.private !== true)
   const minimum = taskGroup ? 1 : 2
-  const onlyCandidate = taskGroup && !pending && candidates.length === 1 ? candidates[0].id : undefined
-  const members = onlyCandidate ? [onlyCandidate] : selectedMembers.filter(id => candidates.some(bot => bot.id === id))
+  const onlyCandidate = taskGroup && !pending && candidates.length === 1 ? candidates[0] : undefined
+  const members = onlyCandidate ? [onlyCandidate.id] : selectedMembers.filter(id => candidates.some(bot => bot.id === id))
   const adminChoices = taskGroup ? candidates.filter(bot => members.includes(bot.id)) : candidates
   const admin = taskGroup && members.length === 1 ? members[0] : (adminChoices.some(bot => bot.id === selectedAdmin) ? selectedAdmin : null)
   const full = members.length >= (taskGroup ? ROOM_MAX_MEMBERS : ROOM_MAX_MEMBERS - 1)
@@ -263,22 +263,26 @@ export function NewGroupForm({ roster, actions, onCreated, onCancel, sectionId, 
       candidates.length < minimum ? h('button', { type: 'button', className: 'bt-soft bt-soft-sm', onClick: () => actions.openSettings('bots') }, t('Manage team')) : null))
   const memberPicker = h('div', { className: 'bt-set-row bt-bs-row bt-bs-stack bt-ng-step' },
     h('span', { className: 'bt-set-copy' }, h('span', { className: 'bt-bs-label' }, t('Members'))),
-    h('div', { className: 'bt-ng-picks', role: 'group', 'aria-label': t('Members') },
-      candidates.filter(bot => taskGroup || bot.id !== admin).map(bot => {
-        const selected = members.includes(bot.id)
-        return chip(bot, selected, () => toggle(bot.id), 'checkbox', Boolean(onlyCandidate) || (full && !selected))
-      })))
+    onlyCandidate ? h('span', { className: 'bt-ng-label' },
+      h(BotAvatar, { bot: onlyCandidate, size: 22, badge: false, live: false }), onlyCandidate.name)
+      : h('div', { className: 'bt-ng-picks', role: 'group', 'aria-label': t('Members') },
+        candidates.filter(bot => taskGroup || bot.id !== admin).map(bot => {
+          const selected = members.includes(bot.id)
+          return chip(bot, selected, () => toggle(bot.id), 'checkbox', full && !selected)
+        })))
   const adminLabel = t(taskGroup ? 'Account manager' : 'Admin')
   const adminPicker = h('div', { className: 'bt-set-row bt-bs-row bt-bs-stack' },
     h('span', { className: 'bt-set-copy' }, h('span', { className: 'bt-bs-label bt-ng-label' }, h(AdminStar), adminLabel)),
     h('div', { className: 'bt-ng-picks', role: 'radiogroup', 'aria-label': adminLabel },
-      adminChoices.map(bot => chip(bot, admin === bot.id, () => taskGroup ? setAdmin(bot.id) : pickAdmin(bot.id), 'radio', taskGroup && members.length === 1))))
+      adminChoices.map(bot => chip(bot, admin === bot.id, () => taskGroup ? setAdmin(bot.id) : pickAdmin(bot.id), 'radio'))))
+  const nameField = h('label', { className: 'bt-set-row bt-bs-row bt-ng-step' },
+    h('span', { className: 'bt-set-copy' }, h('span', { className: 'bt-bs-label' }, t(taskGroup ? 'Task name (optional)' : 'Group name'))),
+    h('input', { className: 'bt-bs-input', value: name, maxLength: ROOM_NAME_MAX, disabled: busy || Boolean(pending), placeholder: t('Name after members'), onChange: event => setName(event.target.value) }))
   return h('div', { className: 'bt-set-card bt-ng', 'aria-busy': busy || undefined },
+    taskGroup ? nameField : null,
     taskGroup ? memberPicker : adminPicker,
-    taskGroup ? (members.length > 0 ? adminPicker : null) : (admin === null ? null : memberPicker),
-    members.length > 0 || pending ? h('label', { className: 'bt-set-row bt-bs-row bt-ng-step' },
-      h('span', { className: 'bt-set-copy' }, h('span', { className: 'bt-bs-label' }, t(taskGroup ? 'Task name (optional)' : 'Group name'))),
-      h('input', { className: 'bt-bs-input', value: name, maxLength: ROOM_NAME_MAX, disabled: busy || Boolean(pending), placeholder: t('Name after members'), onChange: event => setName(event.target.value) })) : null,
+    taskGroup ? (members.length > 1 ? adminPicker : null) : (admin === null ? null : memberPicker),
+    !taskGroup && members.length > 0 ? nameField : null,
     error ? h('div', { className: 'bt-error', role: 'alert' }, error) : null,
     h('div', { className: 'bt-set-row bt-task-foot' },
       h('button', { type: 'button', className: 'bt-soft bt-soft-sm', onClick: onCancel }, t('Cancel')),

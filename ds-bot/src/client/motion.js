@@ -75,6 +75,28 @@ export const QUICK_EDGES = { lead: SPRING_SLIDE, trail: SPRING_SLIDE }
 
 export const spring = (curve, ...properties) => properties.map(property => `${property} ${curve.duration}ms ${curve.easing}`).join(',')
 
+export const MOTION_CSS = `
+:root{
+  --bt-motion-feedback:120ms ease;
+  --bt-motion-fade:160ms ease-out;
+  --bt-motion-shape:${SPRING_SHAPE.duration}ms ${SPRING_SHAPE.easing};
+  --bt-motion-tap:${SPRING_TAP.duration}ms ${SPRING_TAP.easing};
+  --bt-motion-slide:${SPRING_SLIDE.duration}ms ${SPRING_SLIDE.easing};
+  --bt-motion-menu-out:120ms ${SPRING_SLIDE.easing};
+  --bt-motion-dialog-out:160ms ${SPRING_SLIDE.easing};
+}
+body[data-bt-effects=off]{
+  --bt-motion-feedback:0ms;--bt-motion-fade:0ms;--bt-motion-shape:0ms;--bt-motion-tap:0ms;
+  --bt-motion-slide:0ms;--bt-motion-menu-out:0ms;--bt-motion-dialog-out:0ms;
+}
+@media (prefers-reduced-motion:reduce){
+  :root{
+    --bt-motion-feedback:0ms;--bt-motion-fade:0ms;--bt-motion-shape:0ms;--bt-motion-tap:0ms;
+    --bt-motion-slide:0ms;--bt-motion-menu-out:0ms;--bt-motion-dialog-out:0ms;
+  }
+}
+`
+
 // Springs stepped once per frame. A new target keeps the current velocity, so a thumb
 // or pane sent somewhere else mid-move turns smoothly instead of starting over. Each
 // frame covers the whole time since the last one, like a CSS transition, so a busy
@@ -97,16 +119,22 @@ export function liveSprings(apply) {
     // event's performance.now(); avoid stalling the first frame at 1ms when starting from rest.
     const dt = Math.min(0.5, fresh && elapsed < 0.004 ? 1 / 60 : Math.max(0.001, elapsed))
     fresh = false
-    last = stamp
+    last = Math.max(last, stamp)
     const steps = Math.ceil(dt * 240)
-    const h = dt / steps
+    const substep = dt / steps
+    const instant = reducedMotion()
     let moving = false
     for (const [key, value] of values) {
-      for (let index = 0; index < steps; index += 1) {
-        value.v += (-value.k * (value.x - value.to) - value.c * value.v) * h
-        value.x += value.v * h
+      if (!instant && (value.x !== value.to || value.v !== 0)) {
+        for (let index = 0; index < steps; index += 1) {
+          value.v += (-value.k * (value.x - value.to) - value.c * value.v) * substep
+          value.x += value.v * substep
+        }
       }
-      if (Math.abs(value.x - value.to) < 0.05 && Math.abs(value.v) < 1) { value.x = value.to; value.v = 0 } else moving = true
+      if (instant || (Math.abs(value.x - value.to) < 0.05 && Math.abs(value.v) < 1)) {
+        value.x = value.to
+        value.v = 0
+      } else moving = true
       current[key] = value.x
     }
     frame = moving ? requestAnimationFrame(step) : 0
@@ -131,15 +159,27 @@ export function liveSprings(apply) {
       }
     },
     set(targets, curves, jump) {
-      const immediate = jump || typeof requestAnimationFrame !== 'function'
+      const immediate = jump || reducedMotion() || typeof requestAnimationFrame !== 'function'
+      let changed = false
       for (const [key, to] of Object.entries(targets)) {
         const value = values.get(key)
         const { stiffness: k, damping: c } = curves[key]
-        if (!value || immediate) { values.set(key, { x: to, v: 0, to, k, c }); current[key] = to }
-        else Object.assign(value, { to, k, c })
+        if (!value || immediate) {
+          values.set(key, { x: to, v: 0, to, k, c })
+          current[key] = to
+          changed = true
+        } else Object.assign(value, { to, k, c })
       }
       if (immediate) { cancel(); apply(current, false); return }
-      if (!frame) { fresh = true; last = performance.now(); frame = requestAnimationFrame(step) }
+      const moving = [...values.values()].some(value => value.x !== value.to || value.v !== 0)
+      if (!moving) {
+        cancel()
+        if (changed) apply(current, false)
+      } else if (!frame) {
+        fresh = true
+        last = performance.now()
+        frame = requestAnimationFrame(step)
+      }
     },
     reset: () => { values.clear(); for (const key of Object.keys(current)) delete current[key]; cancel() },
     stop: cancel,
@@ -199,7 +239,7 @@ export function useGlide(key, { axis = 'x', selector = CHOSEN, lead = SPRING_LEA
     if (!container || !knob) return
     const currentAxis = own.current.axis
     const chosen = container.querySelector(selector)
-    if (!chosen) { knob.dataset.hidden = ''; return }
+    if (!chosen) { knob.dataset.hidden = ''; own.current.springs.stop(); return }
     const { springs } = own.current
     const before = springs.target()
     const now = springs.current()
@@ -377,31 +417,46 @@ export function Segmented({ label, value, className, children }) {
     h('span', { ref: glide.thumb, className: 'bt-thumb', 'aria-hidden': true }), children)
 }
 
-// Children of `list` matching `selector` slide from where they were to where a change of
-// `key` put them, on SPRING_LIST, and children that were not there before clear from a
-// blur; `id` names a child across renders. offsetTop ignores transforms, so a slide in
-// flight does not skew the next one.
+// offsetTop is the resting position. An interrupted move adds its remaining visual offset
+// to that position before retargeting, without reading a transformed layout box.
 export function useFlip(list, key, selector, id = node => node.dataset.flip) {
-  const tops = useRef(null)
+  const rows = useRef(null)
   useLayoutEffect(() => {
     const container = list.current
-    if (!container) return
+    if (!container) { rows.current = null; return }
+    const previous = rows.current
     const next = new Map()
-    const moving = tops.current !== null && !reducedMotion()
+    const moving = previous !== null && !reducedMotion()
     for (const node of container.querySelectorAll(selector)) {
       const name = id(node)
       const top = node.offsetTop
-      next.set(name, top)
-      if (!moving) continue
-      const before = tops.current.get(name)
-      if (before === undefined) {
-        const noBlur = reducedEffects()
-        node.animate([noBlur ? { opacity: 0 } : { opacity: 0, filter: 'blur(4px)' }, noBlur ? { opacity: 1 } : { opacity: 1, filter: 'blur(0)' }], { duration: 180, easing: 'ease-out' })
-      } else if (Math.abs(before - top) > 0.5) {
-        node.animate([{ transform: `translateY(${before - top}px)` }, { transform: 'none' }], { duration: SPRING_LIST.duration, easing: SPRING_LIST.easing })
+      const before = previous?.get(name)
+      if (moving && before?.node === node && before.top === top) {
+        next.set(name, before)
+        continue
       }
+      const progress = before?.animation?.effect?.getComputedTiming?.().progress
+      const remaining = before?.node === node && before.animation?.playState !== 'finished'
+        && before.animation?.playState !== 'idle' ? (before.delta ?? 0) * (1 - (progress ?? 0)) : 0
+      before?.animation?.cancel()
+      const entry = { node, top }
+      next.set(name, entry)
+      if (!moving || typeof node.animate !== 'function') continue
+      if (before === undefined) {
+        entry.animation = node.animate([{ opacity: 0 }, { opacity: 1 }], { duration: 160, easing: 'ease-out', id: 'bt-flip' })
+        continue
+      }
+      entry.delta = before.top + remaining - top
+      if (Math.abs(entry.delta) <= 0.5) continue
+      entry.animation = node.animate(
+        [{ translate: `0 ${entry.delta}px` }, { translate: '0 0' }],
+        { duration: SPRING_LIST.duration, easing: SPRING_LIST.easing, id: 'bt-flip' },
+      )
     }
-    tops.current = next
+    if (previous) {
+      for (const [name, entry] of previous) if (!next.has(name)) entry.animation?.cancel()
+    }
+    rows.current = next
   }, [key])
 }
 
@@ -462,12 +517,15 @@ export function useMorph(box, key, { width: morphWidth = false, curve = SPRING_S
 // exit; `leaving` is true meanwhile.
 export function useLinger(value, ms) {
   const [kept, setKept] = useState(value)
-  useEffect(() => {
+  useLayoutEffect(() => {
     if (value) { setKept(value); return undefined }
-    const timer = setTimeout(() => setKept(value), reducedMotion() ? 0 : ms)
+    if (!kept) return undefined
+    if (reducedMotion()) { setKept(value); return undefined }
+    const timer = setTimeout(() => setKept(value), ms)
     return () => clearTimeout(timer)
-  }, [value])
-  return [value || kept, !value && Boolean(kept)]
+  }, [value, kept, ms])
+  const shown = reducedMotion() ? value : value || kept
+  return [shown, !value && Boolean(shown)]
 }
 
 // Moves keyboard focus through enabled menu items on ArrowDown, ArrowUp, Home and End.

@@ -1,5 +1,6 @@
 import assert from 'node:assert/strict'
 import { spawn } from 'node:child_process'
+import { createHash } from 'node:crypto'
 import { existsSync, mkdirSync, mkdtempSync, readFileSync, readdirSync, rmSync, writeFileSync } from 'node:fs'
 import fsp from 'node:fs/promises'
 import { syncBuiltinESMExports } from 'node:module'
@@ -795,6 +796,30 @@ test('confirmed workspace survives relay selection and kickoff flush failures af
   } finally {
     await restarted.stop()
   }
+})
+
+test('task sidebar previews abbreviate owned workspace paths while retaining the original log', async (t) => {
+  const host = start(TEAM_WITH_PART)
+  t.after(host.stop)
+  t.mock.method(host.rt, 'createSession', async () => 'fixture-sidebar-relay')
+  const { value: { id } } = await host.call('create-room', {
+    members: ['m1', 'w1'], admin: 'w1', taskGroup: true, greet: false,
+  })
+  const { value: plan } = await host.call('workspace-environment', { taskId: id, candidateConnection: 'local' })
+  const initialized = await host.call('workspace-bind', { taskId: id, connection: 'local', planId: plan.planId })
+  assert.equal(initialized.ok, true, initialized.error?.message)
+  const oldId = createHash('sha256').update(JSON.stringify([id, 'local'])).digest('hex')
+  const oldRoot = join(plan.sharedRoot, `task-${oldId}`)
+  const current = initialized.value.root
+  const selected = `${current}-selected`
+  const text = `Open [current](<${current}/report.md>) or [old](<${oldRoot}/draft.md>). Keep <${selected}/raw.md>.`
+  const room = host.rt.roomOf(id)
+  host.rt.logRoom(room, { who: 'User', text })
+  const { value: state } = await host.call('state', {})
+  const publicRoom = state.rooms.find(room => room.id === id)
+  assert.deepEqual(publicRoom.managedWorkspacePaths, [current, oldRoot])
+  assert.equal(publicRoom.preview, `Open [current](<report.md>) or [old](<draft.md>). Keep <${selected}/raw.md>.`)
+  assert.equal(room.log.at(-1).text, text)
 })
 
 test('tasks keep one eligible manager through creation, membership changes and legacy repair', async (t) => {

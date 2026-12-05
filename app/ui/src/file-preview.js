@@ -6,7 +6,8 @@
 import { createElement as h, useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState } from 'react'
 import { fileSizeText, MarkdownText, writeClipboard } from '../../../ds-bot/src/client/dsh-primitives.js'
 import { t } from '../../../ds-bot/src/client/i18n.js'
-import { CheckIcon, CopyIcon, DownloadIcon, FileIcon } from '../../../ds-bot/src/client/icons.js'
+import { CheckIcon, CopyIcon, DownloadIcon, FileIcon, InfoIcon } from '../../../ds-bot/src/client/icons.js'
+import { workbenchText } from './task-workbench-text.js'
 import { renderTokenList, useHighlightedLines } from './code-highlight.js'
 import { prepareHtmlPreview } from './html-preview.js'
 
@@ -1141,6 +1142,7 @@ export function HtmlPreviewFrame({ html, title }) {
  */
 export function FilePreview({
   file,
+  tabbed = false,
   line = null,
   lineNonce = 0,
   loading,
@@ -1154,6 +1156,7 @@ export function FilePreview({
   const [mode, setMode] = useState('preview')
   const [wordWrap, setWordWrap] = useState(readSavedWrap)
   const [copied, setCopied] = useState(false)
+  const [detailsOpen, setDetailsOpen] = useState(false)
   const copyTimerRef = useRef(0)
   const htmlPreview = useMemo(() => (file?.kind === 'html' ? prepareHtmlPreview(file.text) : null), [file?.kind, file?.text])
 
@@ -1204,13 +1207,20 @@ export function FilePreview({
         : file.kind === 'table' ? (file.delimiter === '\t' ? 'TSV' : 'CSV')
           : file.kind.toUpperCase()
 
+  const path = h('span', { className: 'dsb-pv-path', title: file.path, dir: 'auto' }, file.path || file.name)
+  const metadata = h('span', { className: 'dsb-pv-meta' },
+    badge ? h('span', { className: 'dsb-pv-badge' }, badge) : null,
+    Number.isFinite(file.size) ? h('span', null, fileSizeText(file.size)) : null)
+  const autoSwitch = onToggleAutoRefresh ? h('label', { className: 'dsb-pv-auto' },
+    h('span', { className: 'dsb-pv-auto-label' }, t('Auto-refresh')),
+    h('button', { type: 'button', role: 'switch', className: 'bt-switch', 'aria-checked': autoRefresh,
+      'aria-label': t('Auto-refresh'), onClick: onToggleAutoRefresh },
+    h('span', { className: 'bt-switch-knob', 'aria-hidden': true }))) : null
   return h('div', { className: 'dsb-pv' },
     h('div', { className: 'dsb-pv-bar' },
-      h('span', { className: 'dsb-pv-path', title: file.path }, file.path || file.name),
-      h('span', { className: 'dsb-pv-meta' },
-        badge ? h('span', { className: 'dsb-pv-badge' }, badge) : null,
-        Number.isFinite(file.size) ? h('span', null, fileSizeText(file.size)) : null),
-      canToggleSource ? h('div', { className: 'dsb-pv-seg', role: 'group' },
+      tabbed ? null : path,
+      !tabbed || !canToggleSource ? metadata : null,
+      canToggleSource ? h('div', { className: 'dsb-pv-seg', role: 'group', 'aria-label': t('Preview') },
         h('button', {
           type: 'button',
           className: 'dsb-pv-seg-btn',
@@ -1231,23 +1241,20 @@ export function FilePreview({
         title: t('Wrap lines'),
         onClick: toggleWrap,
       }, h(WrapIcon)) : null,
-      onToggleAutoRefresh ? h('label', { className: 'dsb-pv-auto' },
-        h('span', { className: 'dsb-pv-auto-label' }, t('Auto-refresh')),
-        h('button', {
-          type: 'button',
-          role: 'switch',
-          className: 'bt-switch',
-          'aria-checked': autoRefresh,
-          'aria-label': t('Auto-refresh'),
-          onClick: onToggleAutoRefresh,
-        }, h('span', { className: 'bt-switch-knob', 'aria-hidden': true }))) : null,
+      tabbed ? null : autoSwitch,
       canCopyText ? h('button', {
         type: 'button',
         className: 'bt-icon-btn dsb-pv-copy',
         'aria-label': copied ? t('Copied') : t('Copy'),
         title: copied ? t('Copied') : t('Copy'),
         onClick: copy,
-      }, copied ? h(CheckIcon) : h(CopyIcon)) : null),
+      }, copied ? h(CheckIcon) : h(CopyIcon)) : null,
+      tabbed ? h('button', {
+        type: 'button', className: 'bt-icon-btn dsb-pv-info', 'aria-expanded': detailsOpen,
+        title: workbenchText('File details'), 'aria-label': workbenchText('File details'),
+        onClick: () => setDetailsOpen(value => !value),
+      }, h(InfoIcon)) : null),
+    tabbed && detailsOpen ? h('div', { className: 'dsb-pv-details' }, path, canToggleSource ? metadata : null, autoSwitch) : null,
     updated && onReload ? h('div', { className: 'dsb-pv-banner dsb-pv-updated', role: 'status' },
       h('button', {
         type: 'button',

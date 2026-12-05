@@ -32,10 +32,10 @@ jobs:
       pull-requests: read
       statuses: write
     steps:
-      - name: Checkout trusted guard script and dev version
+      - name: Checkout trusted guard script and develop version
         uses: actions/checkout@v4
         with:
-          ref: dev
+          ref: develop
           fetch-depth: 1
           persist-credentials: false
           sparse-checkout: |
@@ -54,7 +54,7 @@ jobs:
             const guardPath = path.resolve('scripts/check-release-milestone.mjs');
             const pkgPath = path.resolve('ds-bot/package.json');
             if (!fs.existsSync(guardPath) || !fs.existsSync(pkgPath)) {
-              core.warning('PR Merge Guard skipped: guard script or ds-bot/package.json not yet present on dev.');
+              core.warning('PR Merge Guard skipped: guard script or ds-bot/package.json not yet present on develop.');
               return;
             }
 
@@ -92,16 +92,16 @@ jobs:
                 owner,
                 repo,
                 state: 'open',
-                base: 'dev',
+                base: 'develop',
                 per_page: 100,
               });
               const summaryLines = [
-                `### Milestone event (\`${context.payload.action}\`: \`${context.payload.milestone?.title || ''}\`) — refreshed ${openDevPrs.length} open \`dev\` PR(s)`,
-                `- **Current \`dev\` version**: \`v${currentVersion}\``,
+                `### Milestone event (\`${context.payload.action}\`: \`${context.payload.milestone?.title || ''}\`) — refreshed ${openDevPrs.length} open \`develop\` PR(s)`,
+                `- **Current \`develop\` version**: \`v${currentVersion}\``,
               ];
               for (const pr of openDevPrs) {
                 const verdict = evaluatePrMergeGuard({
-                  baseRef: String(pr.base?.ref || 'dev'),
+                  baseRef: String(pr.base?.ref || 'develop'),
                   labels: Array.isArray(pr.labels) ? pr.labels : [],
                   prMilestoneTitle: pr.milestone?.title ?? null,
                   currentVersion,
@@ -115,7 +115,7 @@ jobs:
               if (process.env.GITHUB_STEP_SUMMARY) {
                 fs.appendFileSync(process.env.GITHUB_STEP_SUMMARY, `${summaryLines.join('\n')}\n`);
               }
-              core.info(`Refreshed PR merge guard status for ${openDevPrs.length} open dev PR(s).`);
+              core.info(`Refreshed PR merge guard status for ${openDevPrs.length} open develop PR(s).`);
               return;
             }
 
@@ -145,8 +145,8 @@ jobs:
             const summaryLines = [
               `### PR #${prNumber} merge guard`,
               `- **Base branch**: \`${livePr.base?.ref || ''}\``,
-              `- **Current \`dev\` version**: \`v${currentVersion}\``,
-              `- **Active \`dev\` Milestone**: ${verdict.activeMilestone ? `\`${verdict.activeMilestone}\`` : '_none_'}`,
+              `- **Current \`develop\` version**: \`v${currentVersion}\``,
+              `- **Active \`develop\` Milestone**: ${verdict.activeMilestone ? `\`${verdict.activeMilestone}\`` : '_none_'}`,
               `- **PR Milestone**: ${verdict.prMilestone ? `\`${verdict.prMilestone}\`` : '_none_'}`,
               `- **Result**: ${verdict.ok ? 'PASS' : 'BLOCKED'}`,
             ];

@@ -2337,6 +2337,7 @@ export const ZH = {
   "Stop generating": "停止生成",
   "Image": "图片",
   "File too large (max {size})": "文件过大（最大 {size}）",
+  "Attachments exceed the total limit of {size}": "附件合计超过 {size} 的上限",
   "Lines {start}–{end} of {total}": "第 {start}–{end} 行，共 {total} 行",
   "{done} / {total}": "{done} / {total}",
   "Keyboard shortcuts": "快捷键",

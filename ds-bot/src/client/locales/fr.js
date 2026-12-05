@@ -2506,6 +2506,7 @@ export const FR = {
   "Stop generating": "Arrêter la génération",
   "Image": "Image",
   "File too large (max {size})": "Fichier trop volumineux (max. {size})",
+  "Attachments exceed the total limit of {size}": "Les pièces jointes dépassent la limite totale de {size}",
   "Lines {start}–{end} of {total}": "Lignes {start}–{end} sur {total}",
   "{done} / {total}": "{done} / {total}",
   "Keyboard shortcuts": "Raccourcis clavier",

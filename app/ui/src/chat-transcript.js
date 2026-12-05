@@ -539,6 +539,23 @@ export const Transcript = memo(function Transcript({
     }
   }, [contentRevision, pending, running, question, scrollerRef, messageJump])
 
+  useLayoutEffect(() => {
+    const node = scrollerRef.current
+    if (!node || messageJump || typeof ResizeObserver !== 'function') return undefined
+    let width = node.clientWidth
+    let height = node.clientHeight
+    const observer = new ResizeObserver(() => {
+      const nextWidth = node.clientWidth
+      const nextHeight = node.clientHeight
+      if (nextWidth === width && nextHeight === height) return
+      width = nextWidth
+      height = nextHeight
+      if (follow.current && smoothScrollRef.current === null) node.scrollTop = node.scrollHeight
+    })
+    observer.observe(node)
+    return () => observer.disconnect()
+  }, [activeSessionId, scrollerRef, messageJump])
+
   const onScroll = () => {
     const node = scrollerRef.current
     if (!node || messageJump) return

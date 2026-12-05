@@ -35,6 +35,9 @@ export function createTaskScope(environment, { request = call, onFailure } = {})
   })
   return {
     owner,
+    managed: environment.managed === true,
+    projectName: environment.projectName,
+    root,
     sendRefused: error => onFailure?.(error, 'send'),
     key: JSON.stringify([taskId, environmentId, connection, root]),
     local: connection === 'local',
@@ -172,7 +175,7 @@ export function useTaskEnvironment(room, feed, connectionStatus) {
       },
     })
   }, [ready, environment?.taskId, environment?.environmentId, environment?.connection, environment?.root,
-    environment?.terminalAllowed, JSON.stringify(environment?.capabilities), run])
+    environment?.managed, environment?.projectName, environment?.terminalAllowed, JSON.stringify(environment?.capabilities), run])
 
   return {
     scope,

@@ -5,7 +5,7 @@ import { mkdirSync, mkdtempSync, readdirSync, rmSync, symlinkSync, writeFileSync
 import fsp from 'node:fs/promises'
 import { syncBuiltinESMExports } from 'node:module'
 import { devNull, tmpdir } from 'node:os'
-import { dirname, join } from 'node:path'
+import { basename, dirname, join } from 'node:path'
 import { PassThrough } from 'node:stream'
 import { test } from 'node:test'
 import { deflateRawSync } from 'node:zlib'
@@ -110,9 +110,9 @@ test('managed task folders are assigned on confirmation, recover after failed sa
   t.after(() => rmSync(temp, { recursive: true, force: true }))
   const team = join(temp, 'team')
   const dshHome = join(temp, 'profile')
-  const legacy = join(temp, 'legacy')
+  const legacy = join(temp, `task-${'f'.repeat(64)}`)
   await Promise.all([team, dshHome, legacy].map(path => fsp.mkdir(path)))
-  const rooms = Object.fromEntries(['alpha', 'beta', 'conflict', 'stale'].map(id => [id, {
+  const rooms = Object.fromEntries(['alpha', 'beta', 'conflict', 'stale', 'cancelled', 'exhausted'].map(id => [id, {
     id, name: 'Same title', taskGroup: true, taskWorkspaceManaged: true, taskWorkspacePending: true, members: ['b1'],
   }]))
   rooms.legacy = { id: 'legacy', name: 'Existing', taskGroup: true, workDir: legacy }
@@ -130,6 +130,7 @@ test('managed task folders are assigned on confirmation, recover after failed sa
     rt.save = async ({ prepare } = {}) => {
       if (prepare) {
         const change = prepare()
+        if (change === undefined) return
         if (failActivation && Object.values(change.snapshot.rooms ?? {}).some(room => room.id === 'beta' && room.sessionId)) {
           throw new Error('simulated state write failure')
         }
@@ -142,20 +143,36 @@ test('managed task folders are assigned on confirmation, recover after failed sa
   }
   const rt = start(rooms)
   const preview = (host, taskId) => host.workspaceEndpoint('environment', { taskId, candidateConnection: 'local' })
-  const confirm = (host, { taskId, connection, planId }) => host.sshWorkbenchConfig('bind', { taskId, connection, planId })
-  const [alpha, beta, conflict, outdated] = await Promise.all(Object.keys(rooms).slice(0, 4).map(id => preview(rt, id)))
+  const confirm = (host, { taskId, connection, planId }, signal) => host.sshWorkbenchConfig('bind', { taskId, connection, planId }, signal)
+  const [alpha, beta, conflict, outdated, cancelled, exhausted, anotherAlpha] = await Promise.all(
+    ['alpha', 'beta', 'conflict', 'stale', 'cancelled', 'exhausted', 'alpha'].map(id => preview(rt, id)),
+  )
   assert.equal(alpha.sharedRoot, join(team, 'Tasks'))
+  assert.match(basename(alpha.root), /^task-[0-9a-z]{20}$/)
   assert.notEqual(alpha.root, beta.root)
+  assert.deepEqual(alpha, anotherAlpha)
   assert.equal(alpha.status, 'planned')
-  assert.equal((await rt.workspaceEndpoint('environment', { taskId: 'alpha' })).status, 'uninitialized')
+  assert.equal(alpha.managed, true)
+  assert.equal(alpha.projectName, 'Same title')
+  const pending = await rt.workspaceEndpoint('environment', { taskId: 'alpha' })
+  assert.equal(pending.status, 'uninitialized')
+  assert.equal(pending.managed, false)
+  assert.equal(pending.projectName, 'Same title')
+  await assert.rejects(confirm(rt, { ...alpha, taskId: 'beta' }), { code: 'bot/stale' })
+  await assert.rejects(confirm(rt, cancelled, AbortSignal.abort()), { code: 'bot/aborted' })
+  await assert.rejects(confirm(rt, { connection: 'local', taskId: 'missing', planId: alpha.planId }), { code: 'bot/not-found' })
   assert.throws(() => rt.checkSshMemberRoute(rooms.alpha), { code: 'bot/workspace-uninitialized' })
   await assert.rejects(rt.workspaceEndpoint('list', { sessionId: 'alpha' }), { code: 'bot/workspace-uninitialized' })
   await assert.rejects(fsp.stat(alpha.sharedRoot), { code: 'ENOENT' })
   assert.deepEqual(relays, [])
 
+  const afterPreview = start(JSON.parse(JSON.stringify(rooms)))
+  assert.deepEqual(await preview(afterPreview, 'alpha'), alpha)
   const [ready, parallel] = await Promise.all([confirm(rt, alpha), confirm(rt, alpha)])
   assert.equal(ready.status, 'ready')
   assert.equal(ready.root, alpha.root)
+  assert.equal(ready.managed, true)
+  assert.equal(ready.projectName, 'Same title')
   assert.equal(ready.environmentId, parallel.environmentId)
   assert.deepEqual(relays, [alpha.root])
   await fsp.writeFile(join(alpha.root, 'marker'), 'alpha')
@@ -170,10 +187,29 @@ test('managed task folders are assigned on confirmation, recover after failed sa
   assert.equal((await confirm(restarted, alpha)).environmentId, ready.environmentId)
   assert.equal((await restarted.workspaceEndpoint('read', { ...taskScope(ready), path: 'marker' })).text, 'alpha')
 
-  await fsp.mkdir(conflict.root)
-  await fsp.writeFile(join(conflict.root, 'user-owned'), 'untouched')
-  await assert.rejects(confirm(rt, conflict), { code: 'bot/workspace-conflict' })
-  assert.equal(await fsp.readFile(join(conflict.root, 'user-owned'), 'utf8'), 'untouched')
+  const uppercase = join(conflict.sharedRoot, basename(conflict.root).toUpperCase())
+  await fsp.mkdir(uppercase)
+  const occupied = await fsp.stat(conflict.root).then(() => uppercase, () => conflict.root)
+  if (occupied !== uppercase) await fsp.mkdir(occupied)
+  await fsp.writeFile(join(occupied, 'user-owned'), 'untouched')
+  const collisionReady = await confirm(rt, conflict)
+  assert.notEqual(collisionReady.root, conflict.root)
+  assert.match(basename(collisionReady.root), /^task-[0-9a-z]{20}$/)
+  assert.equal((await confirm(rt, conflict)).environmentId, collisionReady.environmentId)
+  assert.equal(await fsp.readFile(join(occupied, 'user-owned'), 'utf8'), 'untouched')
+  await assert.rejects(fsp.stat(join(occupied, '.dsbot-workspace-owner')), { code: 'ENOENT' })
+  await assert.rejects(fsp.stat(cancelled.root), { code: 'ENOENT' })
+
+  const initialize = rt.initializeLocalTaskFolder
+  const attempts = new Set()
+  rt.initializeLocalTaskFolder = async ({ root }) => {
+    attempts.add(root)
+    throw Object.assign(new Error('occupied'), { code: 'bot/workspace-conflict' })
+  }
+  await assert.rejects(confirm(rt, exhausted), { code: 'bot/workspace-conflict', details: { managed: true } })
+  assert.equal(attempts.size, 5)
+  rt.initializeLocalTaskFolder = initialize
+  assert.equal((await confirm(rt, exhausted)).status, 'ready')
   await assert.rejects(rt.sshWorkbenchConfig('root-save', { root: dshHome }), { code: 'bot/refused' })
   const redirected = join(temp, 'redirected')
   await fsp.symlink(team, redirected, process.platform === 'win32' ? 'junction' : 'dir')
@@ -183,7 +219,10 @@ test('managed task folders are assigned on confirmation, recover after failed sa
   await assert.rejects(confirm(rt, outdated), { code: 'bot/stale' })
   assert.equal((await preview(rt, 'alpha')).root, alpha.root)
   assert.equal((await preview(rt, 'stale')).sharedRoot, nextRoot)
-  assert.equal((await rt.workspaceEndpoint('environment', { taskId: 'legacy' })).root, legacy)
+  const legacyView = await rt.workspaceEndpoint('environment', { taskId: 'legacy' })
+  assert.equal(legacyView.root, legacy)
+  assert.equal(legacyView.managed, false)
+  assert.equal(legacyView.projectName, basename(legacy))
 })
 
 test('task workbench uses stable room IDs for local Git, files, changes and PTY ownership', async (t) => {

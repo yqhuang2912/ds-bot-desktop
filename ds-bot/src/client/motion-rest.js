@@ -40,6 +40,14 @@ export function installMotionRest({ doc = document, win = window, restMs = REST_
   let timer = 0
   let queued = false
   let stopped = false
+  const systemMotion = win.matchMedia?.('(prefers-reduced-motion: reduce)')
+  let tier = 'full'
+
+  const readTier = () => {
+    if (systemMotion?.matches) return 'off'
+    const effects = doc.body?.dataset?.btEffects || doc.documentElement?.dataset?.btEffects
+    return effects === 'reduced' || effects === 'off' ? effects : 'full'
+  }
 
   const readCover = () => {
     if (typeof doc.querySelectorAll !== 'function') return { node: null, modal: false }
@@ -73,7 +81,7 @@ export function installMotionRest({ doc = document, win = window, restMs = REST_
     return false
   }
   const runs = (animation) => {
-    if (resting) return false
+    if (resting || tier !== 'full') return false
     const element = loops.get(animation)
     if (cover !== null && cover.isConnected !== false && (element === null || (typeof cover.contains === 'function' && !cover.contains(element)))) return false
     return inView.get(element) !== false
@@ -112,7 +120,14 @@ export function installMotionRest({ doc = document, win = window, restMs = REST_
     const found = readCover()
     cover = found.node
     coverIsModal = found.modal
-    const current = new Set(doc.getAnimations().filter(isLoop))
+    tier = readTier()
+    const animations = doc.getAnimations()
+    if (tier !== 'full') {
+      for (const animation of animations) {
+        if (animation.id === 'bt-morph' || (tier === 'off' && animation.id === 'bt-flip')) animation.cancel()
+      }
+    }
+    const current = new Set(animations.filter(isLoop))
     for (const [animation, element] of loops) {
       if (current.has(animation)) continue
       loops.delete(animation)
@@ -150,6 +165,7 @@ export function installMotionRest({ doc = document, win = window, restMs = REST_
   }
   const bodyObserver = typeof win.MutationObserver === 'function' && doc.body
     ? new win.MutationObserver((records) => {
+      if (readTier() !== tier) { sync(); return }
       if (!hasCoverMutation(records)) return
       const next = readCover()
       if (next.node === cover && next.modal === coverIsModal) return
@@ -158,7 +174,8 @@ export function installMotionRest({ doc = document, win = window, restMs = REST_
       apply()
     })
     : null
-  bodyObserver?.observe(doc.body, { childList: true, subtree: true, attributes: true, attributeFilter: ['aria-modal'] })
+  bodyObserver?.observe(doc.body, { childList: true, subtree: true, attributes: true, attributeFilter: ['aria-modal', 'data-bt-effects'] })
+  if (bodyObserver && doc.documentElement) bodyObserver.observe(doc.documentElement, { attributes: true, attributeFilter: ['data-bt-effects'] })
   const check = () => {
     timer = 0
     const left = last + restMs - now()
@@ -184,6 +201,7 @@ export function installMotionRest({ doc = document, win = window, restMs = REST_
 
   for (const type of INPUTS) win.addEventListener(type, touch, { capture: true, passive: true })
   win.addEventListener('focus', touch)
+  systemMotion?.addEventListener?.('change', sync)
   doc.addEventListener('visibilitychange', shown)
   for (const type of CHANGES) doc.addEventListener(type, onAnimationChange, true)
   timer = win.setTimeout(check, restMs)
@@ -193,6 +211,7 @@ export function installMotionRest({ doc = document, win = window, restMs = REST_
     stopped = true
     for (const type of INPUTS) win.removeEventListener(type, touch, { capture: true })
     win.removeEventListener('focus', touch)
+    systemMotion?.removeEventListener?.('change', sync)
     doc.removeEventListener('visibilitychange', shown)
     for (const type of CHANGES) doc.removeEventListener(type, onAnimationChange, true)
     if (timer) win.clearTimeout(timer)

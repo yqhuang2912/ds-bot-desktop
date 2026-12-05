@@ -4,7 +4,7 @@ import { closeSync, copyFileSync, existsSync, mkdirSync, mkdtempSync, openSync, 
 import { createRequire } from 'node:module'
 import { createServer } from 'node:net'
 import { homedir } from 'node:os'
-import { join, resolve } from 'node:path'
+import { basename, join, resolve } from 'node:path'
 import { setTimeout as delay } from 'node:timers/promises'
 import { bookFile } from '../ds-bot/src/host/ledger.js'
 
@@ -64,7 +64,7 @@ writeFileSync(join(profile, 'cordis.patch.yml'), `
 
 const readState = () => JSON.parse(readFileSync(statePath, 'utf8'))
 const readRoom = roomId => readState().rooms[roomId]
-const report = { appBase: execFileSync('git', ['rev-parse', 'HEAD'], { cwd: repo, encoding: 'utf8' }).trim(), modelId, run, processes: [], turns: [] }
+const report = { appBase: execFileSync('git', ['rev-parse', 'HEAD'], { cwd: repo, encoding: 'utf8' }).trim(), modelId, run: basename(run), processes: [], turns: [] }
 const writeReport = () => writeFileSync(join(output, '08-route-and-magpie.json'), `${JSON.stringify(report, null, 2)}\n`)
 const readLedger = roomId => {
   const path = join(home, 'bot', 'ledger', bookFile(`group-${roomId}`))

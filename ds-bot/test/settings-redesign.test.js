@@ -534,13 +534,15 @@ test('New task filters private Bots, handles a small team and read-only mode, an
       assert.deepEqual(calls, [['bots']])
       const solo = render({ ...baseRoster, bots: [baseRoster.bots[0], bot] })
       assert.equal(button(solo, 'Create task').props.disabled, false)
-      assert.equal(findAll(solo, node => node.props.role === 'radio' && textOf(node) === 'Chief')[0].props['aria-checked'], true)
+      assert.match(textOf(solo), /Chief/)
+      assert.equal(findAll(solo, node => ['radio', 'checkbox'].includes(node.props.role)).length, 0)
       const readOnly = render({ ...baseRoster, readOnly: 'This team is read-only' })
       assert.match(textOf(readOnly), /This team is read-only/)
       assert.equal(button(readOnly, 'Create task'), undefined)
 
       const roster = { ...baseRoster, bots: [...baseRoster.bots, bot] }
       assert.equal(button(render(roster), 'Private'), undefined)
+      assert.equal(findAll(render(roster), node => node.type === 'input' && node.props.placeholder === 'Name after members').length, 1)
       findAll(render(roster), node => node.props.role === 'checkbox' && textOf(node) === 'Chief')[0].props.onClick()
       assert.equal(button(render(roster), 'Create task').props.disabled, false)
       findAll(render(roster), node => node.props.role === 'checkbox' && textOf(node) === 'Writer')[0].props.onClick()

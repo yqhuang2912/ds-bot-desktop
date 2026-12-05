@@ -1,8 +1,8 @@
 // Failed-send recovery bar shown above the composer when a message fails to send
 // while the user is already typing the next message (or after switching back).
-// Never overwrites the user's active draft; lets them Retry, Restore to input, or Dismiss.
+// Keeps the user's active draft separate from failed messages.
 // State and reload-guard registration live in `ds-bot/src/client/team-core/drafts.js`.
-import { createElement as h } from 'react'
+import { createElement as h, useState } from 'react'
 import { t } from '../../../ds-bot/src/client/i18n.js'
 import { CloseIcon } from '../../../ds-bot/src/client/icons.js'
 export {
@@ -26,11 +26,13 @@ function previewText(entry) {
   return t('Message could not be sent')
 }
 
-export function FailedSendBar({ items, disabled = false, retryingId = null, onRetry, onRestore, onDismiss }) {
+export function FailedSendBar({ items, disabled = false, allowTextRestore = false, retryingId = null, onRetry, onRestore, onDismiss }) {
+  const [discardId, setDiscardId] = useState(null)
   if (!Array.isArray(items) || items.length === 0) return null
   return h('div', { className: 'dsb-failed-list', 'data-failed-sends': '', role: 'region', 'aria-label': t('Failed to send') },
     items.map((entry) => {
       const busy = retryingId === entry.id
+      const confirming = discardId === entry.id
       const attCount = entry.items?.length ?? 0
       const hasText = String(entry.text ?? '').trim() !== ''
       return h('div', { key: entry.id, className: 'dsb-failed-row', role: 'alert' },
@@ -40,18 +42,30 @@ export function FailedSendBar({ items, disabled = false, retryingId = null, onRe
             h('span', { className: 'dsb-failed-preview', title: entry.text || undefined }, previewText(entry)),
             hasText && attCount > 0 ? h('span', { className: 'dsb-failed-att' }, attCount === 1 ? t('1 attachment') : t('{n} attachments', { n: attCount })) : null),
           entry.error ? h('span', { className: 'dsb-failed-err' }, entry.error) : null),
-        h('div', { className: 'dsb-failed-acts' },
+        confirming ? h('div', { className: 'dsb-failed-acts' },
           h('button', {
             type: 'button',
             className: 'dsb-failed-btn',
-            disabled: disabled || busy,
-            'aria-label': t('Retry send'),
+            autoFocus: true,
+            onClick: () => setDiscardId(null),
+          }, t('Cancel')),
+          h('button', {
+            type: 'button',
+            className: 'dsb-failed-btn bt-danger',
+            onClick: () => { setDiscardId(null); onDismiss?.(entry) },
+          }, t('Discard')))
+          : h('div', { className: 'dsb-failed-acts' },
+          entry.restoreOnly ? null : h('button', {
+            type: 'button',
+            className: 'dsb-failed-btn',
+            disabled: disabled || retryingId !== null,
+            'aria-label': t(busy ? 'Retrying…' : 'Retry send'),
             onClick: () => onRetry?.(entry),
-          }, t('Retry')),
+          }, t(busy ? 'Retrying…' : 'Retry')),
           h('button', {
             type: 'button',
             className: 'dsb-failed-btn',
-            disabled: disabled || busy,
+            disabled: busy || (disabled && !(allowTextRestore && hasText && attCount === 0)),
             'aria-label': t('Restore failed message to input'),
             onClick: () => onRestore?.(entry),
           }, t('Restore to input')),
@@ -59,9 +73,9 @@ export function FailedSendBar({ items, disabled = false, retryingId = null, onRe
             type: 'button',
             className: 'dsb-failed-x',
             disabled: busy,
-            'aria-label': t('Dismiss failed message'),
-            title: t('Dismiss'),
-            onClick: () => onDismiss?.(entry),
+            'aria-label': t('Discard'),
+            title: t('Discard'),
+            onClick: () => setDiscardId(entry.id),
           }, h(CloseIcon))))
     }))
 }

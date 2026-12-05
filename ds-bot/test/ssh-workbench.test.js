@@ -69,6 +69,7 @@ test('an upgraded SSH task keeps its legacy Local path after v3 saved only the S
     localTaskFolder: record => record.workDir ?? '/legacy/team',
     teamFolder: () => '/legacy/team',
     assertTaskWorkspaceIdle() {},
+    save: async ({ prepare }) => prepare()?.commit(),
     inspectLocalTaskWorkspace: async record => {
       assert.equal(record, room)
       throw Object.assign(new Error('The old directory is missing'), { code: 'bot/not-found' })

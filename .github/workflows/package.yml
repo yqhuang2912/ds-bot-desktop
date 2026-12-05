@@ -6,7 +6,7 @@ on:
   pull_request:
   schedule:
     # Daily full cross-platform desktop packaging verification at 19:00 UTC
-    # (03:00 +08:00) targeting dev. Caches remain read-only on schedule so dev code never
+    # (03:00 +08:00) targeting develop. Caches remain read-only on schedule so develop never
     # writes into main's release cache scope.
     - cron: '0 19 * * *'
   workflow_dispatch:
@@ -54,7 +54,7 @@ jobs:
     steps:
       - uses: actions/checkout@v4
         with:
-          ref: ${{ github.event_name == 'schedule' && 'dev' || (github.event_name == 'workflow_dispatch' && github.event.inputs.ref || '') }}
+          ref: ${{ github.event_name == 'schedule' && 'develop' || (github.event_name == 'workflow_dispatch' && github.event.inputs.ref || '') }}
           fetch-depth: 0
       - name: Classify changed paths
         id: filter

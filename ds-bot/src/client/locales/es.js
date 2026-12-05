@@ -2540,6 +2540,7 @@ export const ES = {
   "Stop generating": "Detener generación",
   "Image": "Imagen",
   "File too large (max {size})": "Archivo demasiado grande (máx. {size})",
+  "Attachments exceed the total limit of {size}": "Los archivos adjuntos superan el límite total de {size}",
   "Lines {start}–{end} of {total}": "Líneas {start}–{end} de {total}",
   "{done} / {total}": "{done} / {total}",
   "Keyboard shortcuts": "Atajos de teclado",

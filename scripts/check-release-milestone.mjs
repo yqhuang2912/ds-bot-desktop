@@ -350,7 +350,7 @@ export function resolveActiveDevMilestone(currentVersion, milestones = []) {
 /**
  * Pure PR merge-guard evaluation:
  *   1. Blocks any PR carrying the `needs-product-ok` label.
- *   2. Blocks any PR targeting `dev` whose Milestone is ahead of the active `dev` release Milestone.
+ *   2. Blocks any PR targeting the development branch with a Milestone ahead of its active release Milestone.
  */
 export function evaluatePrMergeGuard({
   baseRef,
@@ -372,7 +372,7 @@ export function evaluatePrMergeGuard({
 
   let activeMilestone = null
   let prMilestoneParsed = null
-  if (baseRef === 'dev' && typeof prMilestoneTitle === 'string' && prMilestoneTitle.trim() !== '') {
+  if ((baseRef === 'develop' || baseRef === 'dev') && typeof prMilestoneTitle === 'string' && prMilestoneTitle.trim() !== '') {
     prMilestoneParsed = parseSemver(prMilestoneTitle)
     const active = resolveActiveDevMilestone(currentVersion, milestones)
     activeMilestone = active ? active.parsed.tag : null
@@ -380,7 +380,7 @@ export function evaluatePrMergeGuard({
       if (active !== null && compareSemver(prMilestoneParsed, active.parsed) > 0) {
         reasons.push({
           code: 'future-milestone',
-          message: `PR targets "dev" with future Milestone "${prMilestoneParsed.tag}", ahead of active release Milestone "${active.parsed.tag}". Wait until "${active.parsed.tag}" is cut or retarget the Milestone.`,
+          message: `PR targets "${baseRef}" with future Milestone "${prMilestoneParsed.tag}", ahead of active release Milestone "${active.parsed.tag}". Wait until "${active.parsed.tag}" is cut or retarget the Milestone.`,
         })
       } else if (active === null) {
         const current = parseSemver(currentVersion)
@@ -389,7 +389,7 @@ export function evaluatePrMergeGuard({
           if (!matchingOpen) {
             reasons.push({
               code: 'future-milestone',
-              message: `PR targets "dev" with Milestone "${prMilestoneParsed.tag}", which is ahead of current version "${current.tag}" and not an active open Milestone.`,
+              message: `PR targets "${baseRef}" with Milestone "${prMilestoneParsed.tag}", which is ahead of current version "${current.tag}" and not an active open Milestone.`,
             })
           }
         }
@@ -526,7 +526,7 @@ async function isIssueFixedInDevViaTimeline({
       ) {
         return true
       }
-    } else if (pr.base?.ref === 'dev') {
+    } else if (pr.base?.ref === 'develop' || pr.base?.ref === 'dev') {
       return true
     }
   }

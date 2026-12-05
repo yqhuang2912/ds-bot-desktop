@@ -13,9 +13,15 @@ const script = fileURLToPath(new URL('../scripts/release-notes.mjs', import.meta
 const read = file => readFileSync(new URL(file, import.meta.url), 'utf8')
 const names = version => PACKAGES.map(entry => packageName(version, entry))
 const MB = 1024 ** 2
+const releaseRepo = 'yqhuang2912/ds-bot-desktop'
 
 test('the packages carry the names electron-builder gives them, and copies drop the version', () => {
   assert.match(read('../electron-builder.yml'), /^artifactName: DS-Bot-\$\{version\}-\$\{os\}-\$\{arch\}\.\$\{ext\}$/mu)
+  const builder = YAML.parse(read('../electron-builder.yml'))
+  assert.deepEqual(builder.publish, { provider: 'github', owner: 'yqhuang2912', repo: 'ds-bot-desktop' })
+  const local = YAML.parse(read('../electron-builder.local.yml'))
+  assert.equal(local.publish, null)
+  assert.equal(local.extraMetadata.dsBotUpdates, 'disabled')
   assert.deepEqual(names('0.2.3'), [
     'DS-Bot-0.2.3-win-x64.exe',
     'DS-Bot-0.2.3-mac-arm64.zip',
@@ -42,22 +48,17 @@ test('the table lists Windows first, then macOS and Linux, and says which files 
   const block = downloadBlock({ version: '0.2.3', sizes })
   const rows = block.split('\n').filter(line => line.startsWith('| ') && !line.startsWith('| System'))
   assert.equal(rows.length, 5)
-  assert.match(rows[0], /^\| \*\*Windows 10\/11 \(64-bit \/ 64 位\)\*\*<br>Double-click to install \/ 双击安装 \| \[DS-Bot-0\.2\.3-win-x64\.exe\]\(https:\/\/github\.com\/Fei-Craft\/DS-Bot\/releases\/download\/v0\.2\.3\/DS-Bot-0\.2\.3-win-x64\.exe\) \| 100 MB \|$/u)
+  assert.match(rows[0], /^\| \*\*Windows 10\/11 \(64-bit \/ 64 位\)\*\*<br>Double-click to install \/ 双击安装 \| \[DS-Bot-0\.2\.3-win-x64\.exe\]\(https:\/\/github\.com\/yqhuang2912\/ds-bot-desktop\/releases\/download\/v0\.2\.3\/DS-Bot-0\.2\.3-win-x64\.exe\) \| 100 MB \|$/u)
   assert.match(rows[1], /^\| macOS, Apple chip .*mac-arm64\.zip.*\| 200 MB \|$/u)
   assert.match(rows[2], /^\| macOS, Intel .*mac-x64\.zip.*\| 300 MB \|$/u)
   assert.match(rows[3], /^\| Linux, AppImage .*linux-x86_64\.AppImage.*\| 400 MB \|$/u)
   assert.match(rows[4], /^\| Linux, deb .*linux-amd64\.deb.*\| 500 MB \|$/u)
   assert.match(block, /^## Download \/ 下载$/mu)
   assert.match(block, /The `\.blockmap`, `latest\*\.yml` and `ds-bot-\*\.tgz` files and the source code archives are for updates and the plugin/u)
-  assert.match(block, /\[SHA256SUMS\.txt\]\(https:\/\/github\.com\/Fei-Craft\/DS-Bot\/releases\/download\/v0\.2\.3\/SHA256SUMS\.txt\)/u)
-  assert.doesNotMatch(block, /Mirror/u)
-})
-
-test('a mirror comes before GitHub, and a fork links to its own releases', () => {
-  const sizes = Object.fromEntries(names('0.2.3').map(name => [name, MB]))
-  const block = downloadBlock({ version: '0.2.3', sizes, repo: 'someone/DS-Bot', mirror: 'https://mirror.example/ds-bot/v0.2.3/' })
-  assert.match(block, /\| DS-Bot-0\.2\.3-win-x64\.exe: \[Mirror \/ 国内镜像\]\(https:\/\/mirror\.example\/ds-bot\/v0\.2\.3\/DS-Bot-0\.2\.3-win-x64\.exe\) · \[GitHub\]\(https:\/\/github\.com\/someone\/DS-Bot\/releases\/download\/v0\.2\.3\/DS-Bot-0\.2\.3-win-x64\.exe\) \|/u)
-  assert.doesNotMatch(block, /Fei-Craft/u)
+  const downloadRoot = `https://github.com/${releaseRepo}/releases/download/v0.2.3/`
+  const downloadUrls = new Set([...block.matchAll(/\((https:\/\/[^)]+)\)/gu)].map(match => match[1]))
+  assert.deepEqual([...downloadUrls],
+    [...names('0.2.3'), 'SHA256SUMS.txt'].map(name => downloadRoot + name))
 })
 
 test('SHA256SUMS.txt lists each present package under both of its names and omits absent packages without fabricating hashes', () => {
@@ -109,12 +110,13 @@ test('the script hashes and copies the packages and prints the notes', (t) => {
   for (const name of names('0.2.3')) writeFileSync(join(from, name), `package ${name}`)
   writeFileSync(join(from, 'DS-Bot-0.2.3-win-x64.exe.blockmap'), 'map')
   writeFileSync(join(work, 'notes.md'), '- Fixed it\n')
-  const env = { ...process.env, GITHUB_REPOSITORY: '', MIRROR_BASE: '' }
+  const env = { ...process.env, GITHUB_REPOSITORY: 'Fei-Craft/DS-Bot', MIRROR_BASE: 'https://mirror.example/' }
   const run = spawnSync(process.execPath, [script, '0.2.3', from, to, join(work, 'notes.md')], { encoding: 'utf8', env })
   assert.equal(run.status, 0, run.stderr)
   assert.ok(run.stdout.startsWith('<!-- downloads -->\n## Download / 下载\n'))
   assert.ok(run.stdout.endsWith('<!-- /downloads -->\n\n- Fixed it\n'))
-  assert.match(run.stdout, /\/Fei-Craft\/DS-Bot\/releases\/download\/v0\.2\.3\/DS-Bot-0\.2\.3-win-x64\.exe/u)
+  assert.ok(run.stdout.includes(`https://github.com/${releaseRepo}/releases/download/v0.2.3/DS-Bot-0.2.3-win-x64.exe`))
+  assert.doesNotMatch(run.stdout, /Fei-Craft|mirror\.example/u)
   assert.deepEqual(readdirSync(to).sort(), [...PACKAGES.map(copyName), 'SHA256SUMS.txt'].sort())
   const sums = readFileSync(join(to, 'SHA256SUMS.txt'), 'utf8')
   for (const entry of PACKAGES) {
@@ -205,58 +207,57 @@ test('the script stops when a package is missing, so the release is not marked L
   assert.match(run.stderr, /has no DS-Bot-0\.2\.3-win-x64\.exe$/mu)
 })
 
-// A releases/latest link must never reach a release before primary builds + npm publish finish,
-// while macOS x64 runs asynchronously and refreshes checksums/notes after downloads succeeds.
-test('release.yml marks Latest after primary builds + publish, decouples macOS x64 async upload, gates Milestone', () => {
+test('publishing a GitHub release cannot start an npm or GitHub publishing job', () => {
+  const workflows = new URL('../../.github/workflows/', import.meta.url)
+  for (const file of readdirSync(workflows).filter(name => name.endsWith('.yml'))) {
+    const workflow = YAML.parse(read(`../../.github/workflows/${file}`))
+    const triggers = Array.isArray(workflow.on) ? workflow.on : typeof workflow.on === 'string' ? [workflow.on] : Object.keys(workflow.on)
+    assert.ok(!triggers.includes('release'), file)
+  }
+
   const workflow = YAML.parse(read('../../.github/workflows/release.yml'))
   const runs = job => (job.steps ?? []).map(step => step.run ?? '').join('\n')
-  const latest = Object.entries(workflow.jobs).filter(([, job]) => /gh release edit "\$TAG" --latest/u.test(runs(job)))
-  assert.equal(latest.length, 1)
-  const [name, job] = latest[0]
-  assert.equal(name, 'downloads')
-
-  const before = (jobName, seen = new Set()) => {
-    for (const need of [workflow.jobs[jobName].needs ?? []].flat()) if (!seen.has(need)) before(need, seen.add(need))
-    return seen
+  assert.deepEqual(Object.keys(workflow.on), ['workflow_dispatch'])
+  assert.equal(workflow.on.workflow_dispatch.inputs.sha.required, true)
+  assert.equal(workflow.jobs.validate.if, `github.repository == '${releaseRepo}'`)
+  assert.deepEqual(workflow.permissions, { contents: 'read' })
+  assert.match(runs(workflow.jobs.plugin), /^npm pack$/mu)
+  for (const [jobName, job] of Object.entries(workflow.jobs)) {
+    assert.ok(Object.values(job.permissions ?? {}).every(permission => permission === 'read'), jobName)
+    assert.doesNotMatch(runs(job), /\bnpm\s+publish\b|\bgh\s+release\b|release-upload\.mjs/u, jobName)
+    if (jobName === 'validate') continue
+    assert.equal(job.needs, 'validate')
+    assert.ok(job.steps.some(step => step.uses === 'actions/upload-artifact@v4'), jobName)
   }
-
-  // Primary producers must all finish before downloads marks Latest.
-  for (const primary of ['validate', 'publish', 'app-windows', 'app-macos-arm64', 'app-linux']) {
-    assert.ok(before(name).has(primary), `${name} must come after ${primary}`)
-  }
-
-  // Intel macOS x64 must NOT block Latest; it attaches via downloads-macos-x64 after downloads completes.
-  assert.ok(!before(name).has('app-macos-x64'), 'app-macos-x64 must not block downloads/Latest')
-  assert.ok(workflow.jobs['app-macos-x64'], 'app-macos-x64 job must exist')
-  const x64Attach = workflow.jobs['downloads-macos-x64']
-  assert.ok(x64Attach, 'downloads-macos-x64 job must exist')
-  assert.ok(before('downloads-macos-x64').has('downloads'))
-  assert.ok(before('downloads-macos-x64').has('app-macos-x64'))
-  assert.match(runs(x64Attach), /--merge-manifest/u)
-  assert.match(runs(x64Attach), /node scripts\/release-upload\.mjs /u)
-  assert.doesNotMatch(runs(x64Attach), /--latest/u)
-
-  // Top-level permissions stay read-only; contents:write is scoped to publishing jobs only.
-  assert.equal(workflow.permissions.contents, 'read')
-  assert.equal(workflow.jobs.publish.permissions?.contents, 'write')
-  assert.equal(workflow.jobs.downloads.permissions?.contents, 'write')
-  assert.equal(workflow.jobs['downloads-macos-x64'].permissions?.contents, 'write')
-
-  // Scope release milestone checks and hotfix trailers to the current release.
+  assert.equal(YAML.parse(read('../../.github/workflows/cut-release.yml')).jobs['cut-release'].if,
+    "github.repository == 'Fei-Craft/DS-Bot'")
+  assert.equal(YAML.parse(read('../../.github/workflows/nightly-release.yml')).jobs.check.if,
+    "github.repository == 'Fei-Craft/DS-Bot'")
   const validateRuns = runs(workflow.jobs.validate)
   assert.match(validateRuns, /check-release-milestone\.mjs/u)
   assert.match(validateRuns, /Hotfix-Release:/u)
   assert.match(validateRuns, /HEAD\^1\.\.HEAD/u)
   assert.doesNotMatch(validateRuns, /git log -n 2/u, 'validate must never inspect HEAD^1 history for hotfix trailers')
+})
 
-  // No app build job may attach assets directly to the GitHub release before publish succeeds.
-  for (const [other, cfg] of Object.entries(workflow.jobs)) {
-    if (other === name || other === 'downloads-macos-x64' || other === 'publish') continue
-    assert.doesNotMatch(runs(cfg), /gh release upload|release-upload\.mjs/u, `${other} must not upload directly to the release before publish passes`)
+test('release.yml checks that the dispatch and checkout both use the reviewed main SHA', () => {
+  const workflow = YAML.parse(read('../../.github/workflows/release.yml'))
+  const check = workflow.jobs.validate.steps.find(step => step.name === 'Check the reviewed commit')
+  const reviewed = '1'.repeat(40)
+  const other = '2'.repeat(40)
+  assert.equal(check.env.EXPECTED_SHA, '${{ inputs.sha }}')
+  for (const [ref, expected, dispatched, checkout, status] of [
+    ['refs/heads/main', reviewed, reviewed, reviewed, 0],
+    ['refs/heads/develop', reviewed, reviewed, reviewed, 1],
+    ['refs/heads/main', other, reviewed, reviewed, 1],
+    ['refs/heads/main', reviewed, reviewed, other, 1],
+  ]) {
+    const result = spawnSync('bash', ['-e', '-c', `git() { printf '%s\\n' "$CHECKOUT_SHA"; }\n${check.run}`], {
+      env: { ...process.env, EXPECTED_SHA: expected, GITHUB_REF: ref, GITHUB_SHA: dispatched, CHECKOUT_SHA: checkout },
+      encoding: 'utf8',
+    })
+    assert.equal(result.status, status, result.stdout || result.stderr)
   }
-  assert.match(job.steps.at(-1).run, /^gh release edit "\$TAG" --latest$/u)
-  assert.match(runs(job), /node scripts\/release-notes\.mjs /u)
-  assert.match(runs(job), /node scripts\/release-upload\.mjs /u)
 })
 
 test('release.yml hotfix detection scopes to current release commits and never inherits a previous hotfix on HEAD^1', (t) => {
@@ -314,7 +315,7 @@ test('release.yml hotfix detection scopes to current release commits and never i
 test('both READMEs link the latest release and do not hard-code release version numbers', () => {
   for (const file of ['../../README.md', '../../README.zh.md']) {
     const text = read(file)
-    assert.match(text, /\(https:\/\/github\.com\/Fei-Craft\/DS-Bot\/releases\/latest\)/u, file)
+    assert.ok(text.includes(`(https://github.com/${releaseRepo}/releases/latest)`), file)
     assert.doesNotMatch(text, /ds-bot-\d+\.\d+\.\d+\.tgz|DS-Bot#v\d/u, file)
   }
 })

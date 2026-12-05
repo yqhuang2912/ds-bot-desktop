@@ -4,6 +4,7 @@ import { TASK_SEND_MESSAGE } from '../../../ds-bot/src/shared/task-send.js'
 const NAMESPACE = 'ds-bot-workbench'
 const ZH = {
   'Full path': '完整路径',
+  'File details': '文件详情',
   'Initialize this task’s workspace to send a message.': '在右栏初始化任务工作区后即可发送消息。',
   'SSH connections': 'SSH 连接',
   'New SSH connection': '新建 SSH 连接',
@@ -18,6 +19,8 @@ const ZH = {
   'No matching connections': '没有匹配的连接',
   'No SSH connections yet': '还没有 SSH 连接',
   'Initialize workspace': '初始化工作区',
+  'Start locally': '在本机开始',
+  'Use remote workspace': '使用远程工作区',
   'Initializing…': '正在初始化…',
   'Switch workspace': '切换到此工作区',
   'Set shared root': '设置根目录',
@@ -66,10 +69,12 @@ const ZH = {
   'Terminals are unavailable for this task': '此任务的终端不可用',
   'Choose an SSH connection that allows terminals': '请选择允许使用终端的 SSH 连接',
   'Resize workbench': '调整工作台宽度',
+  'Drag to resize. Double-click or press Enter to reset.': '拖动调整大小，双击或按回车恢复默认尺寸。',
   'Resize terminal': '调整终端高度',
 }
 const ZH_TW = {
   'Full path': '完整路徑',
+  'File details': '檔案詳細資料',
   'Initialize this task’s workspace to send a message.': '在右欄初始化任務工作區後即可傳送訊息。',
   'SSH connections': 'SSH 連線',
   'New SSH connection': '新增 SSH 連線',
@@ -84,6 +89,8 @@ const ZH_TW = {
   'No matching connections': '沒有符合的連線',
   'No SSH connections yet': '還沒有 SSH 連線',
   'Initialize workspace': '初始化工作區',
+  'Start locally': '在本機開始',
+  'Use remote workspace': '使用遠端工作區',
   'Initializing…': '正在初始化…',
   'Switch workspace': '切換至此工作區',
   'Set shared root': '設定根目錄',
@@ -132,6 +139,7 @@ const ZH_TW = {
   'Terminals are unavailable for this task': '此任務的終端機無法使用',
   'Choose an SSH connection that allows terminals': '請選擇允許使用終端機的 SSH 連線',
   'Resize workbench': '調整工作台寬度',
+  'Drag to resize. Double-click or press Enter to reset.': '拖曳調整大小，按兩下或按 Enter 恢復預設尺寸。',
   'Resize terminal': '調整終端機高度',
 }
 

@@ -2506,6 +2506,7 @@ export const JA = {
   "Stop generating": "生成を停止",
   "Image": "画像",
   "File too large (max {size})": "ファイルが大きすぎます（最大 {size}）",
+  "Attachments exceed the total limit of {size}": "添付ファイルの合計が上限の {size} を超えています",
   "Lines {start}–{end} of {total}": "{start}–{end} 行 / 全 {total} 行",
   "{done} / {total}": "{done} / {total}",
   "Keyboard shortcuts": "キーボードショートカット",

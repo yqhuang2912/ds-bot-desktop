@@ -1,6 +1,6 @@
 import { randomUUID } from 'node:crypto'
 import { StringDecoder } from 'node:string_decoder'
-import { remoteRootName, sshError, withSsh } from './ssh-transport.js'
+import { sshError, withSsh } from './ssh-transport.js'
 
 const dim = (value, fallback, minimum, maximum) => Number.isFinite(value)
   ? Math.min(maximum, Math.max(minimum, Math.trunc(value))) : fallback
@@ -51,7 +51,7 @@ export function sshTerminals(rt, current) {
     const { taskId, binding, connection } = environment
     const id = `ssh-term-${randomUUID()}`
     const owner = { taskId, environmentId: binding.environmentId, id }
-    const term = { owner, cwd: binding.root, title: remoteRootName(binding.root), customTitle: false, environment,
+    const term = { owner, cwd: binding.root, title: environment.project.projectName, customTitle: false, environment,
       parts: [], size: 0, end: 0, clearedAt: 0, exited: false, exitCode: null }
     const { cols, rows } = dimensions(body)
     const ready = `DS_BOT_SSH_${randomUUID()}`

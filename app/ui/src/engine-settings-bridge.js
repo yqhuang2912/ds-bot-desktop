@@ -4,6 +4,7 @@
 import { Suspense, createElement as h, useEffect, useMemo, useState } from 'react'
 import { t } from '../../../ds-bot/src/client/i18n.js'
 import { FolderIcon, TerminalIcon } from '../../../ds-bot/src/client/icons.js'
+import { NotificationsRow } from '../../../ds-bot/src/client/notifications.js'
 import { workbenchText } from './task-workbench-text.js'
 import { SelectMenu } from '../../../ds-bot/src/client/select-menu.js'
 import { bustImportUrl } from './import-url.js'
@@ -136,6 +137,7 @@ export function registerEngineSettingsPlugin(runtime, { pages, loadEngineSetting
     ctx.slot({ name: SETTINGS_SECTION_SLOT, id: 'agent-presets', priority: 30, meta: { labelKey: 'Agent presets' } }, LazyAgentPresetsSection)
     ctx.slot({ name: SETTINGS_SECTION_SLOT, id: 'archived-sessions', priority: 40, meta: { labelKey: 'Archived sessions', surface: 'agent' } }, LazyArchivedSessionsSection)
     ctx.slot({ name: SETTINGS_GENERAL_ITEM_SLOT, id: 'language', priority: 1, meta: { sync: true } }, LanguageGeneralItem)
+    ctx.slot({ name: SETTINGS_GENERAL_ITEM_SLOT, id: 'notifications', priority: 5, meta: { sync: true } }, NotificationsRow)
   })
 }
 

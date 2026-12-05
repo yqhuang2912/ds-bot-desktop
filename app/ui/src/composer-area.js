@@ -19,8 +19,10 @@ import { hasEscapeLayer } from '../../../ds-bot/src/client/overlay-hooks.js'
 import { PasteCard, foldPastedText, pastedName } from '../../../ds-bot/src/client/paste-card.js'
 import { mergeRescuedDraft, readRescuedForChat } from '../../../ds-bot/src/client/question-draft.js'
 import { QuestionDock } from '../../../ds-bot/src/client/questions.js'
+import { holdReloadForSend } from '../../../ds-bot/src/client/reload-action.js'
 import { SecretDock } from '../../../ds-bot/src/client/secret-card.js'
 import { STORAGE } from '../../../ds-bot/src/client/storage.js'
+import { keepFailedSends, readFailedSends } from '../../../ds-bot/src/client/team-core/drafts.js'
 import { quoteMarkdown } from '../../../ds-bot/src/client/text-annotation.js'
 import { WidgetDock } from '../../../ds-bot/src/client/widget-cell.js'
 import { WorkPauseDock } from '../../../ds-bot/src/client/work-pause-card.js'
@@ -99,6 +101,12 @@ export { clearFailedSends, pruneFailedSends }
 
 let failedSendSeq = 0
 const liveWithdrawByChat = new Map()
+const liveFailedSendsByChat = new Map()
+function writeFailedSends(chatKey, items) {
+  keepFailedSends(chatKey, items)
+  liveFailedSendsByChat.get(chatKey)?.(items)
+}
+
 // Per-chat monotonic revision tracking ownership of the saved draft slot so a late
 // unmounted send failure never overwrites a newer draft written after switching chats.
 const draftRevisions = new Map()
@@ -160,7 +168,7 @@ export async function stageAttachmentItems(items, actions, { forceReupload = fal
   const maxBatch = limits?.maxBatchBytes ?? FALLBACK_MAX_BATCH_BYTES
   const batchCost = items.reduce((sum, item) => sum + stagedByteCost(item.size, item.isImage), 0)
   if (batchCost > maxBatch) {
-    throw new Error(t('File too large (max {size})', { size: fileSizeText(maxBatch) }))
+    throw new Error(t('Attachments exceed the total limit of {size}', { size: fileSizeText(maxBatch) }))
   }
   const images = []
   const files = []
@@ -438,7 +446,8 @@ function AgentComposerPlus({ disabled, fileInput, actions }) {
     canTerminal ? h('button', { type: 'button', role: 'menuitem', onClick: openTerminal }, h(TerminalIcon), h('span', { className: 'bt-menu-label' }, t('Terminal'))) : null), document.body) : null)
 }
 
-export const Composer = memo(function Composer({ sessionId, placeholder, disabled, running, onSend, onStop, addFilesRef, withdrawRef, insertQuoteRef, actions, feed, useUi, useRoster, useWork, useSessions, useSessionQueues, useRescuedDrafts }) {
+export const Composer = memo(function Composer({ sessionId, placeholder, disabled: inputDisabled, sendBlocked, running, onSend, onStop, addFilesRef, withdrawRef, insertQuoteRef, actions, feed, useUi, useRoster, useWork, useSessions, useSessionQueues, useRescuedDrafts }) {
+  const disabled = inputDisabled || sendBlocked
   const roster = useRoster(value => value)
   const sessions = (useSessions ?? NO_SESSIONS_HOOK)(value => value)
   const sessionQueue = (useSessionQueues ?? NO_OBJ_HOOK)(map => map?.[sessionId] ?? EMPTY_LIST)
@@ -543,10 +552,14 @@ export const Composer = memo(function Composer({ sessionId, placeholder, disable
   const rescued = useRescuedDrafts?.(state => readRescuedForChat(state, chatId, sessionId)) ?? ''
 
   useEffect(() => {
-    setFailedSends(pendingFailedByChat.get(chatKey) ?? [])
+    liveFailedSendsByChat.set(chatKey, setFailedSends)
+    setFailedSends(readFailedSends(chatKey))
     setRetryingFailedId(null)
     setCommandNotice(null)
     setZoomedAttachment(null)
+    return () => {
+      if (liveFailedSendsByChat.get(chatKey) === setFailedSends) liveFailedSendsByChat.delete(chatKey)
+    }
   }, [chatKey])
 
   // Load classic session controls (model, effort, permissions, plan state).
@@ -644,7 +657,7 @@ export const Composer = memo(function Composer({ sessionId, placeholder, disable
   useEffect(() => {
     const isMount = !mountedFocusRef.current
     mountedFocusRef.current = true
-    if (disabled) return
+    if (inputDisabled) return
     if (typeof document !== 'undefined') {
       if (document.querySelector?.('[aria-modal="true"]')) return
       const activeEl = document.activeElement
@@ -660,7 +673,7 @@ export const Composer = memo(function Composer({ sessionId, placeholder, disable
       }
     }
     field.current?.focus?.()
-  }, [chatKey, sessionId, disabled])
+  }, [chatKey, sessionId, inputDisabled])
   useEffect(() => { if (!running) setStopping(false) }, [running, sessionId])
   useEffect(() => {
     const owned = ownedUrlsRef.current
@@ -808,7 +821,14 @@ export const Composer = memo(function Composer({ sessionId, placeholder, disable
     if (!chatId || hydratedChatRef.current === chatId) return
     const switching = hydratedChatRef.current !== null
     hydratedChatRef.current = chatId
-    const savedText = readSavedDraftText(chatId)
+    let savedText = readSavedDraftText(chatId)
+    const recovered = readFailedSends(chatKey)
+    if (savedText === '' && (switching || textRef.current === '') && recovered.length === 1 && recovered[0].recovered
+      && takeDraft({ chatId, part: sessionId, text: '', attached: 0 }).files.length === 0) {
+      savedText = recovered[0].text
+      keepDraftText({ chatId, part: sessionId, text: savedText })
+      writeFailedSends(chatKey, [])
+    }
     if (switching) {
       abortAllUploads()
       for (const item of attachmentsRef.current ?? []) {
@@ -847,7 +867,7 @@ export const Composer = memo(function Composer({ sessionId, placeholder, disable
         for (const item of next) startAttachmentUpload(item)
       }
     }
-  }, [chatId, sessionId, buildAttachmentEntries, abortAllUploads, startAttachmentUpload])
+  }, [chatId, chatKey, sessionId, buildAttachmentEntries, abortAllUploads, startAttachmentUpload])
 
   // Land rescued unsubmitted text from an externally cancelled/superseded question card into
   // the composer draft and persist it before clearing the rescue queue.
@@ -914,7 +934,7 @@ export const Composer = memo(function Composer({ sessionId, placeholder, disable
     if (list.length === 0) return
     const { next, oversizedBytes, overBudgetBytes } = buildAttachmentEntries(list, extraMeta)
     if (oversizedBytes > 0) setError(t('File too large (max {size})', { size: fileSizeText(oversizedBytes) }))
-    else if (overBudgetBytes > 0) setError(t('File too large (max {size})', { size: fileSizeText(overBudgetBytes) }))
+    else if (overBudgetBytes > 0) setError(t('Attachments exceed the total limit of {size}', { size: fileSizeText(overBudgetBytes) }))
     else if (next.length > 0) setError(null)
     if (next.length > 0) {
       draftEditSeqRef.current += 1
@@ -1013,17 +1033,13 @@ export const Composer = memo(function Composer({ sessionId, placeholder, disable
 
   const pushFailedSend = useCallback((targetKey, entry) => {
     trackFailedUrls(entry.items, true)
-    const next = [...(pendingFailedByChat.get(targetKey) ?? []), entry]
-    pendingFailedByChat.set(targetKey, next)
-    if (mountedRef.current && chatKeyRef.current === targetKey) setFailedSends(next)
+    writeFailedSends(targetKey, [...readFailedSends(targetKey), entry])
   }, [])
 
   const removeFailedSend = useCallback((entryId, { revoke = false, targetKey = chatKeyRef.current } = {}) => {
     const current = pendingFailedByChat.get(targetKey) ?? []
     const removed = current.find(item => item.id === entryId)
     const next = current.filter(item => item.id !== entryId)
-    if (next.length > 0) pendingFailedByChat.set(targetKey, next)
-    else pendingFailedByChat.delete(targetKey)
     if (removed) {
       trackFailedUrls(removed.items, false)
       for (const item of removed.items ?? []) {
@@ -1036,28 +1052,29 @@ export const Composer = memo(function Composer({ sessionId, placeholder, disable
         }
       }
     }
-    if (mountedRef.current && chatKeyRef.current === targetKey) setFailedSends(next)
+    writeFailedSends(targetKey, next)
   }, [])
 
   const retryFailedSend = useCallback(async (entry) => {
-    if (disabled || retryingFailedId !== null) return
+    if (disabled || entry.restoreOnly || retryingFailedId !== null) return
     const targetKey = chatKeyRef.current
     setRetryingFailedId(entry.id)
     setError(null)
     trackInFlightUrls(entry.items, true)
+    const releaseReload = holdReloadForSend()
     try {
-      await onSend(entry.text, entry.items)
+      await onSend(entry.text, entry.items, entry.taskSend ? { expectedTaskSend: entry.taskSend } : undefined)
       trackInFlightUrls(entry.items, false)
       removeFailedSend(entry.id, { revoke: false, targetKey })
     } catch (failure) {
       trackInFlightUrls(entry.items, false)
       const msg = failure?.message ?? String(failure)
       const next = (pendingFailedByChat.get(targetKey) ?? []).map(item => (
-        item.id === entry.id ? { ...item, error: msg } : item
+        item.id === entry.id ? { ...item, error: msg, restoreOnly: failure?.code === TASK_SEND_CHANGED } : item
       ))
-      if (next.length > 0) pendingFailedByChat.set(targetKey, next)
-      if (mountedRef.current && chatKeyRef.current === targetKey) setFailedSends(next)
+      writeFailedSends(targetKey, next)
     } finally {
+      releaseReload()
       if (mountedRef.current) setRetryingFailedId(cur => (cur === entry.id ? null : cur))
     }
   }, [disabled, retryingFailedId, onSend, removeFailedSend])
@@ -1070,7 +1087,7 @@ export const Composer = memo(function Composer({ sessionId, placeholder, disable
       const usedCost = currentItems.reduce((sum, item) => sum + stagedByteCost(item.size, item.isImage), 0)
       const addCost = incomingItems.reduce((sum, item) => sum + stagedByteCost(item.size, item.isImage), 0)
       if (usedCost + addCost > limits.maxBatchBytes) {
-        setError(t('File too large (max {size})', { size: fileSizeText(limits.maxBatchBytes) }))
+        setError(t('Attachments exceed the total limit of {size}', { size: fileSizeText(limits.maxBatchBytes) }))
         return
       }
     }
@@ -1105,10 +1122,11 @@ export const Composer = memo(function Composer({ sessionId, placeholder, disable
       }
     }
     const targetKey = chatKeyRef.current
-    const nextList = (pendingFailedByChat.get(targetKey) ?? []).filter(item => item.id !== entry.id)
-    if (nextList.length > 0) pendingFailedByChat.set(targetKey, nextList)
-    else pendingFailedByChat.delete(targetKey)
-    setFailedSends(nextList)
+    if (chatId && entry.text) {
+      draftRevisions.set(chatId, (draftRevisions.get(chatId) ?? 0) + 1)
+      keepDraftText({ chatId, part: sessionId, text: nextText })
+    }
+    writeFailedSends(targetKey, (pendingFailedByChat.get(targetKey) ?? []).filter(item => item.id !== entry.id))
     setError(null)
     const focusEnd = () => {
       field.current?.focus?.()
@@ -1116,7 +1134,7 @@ export const Composer = memo(function Composer({ sessionId, placeholder, disable
     }
     if (typeof requestAnimationFrame === 'function') requestAnimationFrame(focusEnd)
     else focusEnd()
-  }, [startAttachmentUpload])
+  }, [chatId, sessionId, startAttachmentUpload])
 
   const runClassicCommand = useCallback(async (line, items = []) => {
     if (!isAgentChat || disabled || typeof actions?.runSessionCommand !== 'function') return false
@@ -1331,11 +1349,14 @@ export const Composer = memo(function Composer({ sessionId, placeholder, disable
     setAttachments([])
     const clearedRev = originChatId ? writeDraft({ chatId: originChatId, part: originSessionId, text: '', files: [] }) : null
     trackInFlightUrls(items, true)
+    const releaseReload = holdReloadForSend()
+    let taskSend
     try {
       const sendOptions = {
         ...(options?.mode ? { mode: options.mode } : {}),
         pendingUploads: uploadPromisesRef.current,
         limits: attachmentLimitsOf(rosterRef.current),
+        onCaptureTaskSend: owner => { taskSend = owner },
       }
       await onSend(value, items, sendOptions)
       trackInFlightUrls(items, false)
@@ -1346,7 +1367,7 @@ export const Composer = memo(function Composer({ sessionId, placeholder, disable
     } catch (failure) {
       trackInFlightUrls(items, false)
       const errMsg = failure?.message ?? String(failure)
-      const failedText = failure?.draftText ?? value
+      const failedText = failure?.draftText === undefined || failure.draftText === value ? text : failure.draftText
       const activeBot = rosterRef.current?.byId?.[sessionIdRef.current]
       const activeRoom = rosterRef.current?.roomsById?.[sessionIdRef.current]
       const isSameChat = chatKeyRef.current === originChatKey
@@ -1367,8 +1388,23 @@ export const Composer = memo(function Composer({ sessionId, placeholder, disable
           ? { ...item, status: 'error', progress: 0, stagedId: null, uploadError: errMsg }
           : item
       ))
+      const restoreOnly = failure?.code === TASK_SEND_CHANGED
+      const saveFailed = () => pushFailedSend(originChatKey, {
+        id: `fail-${++failedSendSeq}`,
+        text: failedText,
+        items: failedItems,
+        error: errMsg,
+        restoreOnly,
+        taskSend,
+        time: Date.now(),
+      })
+      if (restoreOnly) {
+        saveFailed()
+        return
+      }
+      const newerSavedText = readSavedDraftText(originChatId) !== ''
       if (!mountedRef.current || !isSameChat) {
-        if (failure?.code !== TASK_SEND_CHANGED && originChatId && draftRevisions.get(originChatId) === clearedRev) {
+        if (!newerSavedText && !liveFailedSendsByChat.has(originChatKey) && originChatId && draftRevisions.get(originChatId) === clearedRev) {
           writeDraft({
             chatId: originChatId,
             part: originSessionId,
@@ -1389,27 +1425,15 @@ export const Composer = memo(function Composer({ sessionId, placeholder, disable
         } else {
           // A newer draft was written while this send was in flight: preserve the failed
           // message in the recovery shelf so neither the new draft nor the failed send is lost.
-          pushFailedSend(originChatKey, {
-            id: `fail-${++failedSendSeq}`,
-            text: failedText,
-            items: failedItems,
-            error: errMsg,
-            time: Date.now(),
-          })
+          saveFailed()
         }
         return
       }
-      const userAlreadyTyping = textRef.current !== '' || (attachmentsRef.current?.length ?? 0) > 0
+      const userAlreadyTyping = newerSavedText || textRef.current !== '' || (attachmentsRef.current?.length ?? 0) > 0
       if (userAlreadyTyping) {
         // User already started typing the next message: keep their active draft untouched
         // and surface the failed message in the recovery shelf with Retry & Restore actions.
-        pushFailedSend(chatKeyRef.current, {
-          id: `fail-${++failedSendSeq}`,
-          text: failedText,
-          items: failedItems,
-          error: errMsg,
-          time: Date.now(),
-        })
+        saveFailed()
         return
       }
       setText(() => {
@@ -1422,7 +1446,10 @@ export const Composer = memo(function Composer({ sessionId, placeholder, disable
           return restored
         })
       }
+      if (originChatId && failedText !== '') keepDraftText({ chatId: originChatId, part: originSessionId, text: failedText })
       setError(errMsg)
+    } finally {
+      releaseReload()
     }
   }
 
@@ -1466,9 +1493,10 @@ export const Composer = memo(function Composer({ sessionId, placeholder, disable
       ref: field,
       rows: 1,
       value: text,
-      disabled,
+      disabled: inputDisabled,
       placeholder: effectivePlaceholder,
       'aria-label': effectivePlaceholder,
+      'aria-describedby': sendBlocked && !inputDisabled ? 'dsb-task-workspace-status' : undefined,
       'data-bt-composer-input': '',
       onChange: (event) => {
         draftEditSeqRef.current += 1
@@ -1547,9 +1575,10 @@ export const Composer = memo(function Composer({ sessionId, placeholder, disable
         const modEnter = event.key === 'Enter' && (event.metaKey || event.ctrlKey) && !event.altKey && !event.shiftKey
         const submitMode = submitModeForKey({ running, enterToSend, runningEnter, plainEnter, modEnter })
         if (submitMode !== null && !isComposing(event)) {
+          event.preventDefault()
+          if (disabled) return
           // On an empty composer while running with queued user messages, Enter steers them now.
           if (text.trim() === '' && attachments.length === 0 && running && userQueuedIds.length > 0 && typeof actions?.steerSessionQueue === 'function') {
-            event.preventDefault()
             if (steeringRef.current) return
             steeringRef.current = true
             void Promise.resolve(actions.steerSessionQueue(sessionId, userQueuedIds))
@@ -1557,7 +1586,6 @@ export const Composer = memo(function Composer({ sessionId, placeholder, disable
               .finally(() => { steeringRef.current = false })
             return
           }
-          event.preventDefault()
           void submit({ mode: running ? submitMode : undefined })
         }
       },
@@ -1570,8 +1598,8 @@ export const Composer = memo(function Composer({ sessionId, placeholder, disable
       className: 'dsb-stop',
       disabled: stopping,
       'aria-busy': stopping || undefined,
-      'aria-label': t('Stop generating'),
-      title: t('Stop generating'),
+      'aria-label': t(stopping ? 'Stopping…' : 'Stop generating'),
+      title: t(stopping ? 'Stopping…' : 'Stop generating'),
       onClick: () => { void stop() },
     }, h(StopIcon)) : null,
     h('button', {
@@ -1587,6 +1615,7 @@ export const Composer = memo(function Composer({ sessionId, placeholder, disable
     h(FailedSendBar, {
       items: failedSends,
       disabled,
+      allowTextRestore: !inputDisabled,
       retryingId: retryingFailedId,
       onRetry: entry => { void retryFailedSend(entry) },
       onRestore: restoreFailedSend,
@@ -1609,7 +1638,7 @@ export const Composer = memo(function Composer({ sessionId, placeholder, disable
       'data-multiline': (text.includes('\n') || attachments.length > 0) || undefined,
       'data-running': (running && typeof onStop === 'function') || undefined,
       onMouseDown: (event) => {
-        if (disabled || event.button !== 0) return
+        if (inputDisabled || event.button !== 0) return
         const target = event.target
         if (!target) return
         // Ignore React portal events bubbling from dialogs/menus rendered outside the card DOM.
@@ -1652,7 +1681,7 @@ export const Composer = memo(function Composer({ sessionId, placeholder, disable
           trailingControls))
       : h(Fragment, null,
         h('div', { className: 'dsb-composer-tools' },
-          h(ComposerPlus, { sessionId, inputActions, useRoster, useWork, actions })),
+          h(ComposerPlus, { sessionId, inputActions, useRoster, useWork, actions, draftActionsDisabled: disabled })),
         inputField,
         trailingControls)))
 })
@@ -1708,7 +1737,7 @@ export const ComposerArea = memo(function ComposerArea({
   return h('div', { ref: composerRootRef, className: 'dsb-composer-root' },
     taskIssue && !viewingSubagent ? h('div', { className: 'dsb-engine-notice', role: 'status' },
       t(taskIssue), ' ', h('button', { type: 'button', className: 'bt-mini', onClick: () => actions.openSettings('groups', roomId) }, t('Group settings'))) : null,
-    workspaceUnavailable && !taskIssue && !viewingSubagent ? h('div', { className: 'dsb-engine-notice', role: 'status' },
+    workspaceUnavailable && !taskIssue && !viewingSubagent ? h('div', { id: 'dsb-task-workspace-status', className: 'dsb-engine-notice', role: 'status' },
       workbenchText(workspaceUninitialized ? 'Initialize this task’s workspace to send a message.' : 'Wait for the task workspace to be ready before sending.')) : null,
     !viewingSubagent ? h(MemoMemberDock, { sessionId: activeSessionId, useRoster: hooks.useRoster, useWork, useComputer, actions }) : null,
     !viewingSubagent ? h(MemoModelChoiceDock, { sessionId: activeSessionId, useRoster: hooks.useRoster, actions }) : null,
@@ -1741,6 +1770,7 @@ export const ComposerArea = memo(function ComposerArea({
       : h(Composer, {
         sessionId: activeSessionId,
         disabled: locked,
+        sendBlocked: workspaceUnavailable,
         running,
         placeholder,
         onSend,

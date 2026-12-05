@@ -585,7 +585,7 @@ test('ReleaseNotesDialog shows only current version (never older ones), renders 
   assert.match(dialog.textContent, /Highlight A/)
   assert.match(dialog.textContent, /Thanks!/)
   assert.doesNotMatch(dialog.textContent, /Earlier B|Earlier versions|Hide earlier/)
-  assert.ok(dialog.querySelector('a.bt-rn-link'))
+  assert.equal(dialog.querySelector('a.bt-rn-link').href, 'https://github.com/yqhuang2912/ds-bot-desktop/releases')
 
   // Escape closes only ReleaseNotesDialog, not underlying Settings layer.
   await act(async () => {

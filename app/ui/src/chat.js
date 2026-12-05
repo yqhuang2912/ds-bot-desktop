@@ -5,6 +5,9 @@ import { t } from '../../../ds-bot/src/client/i18n.js'
 import { currentPart } from '../../../ds-bot/src/client/text.js'
 import { TextSelectionAction } from '../../../ds-bot/src/client/text-annotation.js'
 import { taskRoomIssue } from '../../../ds-bot/src/shared/task-room.js'
+import { TASK_SEND_CHANGED, TASK_SEND_MESSAGE } from '../../../ds-bot/src/shared/task-send.js'
+import { matchesEnvironment } from './task-environment.js'
+import { workbenchText } from './task-workbench-text.js'
 import { Transcript, adaptRoomItem, adaptRoomItems, mergeIncrementalItems, mergeLatestPage } from './chat-transcript.js'
 import {
   ComposerArea,
@@ -367,6 +370,10 @@ export function Chat({ sessionId, team, registry, classic = false, workspaceUnav
   // Shown at once: the message can arrive on the follow/feed before the request returns.
   const send = useCallback(async (text, items = [], options = {}) => {
     const taskSend = actions.captureTaskSend?.(activeSessionId)
+    if (options.expectedTaskSend && !matchesEnvironment(options.expectedTaskSend, taskSend)) {
+      throw Object.assign(new Error(workbenchText(TASK_SEND_MESSAGE)), { code: TASK_SEND_CHANGED })
+    }
+    options.onCaptureTaskSend?.(taskSend)
     transcriptRef.current?.followBottom?.()
     const myGen = sendGen.current
     const sendMode = options?.mode === 'steer' ? 'steer' : (options?.mode === 'queue' ? 'queue' : undefined)
@@ -452,7 +459,7 @@ export function Chat({ sessionId, team, registry, classic = false, workspaceUnav
   // Once a Bot has a model (even if kickoff was held after a blocking failure), keep input editable.
   const waitingForModel = bot?.waiting === true && !bot?.model
   const taskIssue = taskRoomIssue(room, id => roster.byId[id])
-  const locked = waitingForModel || readOnly || Boolean(taskIssue) || workspaceUnavailable
+  const locked = waitingForModel || readOnly || Boolean(taskIssue)
   const useSessionQueues = hooks.useSessionQueues ?? NO_OBJ_HOOK
 
   // Once an optimistic message lands in the live Queue Dock, drop its faded pending bubble
@@ -486,13 +493,13 @@ export function Chat({ sessionId, team, registry, classic = false, workspaceUnav
   }, [queuedRows, clearPendingUsers])
 
   const onDragEnter = (event) => {
-    if (locked || !hasFileDrag(event.dataTransfer)) return
+    if (locked || workspaceUnavailable || !hasFileDrag(event.dataTransfer)) return
     event.preventDefault()
     dragDepth.current += 1
     setDragging(true)
   }
   const onDragOver = (event) => {
-    if (locked || !hasFileDrag(event.dataTransfer)) return
+    if (locked || workspaceUnavailable || !hasFileDrag(event.dataTransfer)) return
     event.preventDefault()
     if (event.dataTransfer) event.dataTransfer.dropEffect = 'copy'
   }
@@ -505,7 +512,7 @@ export function Chat({ sessionId, team, registry, classic = false, workspaceUnav
   const onDrop = (event) => {
     dragDepth.current = 0
     setDragging(false)
-    if (locked || !event.dataTransfer?.files?.length) return
+    if (locked || workspaceUnavailable || !event.dataTransfer?.files?.length) return
     event.preventDefault()
     addFilesRef.current?.(event.dataTransfer.files)
   }

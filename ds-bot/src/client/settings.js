@@ -3,7 +3,7 @@ import { isMainOf } from './sources.js'
 import { ApiIcon, BlocksIcon, CheckIcon, ChevronDownIcon, ChevronLeftIcon, ChevronRightIcon, ClockIcon, CloseIcon, CompassIcon, ConnectorIcon, GlobeIcon, InfoIcon, KeyboardIcon, LayersIcon, MonitorIcon, OverviewIcon, PaletteIcon, PersonIcon, PlusIcon, PuzzleIcon, SearchIcon, SendIcon, ShieldIcon, SlidersIcon, TerminalIcon, WaveIcon, SETTINGS_ICONS } from './icons.js'
 import { IconAgentPresetOutlineMedium, IconArchiveOutlineMedium, IconSettingsOutlineMedium, IconUserOutlineMedium } from './dsh-primitives.js'
 import { AdminStar, BotAvatar, RoomAvatar } from './mark.js'
-import { settingsOwnsKeyboard, useEscape } from './overlay-hooks.js'
+import { settingsOwnsKeyboard, useEscape, useModalFocusTrap } from './overlay-hooks.js'
 export { settingsOwnsKeyboard }
 import { Switch } from './bot-settings.js'
 import { Segmented, useGlide } from './motion.js'
@@ -109,7 +109,7 @@ const MERGED_SECTIONS = new Set(['general', 'models', 'plugins', 'web-search', '
 const DIAGNOSTIC_TARGETS = new Set(['shell', 'agent-loop', 'subagent', 'inventory'])
 // DSH General rows placed in Appearance, Basics, or Privacy; the rest go under Advanced.
 const LOOK_ITEMS = ['appearance', 'font-size']
-const BASIC_ITEMS = ['language', 'composer-enter']
+const BASIC_ITEMS = ['language', 'composer-enter', 'notifications']
 const PRIVACY_ITEMS = ['session-log-deepseek']
 const lookRows = dsh => LOOK_ITEMS.filter(id => (dsh?.items ?? []).some(row => row.id === id)).map(id => dshItem(dsh, id))
 const DSH_ICONS = { account: IconUserOutlineMedium, 'agent-presets': IconAgentPresetOutlineMedium, plugins: PuzzleIcon, 'archived-sessions': IconArchiveOutlineMedium }
@@ -205,7 +205,8 @@ export function GeneralPage({ roster, actions, run, dsh, openAdvanced = 0 }) {
             disabled: readOnly,
             pick: runningEnter => run(actions.setPrefs({ runningEnter })),
           }))
-        : dshItem(dsh, 'composer-enter')),
+        : dshItem(dsh, 'composer-enter'),
+      basicDsh.includes('notifications') ? dshItem(dsh, 'notifications') : null),
     h(SetSection, { key: 'approvals', title: t('Approvals') },
       h(SetRow, { label: t('Approval model'), className: 'bt-set-model' },
         h(ModelMenu, {
@@ -559,6 +560,8 @@ export function SettingsDialog({ page, id, targetSectionId, roster, actions, use
   const [advancedToken, setAdvancedToken] = useState(0)
   const [tour, setTour] = useState(() => (!leaving && (!page || page === 'overview' || page === 'general' || page === 'guide') && !id && canAutoStartTour() ? { mode: 'full', nonce: 1 } : null))
   const dialogRef = useRef(null)
+  const layerRef = useRef(null)
+  const closeRef = useRef(null)
   const scrollRef = useRef(null)
   const tourNonceRef = useRef(1)
   const tourRef = useRef(tour)
@@ -573,6 +576,7 @@ export function SettingsDialog({ page, id, targetSectionId, roster, actions, use
     close()
   }, [palette, close])
   useEscape(onEscape, !leaving)
+  useModalFocusTrap(layerRef, !leaving, { initialFocusRef: closeRef })
   // Search sits over the page; a walkthrough under way ends when the user opens it, since
   // the walkthrough keeps the keyboard to its own card.
   const paletteRef = useRef(palette)
@@ -1125,9 +1129,9 @@ export function SettingsDialog({ page, id, targetSectionId, roster, actions, use
         !parts && !atHome && !bot && !creatingBot && !room && !creatingGroup && !enginePlugins && !providerRoute && !section && !['account', 'general', 'appearance', 'plugins', 'usage'].includes(shown) ? partPage(shown) : null))
   }
 
-  return h('div', { className: 'bt-settings-layer', 'data-leaving': leaving || undefined },
+  return h('div', { ref: layerRef, className: 'bt-settings-layer', 'data-leaving': leaving || undefined },
     h('div', { className: 'bt-scrim', onMouseDown: close }),
-    h('div', { ref: dialogRef, className: 'bt-settings', role: 'dialog', 'aria-modal': true, 'aria-label': creatingGroup ? label : t('Settings'), 'data-shortcut-modal': 'settings', 'data-home': atHome || undefined },
+    h('div', { ref: dialogRef, className: 'bt-settings', role: 'dialog', 'aria-modal': !leaving || undefined, 'aria-label': creatingGroup ? label : t('Settings'), 'data-shortcut-modal': 'settings', 'data-home': atHome || undefined },
       h('div', { className: 'bt-settings-rail' },
         h('button', { type: 'button', className: 'bt-set-search', 'data-tour': 'search', 'aria-haspopup': 'dialog', 'aria-keyshortcuts': isMac() ? 'Meta+K' : 'Control+K', onClick: openPalette },
           h(SearchIcon),
@@ -1172,7 +1176,7 @@ export function SettingsDialog({ page, id, targetSectionId, roster, actions, use
         usageOpened ? h('div', { key: 'usage', className: 'bt-settings-scroll bt-settings-usage', 'data-off': shown === 'usage' ? undefined : '', 'aria-hidden': shown === 'usage' ? undefined : true, inert: shown !== 'usage' },
           shown === 'usage' ? errorLine : null,
           h(PageBoundary, { reset: shown }, h(UsagePage, { roster, actions, focusId: usageFocus }))) : null),
-      h('button', { type: 'button', className: 'bt-settings-close', 'aria-label': t('Close settings'), onClick: close }, h(CloseIcon)),
+      h('button', { ref: closeRef, type: 'button', className: 'bt-settings-close', 'aria-label': t('Close settings'), onClick: close }, h(CloseIcon)),
       palette && !leaving ? h(PaletteBoundary, {
         onError: () => {
           SettingsPalette.reset?.()

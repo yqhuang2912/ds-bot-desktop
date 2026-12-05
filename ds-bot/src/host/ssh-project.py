@@ -69,7 +69,7 @@ def initialize(request):
     shared = request["root"]
     name = request["name"]
     owner = request["owner"].encode("ascii")
-    if not name.startswith("task-") or len(name) != 69 or any(value not in "0123456789abcdef" for value in name[5:]):
+    if not name.startswith("task-") or len(name) != 25 or any(value not in "0123456789abcdefghijklmnopqrstuvwxyz" for value in name[5:]):
         raise ProjectError("Invalid SSH task directory name")
     if os.path.realpath(shared) != shared:
         raise ProjectError("The shared SSH workspace root cannot traverse a symbolic link")

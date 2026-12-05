@@ -1,35 +1,12 @@
-name: Release
-
-# Publishes ds-bot to npm when a GitHub release is published, then attaches the desktop app's
-# Windows installer, macOS zips and Linux packages to the release. Windows and the Linux
-# AppImage update from latest.yml /
-# latest-linux.yml; macOS self-updates from its zip and SHA256SUMS.txt (falling back to the
-# release page when read-only or translocated); the Linux deb opens the release page for a
-# manual download.
-#
-# npm Trusted Publishing: npm trusts this workflow through GitHub's OIDC token, so the
-# repository keeps no npm token, and every version gets a provenance statement. It is set
-# up once on npmjs.com: package ds-bot → Settings → Trusted Publisher → GitHub Actions,
-# user Fei2411, repository DS-Bot, workflow release.yml, no environment.
-#
-# The release tag must be v<version in ds-bot/package.json> and must point at a commit on
-# main. A version with a pre-release part (0.2.0-rc.1) goes to the npm tag "next", so that
-# "latest" stays on the last stable version.
-#
-# Publish the release with "Set as latest release" turned off: the downloads job marks it Latest
-# once npm publish and the Windows, macOS arm64 and Linux builds succeed (~8-10 min).
-# The Intel macOS (x64) build runs in parallel without blocking Latest, then asynchronously
-# attaches DS-Bot-*-mac-x64.zip and idempotently refreshes the download table and SHA256SUMS.txt.
+name: Build Release Assets
 
 on:
-  release:
-    types: [published]
   workflow_dispatch:
     inputs:
-      dry_run:
-        description: Run every check and pack the package, but do not publish
-        type: boolean
-        default: true
+      sha:
+        description: Full reviewed commit SHA at the tip of main
+        type: string
+        required: true
 
 permissions:
   contents: read
@@ -43,6 +20,7 @@ jobs:
   # Milestones fail immediately.
   validate:
     name: Validate release metadata
+    if: github.repository == 'yqhuang2912/ds-bot-desktop'
     runs-on: ubuntu-latest
     timeout-minutes: 5
     permissions:
@@ -60,18 +38,13 @@ jobs:
       - uses: actions/setup-node@v4
         with:
           node-version: 24
-      - name: Check the tag and the branch
-        if: github.event_name == 'release'
+      - name: Check the reviewed commit
         env:
-          TAG: ${{ github.event.release.tag_name }}
+          EXPECTED_SHA: ${{ inputs.sha }}
         run: |
-          version="$(node -p "require('./package.json').version")"
-          if [ "$TAG" != "v$version" ]; then
-            echo "::error::The release tag is $TAG, but ds-bot/package.json has version $version. Tag v$version or change the version."
-            exit 1
-          fi
-          if ! git merge-base --is-ancestor "$GITHUB_SHA" origin/main; then
-            echo "::error::$TAG points at a commit that is not on main. Release from main."
+          if [[ "$GITHUB_REF" != "refs/heads/main" || "$EXPECTED_SHA" != "$GITHUB_SHA" ||
+                "$(git rev-parse HEAD)" != "$EXPECTED_SHA" ]]; then
+            echo "::error::Dispatch from main with the full reviewed commit SHA."
             exit 1
           fi
       - name: Check the app version
@@ -85,9 +58,6 @@ jobs:
       - name: Check release Milestone
         env:
           GH_TOKEN: ${{ github.token }}
-          EVENT: ${{ github.event_name }}
-          DRY_RUN: ${{ inputs.dry_run }}
-          RELEASE_BODY: ${{ github.event.release.body }}
         run: |
           set -euo pipefail
           version="$(node -p "require('./package.json').version")"
@@ -104,22 +74,16 @@ jobs:
           if [ -n "$prev_tag" ]; then
             args+=(--base-ref "$prev_tag")
           fi
-          if [ "$EVENT" = "workflow_dispatch" ] && [ "$DRY_RUN" = "true" ]; then
-            args+=(--allow-open)
-          elif grep -Fq '<!-- hotfix -->' <<< "$RELEASE_BODY" \
-            || grep -qE '(^Hotfix-Release:\s*true$|Merge pull request #[0-9]+ from [^/]+/(hotfix/|fix/hot-))' <<< "$release_commits_msg"; then
+          if grep -qE '(^Hotfix-Release:\s*true$|Merge pull request #[0-9]+ from [^/]+/(hotfix/|fix/hot-))' <<< "$release_commits_msg"; then
             args+=(--hotfix)
           fi
           node ../scripts/check-release-milestone.mjs "${args[@]}"
 
-  publish:
-    name: Check and publish
+  plugin:
+    name: Check and pack the plugin
     needs: validate
     runs-on: ubuntu-latest
     timeout-minutes: 20
-    permissions:
-      contents: write
-      id-token: write
     defaults:
       run:
         shell: bash
@@ -129,13 +93,9 @@ jobs:
       - uses: actions/setup-node@v4
         with:
           node-version: 24
-          registry-url: https://registry.npmjs.org
           cache: npm
           cache-dependency-path: |
             ds-bot/package-lock.json
-      # Trusted Publishing needs npm 11.5.1 or later.
-      - run: npm install -g npm@11.6.2 --no-fund --no-audit
-
       - run: npm ci --no-fund --no-audit
       - name: Restore DSH test harness
         id: harness-cache
@@ -147,7 +107,7 @@ jobs:
         if: steps.harness-cache.outputs.cache-hit != 'true'
         run: npm run harness
       - name: Save DSH test harness
-        if: github.event_name != 'release' && steps.harness-cache.outputs.cache-hit != 'true'
+        if: steps.harness-cache.outputs.cache-hit != 'true'
         uses: actions/cache/save@v4
         with:
           path: ds-bot/dev/harness/node_modules
@@ -155,26 +115,14 @@ jobs:
       - run: npm test
       - run: npm run lint
 
-      - name: Pack (dry run)
-        if: github.event_name == 'workflow_dispatch' && inputs.dry_run
-        run: npm pack --dry-run
-
-      - name: Publish
-        if: github.event_name == 'release' || (!inputs.dry_run && github.ref == 'refs/heads/main')
-        run: |
-          tag="$(node -p "require('./package.json').version.includes('-') ? 'next' : 'latest'")"
-          echo "Publishing $(node -p "require('./package.json').version") with the npm tag $tag"
-          npm publish --provenance --access public --tag "$tag"
-
-      # The release keeps the package file for installs without npm.
-      - name: Attach the package to the release
-        if: github.event_name == 'release'
-        env:
-          GH_TOKEN: ${{ github.token }}
-          TAG: ${{ github.event.release.tag_name }}
-        run: |
-          npm pack
-          gh release upload "$TAG" "ds-bot-$(node -p "require('./package.json').version").tgz" --clobber
+      - run: npm pack
+      - name: Upload plugin artifact
+        uses: actions/upload-artifact@v4
+        with:
+          name: DS-Bot-plugin
+          path: ds-bot/ds-bot-*.tgz
+          retention-days: 7
+          if-no-files-found: error
 
   app-windows:
     name: Desktop app installer (Windows)
@@ -223,13 +171,13 @@ jobs:
           key: runtime-cache-${{ runner.os }}-${{ runner.arch }}-${{ hashFiles('app/scripts/primary-runtime.lock.json') }}
       - run: npm run dist
       - name: Save the locked runtime archives
-        if: github.event_name != 'release' && steps.runtime-cache.outputs.cache-hit != 'true'
+        if: steps.runtime-cache.outputs.cache-hit != 'true'
         uses: actions/cache/save@v4
         with:
           path: app/build/runtime-cache
           key: ${{ steps.runtime-cache.outputs.cache-primary-key }}
       - name: Save Electron and the build tools
-        if: github.event_name != 'release' && steps.downloads.outputs.cache-hit != 'true'
+        if: steps.downloads.outputs.cache-hit != 'true'
         uses: actions/cache/save@v4
         with:
           path: |
@@ -238,8 +186,6 @@ jobs:
           key: ${{ steps.downloads.outputs.cache-primary-key }}
       - name: Check the packaged app
         run: node scripts/check-packed.mjs
-      # Upload as a workflow artifact so nothing lands on the public GitHub Release until
-      # publish and every primary platform build have succeeded (downloads attaches them at once).
       - name: Upload installer artifact
         uses: actions/upload-artifact@v4
         with:
@@ -251,7 +197,6 @@ jobs:
           retention-days: 7
           if-no-files-found: error
           compression-level: 0
-
   app-macos-arm64:
     name: Desktop app zip (macOS arm64)
     needs: validate
@@ -302,13 +247,13 @@ jobs:
           # Standard Deflate level 5 cuts macOS zip time substantially with ~1% size difference.
           ELECTRON_BUILDER_COMPRESSION_LEVEL: '5'
       - name: Save the locked runtime archives
-        if: github.event_name != 'release' && steps.runtime-cache.outputs.cache-hit != 'true'
+        if: steps.runtime-cache.outputs.cache-hit != 'true'
         uses: actions/cache/save@v4
         with:
           path: app/build/runtime-cache
           key: ${{ steps.runtime-cache.outputs.cache-primary-key }}
       - name: Save Electron and the build tools
-        if: github.event_name != 'release' && steps.downloads.outputs.cache-hit != 'true'
+        if: steps.downloads.outputs.cache-hit != 'true'
         uses: actions/cache/save@v4
         with:
           path: |
@@ -330,9 +275,6 @@ jobs:
           if-no-files-found: error
           compression-level: 0
 
-  # Decoupled from downloads so Intel runner queues never block marking the release Latest.
-  # Once both downloads and app-macos-x64 finish, downloads-macos-x64 attaches the zip and
-  # idempotently refreshes the download table and SHA256SUMS.txt.
   app-macos-x64:
     name: Desktop app zip (macOS x64)
     needs: validate
@@ -382,13 +324,13 @@ jobs:
         env:
           ELECTRON_BUILDER_COMPRESSION_LEVEL: '5'
       - name: Save the locked runtime archives
-        if: github.event_name != 'release' && steps.runtime-cache.outputs.cache-hit != 'true'
+        if: steps.runtime-cache.outputs.cache-hit != 'true'
         uses: actions/cache/save@v4
         with:
           path: app/build/runtime-cache
           key: ${{ steps.runtime-cache.outputs.cache-primary-key }}
       - name: Save Electron and the build tools
-        if: github.event_name != 'release' && steps.downloads.outputs.cache-hit != 'true'
+        if: steps.downloads.outputs.cache-hit != 'true'
         uses: actions/cache/save@v4
         with:
           path: |
@@ -457,13 +399,13 @@ jobs:
           key: runtime-cache-${{ runner.os }}-${{ runner.arch }}-${{ hashFiles('app/scripts/primary-runtime.lock.json') }}
       - run: npm run dist
       - name: Save the locked runtime archives
-        if: github.event_name != 'release' && steps.runtime-cache.outputs.cache-hit != 'true'
+        if: steps.runtime-cache.outputs.cache-hit != 'true'
         uses: actions/cache/save@v4
         with:
           path: app/build/runtime-cache
           key: ${{ steps.runtime-cache.outputs.cache-primary-key }}
       - name: Save Electron and the build tools
-        if: github.event_name != 'release' && steps.downloads.outputs.cache-hit != 'true'
+        if: steps.downloads.outputs.cache-hit != 'true'
         uses: actions/cache/save@v4
         with:
           path: |
@@ -492,137 +434,3 @@ jobs:
           retention-days: 7
           if-no-files-found: error
           compression-level: 0
-
-  downloads:
-    name: Download table, checksums and Latest
-    needs: [validate, publish, app-windows, app-macos-arm64, app-linux]
-    if: >-
-      ${{ !cancelled() &&
-          needs.validate.result == 'success' &&
-          needs.publish.result == 'success' &&
-          needs.app-windows.result == 'success' &&
-          needs.app-macos-arm64.result == 'success' &&
-          needs.app-linux.result == 'success' }}
-    runs-on: ubuntu-latest
-    timeout-minutes: 20
-    permissions:
-      contents: write
-    defaults:
-      run:
-        shell: bash
-        working-directory: app
-    env:
-      GH_TOKEN: ${{ github.token }}
-      TAG: ${{ github.event.release.tag_name }}
-    steps:
-      - uses: actions/checkout@v4
-      - uses: actions/setup-node@v4
-        with:
-          node-version: 24
-      - name: Download Windows package artifact
-        uses: actions/download-artifact@v4
-        with:
-          name: DS-Bot-win-x64
-          path: ${{ runner.temp }}/packages
-      - name: Download macOS arm64 package artifact
-        uses: actions/download-artifact@v4
-        with:
-          name: DS-Bot-mac-arm64
-          path: ${{ runner.temp }}/packages
-      - name: Download Linux package artifact
-        uses: actions/download-artifact@v4
-        with:
-          name: DS-Bot-linux-x64
-          path: ${{ runner.temp }}/packages
-      - name: Read current release notes
-        if: github.event_name == 'release'
-        run: gh release view "$TAG" --json body --jq .body > "$RUNNER_TEMP/notes.md"
-      - name: Write the download table and the checksums
-        run: |
-          set -euo pipefail
-          version="$(node -p "require('./package.json').version")"
-          args=("$version" "$RUNNER_TEMP/packages" "$RUNNER_TEMP/attach")
-          if [ -f "$RUNNER_TEMP/notes.md" ]; then args+=("$RUNNER_TEMP/notes.md"); fi
-          args+=(--pending mac-x64.zip --write-manifest "$RUNNER_TEMP/manifest/release-manifest.json")
-          node scripts/release-notes.mjs "${args[@]}" > "$RUNNER_TEMP/body.md"
-          ls -l "$RUNNER_TEMP/packages" "$RUNNER_TEMP/attach"
-          cat "$RUNNER_TEMP/body.md" >> "$GITHUB_STEP_SUMMARY"
-      - name: Upload release manifest for async macOS x64 attachment
-        uses: actions/upload-artifact@v4
-        with:
-          name: release-manifest
-          path: ${{ runner.temp }}/manifest/release-manifest.json
-          retention-days: 7
-          if-no-files-found: error
-      - name: Attach all primary packages, checksums and copies to the release
-        if: github.event_name == 'release'
-        run: |
-          version="$(node -p "require('./package.json').version")"
-          node scripts/legacy-release-assets.mjs \
-            "$RUNNER_TEMP/packages/DS-Bot-$version-mac-arm64.zip" \
-            "$RUNNER_TEMP/packages/DS-Bot-$version-linux-amd64.deb"
-          node scripts/release-upload.mjs "$TAG" "$RUNNER_TEMP"/packages/* "$RUNNER_TEMP"/attach/*
-      - name: Put the download table on top of the notes
-        if: github.event_name == 'release'
-        run: gh release edit "$TAG" --notes-file "$RUNNER_TEMP/body.md"
-      # GitHub cannot make a pre-release Latest.
-      - name: Mark the release as Latest
-        if: github.event_name == 'release' && !github.event.release.prerelease
-        run: gh release edit "$TAG" --latest
-
-  downloads-macos-x64:
-    name: Attach macOS x64 zip and refresh checksums
-    needs: [validate, downloads, app-macos-x64]
-    if: ${{ !cancelled() && needs.downloads.result == 'success' && needs.app-macos-x64.result == 'success' }}
-    runs-on: ubuntu-latest
-    timeout-minutes: 15
-    permissions:
-      contents: write
-    defaults:
-      run:
-        shell: bash
-        working-directory: app
-    env:
-      GH_TOKEN: ${{ github.token }}
-      TAG: ${{ github.event.release.tag_name }}
-    steps:
-      - uses: actions/checkout@v4
-      - uses: actions/setup-node@v4
-        with:
-          node-version: 24
-      - name: Download release manifest
-        uses: actions/download-artifact@v4
-        with:
-          name: release-manifest
-          path: ${{ runner.temp }}/manifest
-      - name: Download macOS x64 package artifact
-        uses: actions/download-artifact@v4
-        with:
-          name: DS-Bot-mac-x64
-          path: ${{ runner.temp }}/packages
-      - name: Read current release notes
-        if: github.event_name == 'release'
-        run: gh release view "$TAG" --json body --jq .body > "$RUNNER_TEMP/notes.md"
-      - name: Recompute download table and SHA256SUMS.txt idempotently
-        run: |
-          set -euo pipefail
-          version="$(node -p "require('./package.json').version")"
-          args=("$version" "$RUNNER_TEMP/packages" "$RUNNER_TEMP/attach")
-          if [ -f "$RUNNER_TEMP/notes.md" ]; then args+=("$RUNNER_TEMP/notes.md"); fi
-          args+=(--merge-manifest "$RUNNER_TEMP/manifest/release-manifest.json")
-          node scripts/release-notes.mjs "${args[@]}" > "$RUNNER_TEMP/body.md"
-          ls -l "$RUNNER_TEMP/packages" "$RUNNER_TEMP/attach"
-          cat "$RUNNER_TEMP/body.md" >> "$GITHUB_STEP_SUMMARY"
-      - name: Attach macOS x64 zip, legacy alias and updated SHA256SUMS.txt
-        if: github.event_name == 'release'
-        run: |
-          version="$(node -p "require('./package.json').version")"
-          node scripts/legacy-release-assets.mjs \
-            "$RUNNER_TEMP/packages/DS-Bot-$version-mac-x64.zip"
-          # Upload updated SHA256SUMS.txt before publishing the macOS x64 archives so
-          # early downloaders never observe an archive missing from the checksum file.
-          node scripts/release-upload.mjs "$TAG" "$RUNNER_TEMP"/attach/*
-          node scripts/release-upload.mjs "$TAG" "$RUNNER_TEMP"/packages/*
-      - name: Refresh the download table on the release
-        if: github.event_name == 'release'
-        run: gh release edit "$TAG" --notes-file "$RUNNER_TEMP/body.md"

@@ -146,9 +146,10 @@ describe('CI workflow separation and path classification', () => {
     assert.deepEqual(fullLabelWf.on.pull_request.types, ['labeled'])
     assert.equal(fullLabelWf.jobs.package.uses, './.github/workflows/package.yml')
     assert.equal(fullLabelWf.jobs.package.with.force_full, true)
+    assert.deepEqual(testWf.on.push.branches, ['main', 'develop'])
     assert.match(String(testWf.concurrency?.group || ''), /test-nightly-dev/, 'test.yml must isolate schedule nightly concurrency lane from push:main')
-    assert.match(String(testWf.concurrency?.group || ''), /test-dispatch-/, 'test.yml must isolate workflow_dispatch concurrency lane from push:dev/main')
-    assert.match(String(testWf.concurrency?.['cancel-in-progress'] || ''), /refs\/heads\/dev/, 'test.yml must cancel superseded dev pushes')
+    assert.match(String(testWf.concurrency?.group || ''), /test-dispatch-/, 'test.yml must isolate workflow_dispatch concurrency lane from push:develop/main')
+    assert.match(String(testWf.concurrency?.['cancel-in-progress'] || ''), /refs\/heads\/develop'/, 'test.yml must cancel superseded develop pushes')
     assert.match(String(pkgWf.concurrency?.group || ''), /inputs\.force_full/, 'package.yml must isolate forced full-package concurrency lane')
     assert.match(String(pkgWf.concurrency?.group || ''), /package-nightly-dev/, 'package.yml must isolate schedule nightly concurrency lane from push:main')
     assert.match(String(pkgWf.concurrency?.group || ''), /package-dispatch-/, 'package.yml must isolate workflow_dispatch concurrency lane from push:main')
@@ -220,8 +221,8 @@ describe('CI workflow separation and path classification', () => {
       const changesCheckout = wf.jobs.changes.steps.find((s) => String(s.uses || '').startsWith('actions/checkout@'))
       assert.match(
         String(changesCheckout?.with?.ref || ''),
-        /github\.event_name == 'schedule' && 'dev'/,
-        `${name} changes job must check out dev on schedule runs`
+        /github\.event_name == 'schedule' && 'develop'/,
+        `${name} changes job must check out develop on schedule runs`
       )
       for (const [jobId, job] of Object.entries(wf.jobs)) {
         if (jobId === 'changes') continue

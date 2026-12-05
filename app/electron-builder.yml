@@ -113,10 +113,9 @@ linux:
 # Let apt replace the legacy deb instead of leaving two installed applications.
 deb:
   fpm: ['--replaces', 'deepseek-bot', '--conflicts', 'deepseek-bot'] # legacy package
-# Where the installed app looks for updates (app-update.yml in the package). The build writes
-# latest.yml beside the installer; the release workflow attaches both to the GitHub release,
-# so the build itself never publishes (--publish never).
+# Where the installed app looks for updates (app-update.yml in the package). The build keeps
+# the installer and update manifest together for upload to the GitHub release.
 publish:
   provider: github
-  owner: Fei-Craft
-  repo: DS-Bot
+  owner: yqhuang2912
+  repo: ds-bot-desktop

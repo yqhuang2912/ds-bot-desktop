@@ -11,13 +11,13 @@
     "multi-agent",
     "agents"
   ],
-  "homepage": "https://github.com/Fei-Craft/DS-Bot#readme",
+  "homepage": "https://github.com/yqhuang2912/ds-bot-desktop#readme",
   "bugs": {
-    "url": "https://github.com/Fei-Craft/DS-Bot/issues"
+    "url": "https://github.com/yqhuang2912/ds-bot-desktop/issues"
   },
   "repository": {
     "type": "git",
-    "url": "git+https://github.com/Fei-Craft/DS-Bot.git",
+    "url": "git+https://github.com/yqhuang2912/ds-bot-desktop.git",
     "directory": "ds-bot"
   },
   "license": "Apache-2.0",
@@ -117,6 +117,7 @@
     "imapflow": "2.9.1",
     "jpeg-js": "0.4.4",
     "mailparser": "3.12.4",
+    "nanoid": "3.3.20",
     "nodemailer": "10.2.1",
     "playwright-core": "1.64.1",
     "pngjs": "7.0.0",

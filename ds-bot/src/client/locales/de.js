@@ -2540,6 +2540,7 @@ export const DE = {
   "Stop generating": "Generierung stoppen",
   "Image": "Bild",
   "File too large (max {size})": "Datei zu groß (max. {size})",
+  "Attachments exceed the total limit of {size}": "Die Anhänge überschreiten zusammen das Limit von {size}",
   "Lines {start}–{end} of {total}": "Zeilen {start}–{end} von {total}",
   "{done} / {total}": "{done} / {total}",
   "Keyboard shortcuts": "Tastenkürzel",

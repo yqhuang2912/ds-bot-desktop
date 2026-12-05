@@ -321,9 +321,12 @@ export function App() {
   const drawerOpenRef = useRef(drawerOpen)
   drawerOpenRef.current = drawerOpen
   const mobileMenuRef = useRef(null)
+  const classicSidebarRef = useRef(null)
+  const keepDrawerFocusRef = useRef(false)
   const restoreMobileMenuFocusRef = useRef(false)
-  const openDrawer = useCallback(() => {
+  const openDrawer = useCallback(({ keepFocus = false } = {}) => {
     drawerOpenRef.current = true
+    keepDrawerFocusRef.current = keepFocus
     restoreMobileMenuFocusRef.current = false
     setDrawerOpen(true)
   }, [])
@@ -333,7 +336,7 @@ export function App() {
       return
     }
     drawerOpenRef.current = false
-    restoreMobileMenuFocusRef.current = restoreFocus
+    restoreMobileMenuFocusRef.current = restoreFocus || Boolean(document.activeElement?.closest?.('.dsb-side,.bt-leftcol'))
     setDrawerOpen(false)
   }, [])
   const renderPluginRows = wide => h(SidebarSlotRows, {
@@ -348,11 +351,22 @@ export function App() {
   useEffect(() => { closeDrawer() }, [shown, surfaceMode, closeDrawer])
   useEffect(() => { if (!isNarrow) closeDrawer() }, [isNarrow, closeDrawer])
   useLayoutEffect(() => {
-    if (!isNarrow || drawerOpen || !restoreMobileMenuFocusRef.current) return
+    if (!isNarrow) return
+    if (drawerOpen) {
+      if (keepDrawerFocusRef.current) return
+      const sidebar = classicSidebarRef.current ?? document.querySelector('.bt-leftcol[data-left=drawer]')
+      if (!sidebar || sidebar.contains(document.activeElement)) return
+      const buttons = Array.from(sidebar.querySelectorAll('button:not(:disabled)'))
+      const target = buttons.find(button => button.matches('.bt-side-collapse,.dsb-classic-collapse') && button.getClientRects().length)
+        ?? buttons.find(button => button.getClientRects().length)
+      target?.focus({ preventScroll: true })
+      return
+    }
+    if (!restoreMobileMenuFocusRef.current) return
     restoreMobileMenuFocusRef.current = false
     const active = typeof document !== 'undefined' ? document.activeElement : null
     if (!active || active === document.body || active === document.documentElement || active.closest?.('.dsb-side,.bt-leftcol')) {
-      mobileMenuRef.current?.focus?.()
+      mobileMenuRef.current?.focus({ preventScroll: true })
     }
   }, [isNarrow, drawerOpen])
   useEscape(() => closeDrawer({ restoreFocus: true }), drawerOpen, { priority: ESCAPE_PRIORITY.DRAWER })
@@ -549,7 +563,7 @@ export function App() {
     if (hit === 'sidebar') {
       if (isNarrowRef.current) {
         if (drawerOpenRef.current) closeDrawer({ restoreFocus: true })
-        else openDrawer()
+        else openDrawer({ keepFocus: Boolean(document.activeElement?.closest?.('[data-bt-composer-input]')) })
       } else actions.toggleSidebar()
       return
     }
@@ -887,13 +901,13 @@ export function App() {
     'data-drawer-open': drawerOpen ? '' : undefined,
     'data-surface': surfaceMode,
   },
-  drawerOpen ? h('div', { className: 'dsb-drawer-scrim', 'aria-hidden': true, onClick: () => closeDrawer({ restoreFocus: true }) }) : null,
+  isNarrow ? h('div', { className: 'dsb-drawer-scrim', 'aria-hidden': true, 'data-leaving': !drawerOpen || undefined, onClick: () => closeDrawer({ restoreFocus: true }) }) : null,
   inClassicMode
     ? h(Fragment, null,
       isNarrow ? null : h(ClassicTitleToggle, { hidden: classicHidden, onToggle: () => actions.toggleLeftHidden() }),
       classicHidden
         ? null
-        : h('aside', { className: 'dsb-side' },
+        : h('aside', { ref: classicSidebarRef, className: 'dsb-side', inert: isNarrow && !drawerOpen },
           h('div', { className: 'dsb-band' }),
           h('div', { className: 'dsb-side-list' },
             h(ClassicSidebar, { ...views, actions: classicSidebarActions, wide: true, pluginRows: renderPluginRows(true) })),
@@ -925,15 +939,16 @@ export function App() {
   h('main', { className: 'dsb-main', 'data-bt-center': '', 'data-classic': shownAgent ? '' : undefined },
     h('div', { className: 'dsb-band' }),
     h(ConnectionBanner, { useConnection: hooks.useConnection, onReconnect: actions.reconnectFeed }),
-    isNarrow && !drawerOpen ? h('button', {
+    isNarrow ? h('button', {
       ref: mobileMenuRef,
-      type: 'button', className: 'dsb-mobile-menu', 'aria-label': t('Expand sidebar'), 'aria-expanded': false,
+      type: 'button', className: 'dsb-mobile-menu', 'aria-label': t('Expand sidebar'), 'aria-expanded': drawerOpen, inert: drawerOpen,
       onClick: openDrawer,
     }, h(SidebarIcon)) : null,
     sidebarPanel ? h(SidebarMainPanel, { entry: sidebarPanel, onClose: closeSidebarPanel }) : null,
     h('div', { className: 'dsb-conversation-seat', hidden: sidebarPanelOpen },
       taskRoom ? h(TaskWorkbench, {
-        ref: taskWorkbench, key: taskRoom.id, taskId: taskRoom.id, taskName: taskRoom.name,
+        ref: taskWorkbench, key: taskRoom.id, taskId: taskRoom.id,
+        managedWorkspacePaths: taskRoom.managedWorkspacePaths,
         panel: taskPanel, target: taskEnvironment, team, readOnly,
         online: connectionStatus === 'connected', terminalSelections,
       }, conversation) : conversation)),

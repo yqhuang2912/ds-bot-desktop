@@ -45,13 +45,14 @@ const dock = (nextTurn, { running = false, pendingSubmissions = [] } = {}) => Qu
 
 // The stub tree holds element objects, function components unevaluated; walk it
 // for one class or text leaf.
-function collect(node, found = { rows: [], texts: [] }) {
+function collect(node, found = { rows: [], texts: [], buttons: [] }) {
   if (node === null || node === undefined || typeof node === 'boolean') return found
   if (typeof node === 'string' || typeof node === 'number') { found.texts.push(String(node)); return found }
   if (Array.isArray(node)) { for (const item of node) collect(item, found); return found }
   if (typeof node !== 'object') return found
   if (typeof node.type === 'function') { collect(node.type(node.props), found); return found }
   if (typeof node.props?.className === 'string' && node.props.className.split(' ').includes('bt-queue-row')) found.rows.push(node)
+  if (node.type === 'button') found.buttons.push(node.props['aria-label'])
   collect(node.props?.children, found)
   return found
 }
@@ -85,7 +86,16 @@ test('the count names only the user’s queued sends', () => {
 
 test('a user send still in flight shows as sending', () => {
   const tree = dock([], { pendingSubmissions: [{ requestId: 'r1', placement: 'queued', text: 'on its way', attachments: [] }] })
-  const { rows, texts } = collect(tree)
+  const { rows, texts, buttons } = collect(tree)
   assert.equal(rows.length, 1)
   assert.ok(texts.includes('Sending…'))
+  assert.equal(buttons.length, 0)
+})
+
+test('an idle queue with an attachment shows only its available action', () => {
+  const tree = dock([{ id: 'user-file', source: { kind: 'user' }, content: [
+    { type: 'text', text: 'Read this' },
+    { type: 'file', attachment: { name: 'notes.txt', bytes: 12 } },
+  ] }])
+  assert.deepEqual(collect(tree).buttons, ['Delete queued message'])
 })

@@ -266,12 +266,13 @@ Bot 形象色定义在 `inks.js`（均含浅色、深色双值）：
 ### 9.3 共用件与入退场
 
 - 共用原语：`useGlide`、`Segmented`、`useFlip`、`useMorph`、`useLinger`、`stepMenuFocus`、`bt-veil-in`。
-- 入退场：`bt-pop-drop` / `bt-pop-lift` → `bt-pop-out`（菜单与下拉）；`bt-dialog-rise` → `bt-dialog-sink`（对话框）。关键帧仅操作独立 `translate` / `scale`，不覆盖 `transform`。
+- 菜单、设置与记忆对话框用 `@starting-style` 和 `transition` 从锚点入场，退回同一方向。打开状态在退场期间恢复时，过渡从画面上的位置继续。用独立的 `translate`、`scale` 和透明度保留表面已有的 `transform`。
+- 弹簧和短反馈的 CSS 时序从 `motion.js` 的 `--bt-motion-*` 属性读取。退场保留节点供浏览器完成画面过渡，同时交还焦点并退出交互。少动时仍保留动作文字、图标、焦点和加载状态。
 
 ### 9.4 性能与减少动态效果
 
 - 逐帧动画仅动合成属性（`transform`、`translate`、`scale`、`rotate`、`opacity`）。
-- 无限循环 CSS 动画（扫光文字等）由 `motion-rest.js`（`installMotionRest`）通过 `document.getAnimations()` 与 `IntersectionObserver` 统一管理：页面隐藏、窗口 30 秒无输入或元素离开视口时自动暂停，恢复可见或有交互时继续。
+- 无限循环 CSS 动画（扫光文字等）由 `motion-rest.js`（`installMotionRest`）通过 `document.getAnimations()` 与 `IntersectionObserver` 统一管理。页面隐藏、窗口 30 秒无输入、元素离开视口或启用精简与无动效时暂停，重新满足播放条件后继续。已有文字、图标或颜色持续说明的等待状态用静态标记。
 - 活头像共用一个时钟（`avatar/live.js`）：只在有东西动时跑 `requestAnimationFrame`，否则定时到下一次动作；页面隐藏或离开视口时停下；30 秒无输入时只留状态动作（每 4–7 秒一次，最多 30fps，空闲和睡着不动），有输入再继续。3D 模型在头像第一次要动时于空闲时分步构建，按计时每步约 1ms。
 - 避免给大面积整页加模糊，避免在流式渲染路径引入重排选择器（如大范围 `:has()`）。
 - JS 动画启动前必须检查 `reducedMotion()` / `reducedEffects()`。

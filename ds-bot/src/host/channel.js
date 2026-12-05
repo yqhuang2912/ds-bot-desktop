@@ -14,6 +14,7 @@ import { presentedFileName } from '../shared/group-replies.js'
 import { COMPUTER_APPEARANCE_FIELDS } from '../shared/appearance.js'
 import { taskRoomIssue } from '../shared/task-room.js'
 import { beginTaskSubmission, currentTaskSend, taskSendError, taskSendRequestId, taskSendSource } from './task-send.js'
+import { managedWorkspacePaths, workspacePreviewText } from './task-workspace-project.js'
 
 const STAGED_TYPES = new Set(['image/jpeg', 'image/png', 'image/webp', 'image/gif'])
 const STAGED_MS = 30 * 60_000
@@ -336,12 +337,14 @@ export function install(rt) {
     // ones; `parts` the members' hidden group Sessions and their earlier segments,
     // for usage.
     rooms: Object.values(state.rooms).map(({ log, seen, paused, sessions, segments, parts: ownParts, creationRequestId, creationFingerprint,
-      sshWorkbench: _sshWorkbench, taskWorkspaceTargets: _targets, taskWorkspaceIntent: _intent, taskWorkspaceReceipt: _receipt,
+      sshWorkbench: _sshWorkbench, taskWorkspaceTargets, taskWorkspaceIntent: _intent, taskWorkspaceReceipt: _receipt,
       taskWorkspaceGreet: _greet, ...room }) => {
       const parts = [...Object.values(sessions ?? {}), ...Object.values(segments ?? {}).flat().map(segment => segment.sessionId), ...(ownParts ?? []).map(segment => segment.sessionId)]
       const last = (log ?? []).filter(line => line.kind === undefined).at(-1)
-      const lastBody = last ? (last.text || (Array.isArray(last.presented) ? last.presented.map(file => presentedFileName(file.path)).join(', ') : '')) : ''
-      return { ...room, sessionId: room.taskWorkspacePending ? undefined : rt.sessionOfRoom(room),
+      const managedPaths = managedWorkspacePaths(room, taskWorkspaceTargets)
+      const lastBody = last ? workspacePreviewText(last.text || (Array.isArray(last.presented) ? last.presented.map(file => presentedFileName(file.path)).join(', ') : ''), managedPaths) : ''
+      return { ...room, ...(managedPaths.length > 0 ? { managedWorkspacePaths: managedPaths } : {}),
+        sessionId: room.taskWorkspacePending ? undefined : rt.sessionOfRoom(room),
         ownParts: (ownParts ?? []).map(segment => segment.sessionId), parts, ...(last ? { lastAt: last.time, preview: last.who === 'User' ? lastBody : `${last.who}：${lastBody}` } : {}) }
     }),
     // Deleted private Bots whose folder, memory and chats stay closed to the others.

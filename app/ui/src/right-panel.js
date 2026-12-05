@@ -6,7 +6,7 @@ import { createPortal } from 'react-dom'
 import { call } from '../../../ds-bot/src/client/api.js'
 import { fileSizeText, writeClipboard } from '../../../ds-bot/src/client/dsh-primitives.js'
 import { hostText, t } from '../../../ds-bot/src/client/i18n.js'
-import { CheckIcon, ChevronDownIcon, ChevronRightIcon, CopyIcon, DiffIcon, FileIcon, FolderIcon, SearchIcon, TerminalIcon } from '../../../ds-bot/src/client/icons.js'
+import { CheckIcon, ChevronDownIcon, ChevronRightIcon, CopyIcon, DiffIcon, DotsIcon, EyeIcon, FileIcon, FolderIcon, SearchIcon, TerminalIcon } from '../../../ds-bot/src/client/icons.js'
 import { stepMenuFocus, useLinger, useViewport, viewBottom } from '../../../ds-bot/src/client/motion.js'
 import { ESCAPE_PRIORITY, useEscape } from '../../../ds-bot/src/client/overlay-hooks.js'
 import { ChangesReview } from './changes-review.js'
@@ -30,6 +30,22 @@ const OpenExternalIcon = () => h('svg', {
 }, h('path', { d: 'M11 4h5v5' }), h('path', { d: 'M16 4l-7 7' }), h('path', { d: 'M15 11.5V15a1.5 1.5 0 0 1-1.5 1.5h-8A1.5 1.5 0 0 1 4 15V6.5A1.5 1.5 0 0 1 5.5 5H9' }))
 
 const MAX_TREE_DEPTH = 32
+
+// Tints file icons by broad kind so a researcher can scan code, data, papers and figures at a glance.
+const FILE_KINDS = [
+  ['code', /\.(?:js|mjs|cjs|jsx|ts|tsx|py|ipynb|rs|go|java|kt|c|cc|cpp|h|hpp|cs|rb|php|swift|sh|zsh|bash|ps1|lua|r|jl|m|scala|sql)$/i],
+  ['doc', /\.(?:md|mdx|markdown|txt|rst|tex|bib|org|docx?|rtf|pptx?)$/i],
+  ['pdf', /\.pdf$/i],
+  ['data', /\.(?:json|jsonl|ya?ml|toml|ini|env|csv|tsv|xlsx?|parquet|h5|hdf5|npy|npz|pkl|pt|ckpt|safetensors|db|sqlite)$/i],
+  ['image', /\.(?:png|jpe?g|gif|webp|svg|bmp|ico|tiff?|heic|eps)$/i],
+  ['web', /\.(?:html?|css|scss|less|vue|svelte)$/i],
+]
+
+export function fileKind(name) {
+  const value = String(name ?? '')
+  for (const [kind, re] of FILE_KINDS) if (re.test(value)) return kind
+  return 'other'
+}
 
 function joinDisplayPath(root, rel) {
   if (!root) return rel || ''
@@ -84,6 +100,7 @@ function resolveOpenPreviews(panel) {
         id,
         path: entry.path,
         line: entry.line ?? null,
+        lineNonce: entry.lineNonce ?? 0,
         sessionId: entry.sessionId ?? null,
         root: entry.root ?? null,
         fallback: typeof entry.fallback === 'function' ? entry.fallback : null,
@@ -162,6 +179,51 @@ export function buildWorkspaceTabs(panel, pluginEntries = []) {
   return tabs
 }
 
+function FileTreeRow({ entry, menuOpen, onContextMenu, children, ...row }) {
+  const openHere = (event, toggle = false) => {
+    const trigger = event.currentTarget
+    const rect = trigger?.getBoundingClientRect?.()
+    onContextMenu(entry, rect?.left ?? 16, (rect?.bottom ?? 12) + 4, trigger, toggle)
+  }
+  const openAtPointer = (event) => {
+    event.preventDefault()
+    event.stopPropagation()
+    onContextMenu(entry, event.clientX, event.clientY, event.currentTarget)
+  }
+  return h('div', { className: 'dsb-ft-entry', role: 'presentation' },
+    h('button', {
+      type: 'button',
+      role: 'treeitem',
+      'data-tree-path': entry.path,
+      'data-path': entry.path,
+      'data-menu-open': menuOpen || undefined,
+      'aria-label': entry.name,
+      onContextMenu: openAtPointer,
+      onKeyDown: event => {
+        if (event.key === 'ContextMenu' || (event.key === 'F10' && event.shiftKey)) {
+          event.preventDefault()
+          openHere(event)
+        }
+      },
+      ...row,
+    }, children),
+    h('button', {
+      type: 'button',
+      className: 'bt-icon-btn dsb-ft-more',
+      'aria-label': `${t('Actions')}: ${entry.name}`,
+      'aria-haspopup': 'menu',
+      'aria-expanded': menuOpen,
+      onContextMenu: openAtPointer,
+      onClick: event => openHere(event, true),
+      onKeyDown: event => {
+        if (event.key !== 'ArrowDown' || menuOpen) return
+        event.preventDefault()
+        event.stopPropagation()
+        openHere(event)
+      },
+    }, h(DotsIcon)))
+}
+
 function TreeBranch({
   entries,
   depth,
@@ -170,6 +232,7 @@ function TreeBranch({
   childrenByPath,
   loadingDirs,
   truncatedDirs,
+  directoryErrors,
   selectedPath,
   highlightedDir,
   menuPath,
@@ -178,24 +241,19 @@ function TreeBranch({
   rootPath = '',
   allowNativeDrag = true,
   onToggleDir,
+  onRetryDir,
   onSelectFile,
   onContextMenu,
 }) {
   if (depth >= MAX_TREE_DEPTH) return []
   const needle = filter.trim().toLowerCase()
   const rows = []
+  const indent = Math.min(depth, 6) * 14
   const canDragOut = Boolean(allowNativeDrag && rootPath && typeof window !== 'undefined' && typeof window.dsBotApp?.startDrag === 'function')
   const startDragPath = (event, relPath) => {
     if (!canDragOut) return
     event.preventDefault()
     window.dsBotApp.startDrag({ sessionId: sessionId ?? '', path: relPath, expectedRoot: rootPath })
-  }
-  const openKeyboardMenu = (event, entry) => {
-    if (event.key === 'ContextMenu' || (event.key === 'F10' && event.shiftKey)) {
-      event.preventDefault()
-      const rect = event.currentTarget?.getBoundingClientRect?.()
-      onContextMenu(entry, rect ? Math.round(rect.left + 24) : 16, rect ? Math.round(rect.bottom + 4) : 16, event.currentTarget)
-    }
   }
   for (const entry of entries) {
     if (entry.kind === 'dir') {
@@ -216,6 +274,7 @@ function TreeBranch({
           childrenByPath,
           loadingDirs,
           truncatedDirs,
+          directoryErrors,
           selectedPath,
           highlightedDir,
           menuPath,
@@ -224,67 +283,67 @@ function TreeBranch({
           rootPath,
           allowNativeDrag,
           onToggleDir,
+          onRetryDir,
           onSelectFile,
           onContextMenu,
         })
       }
       if (!matchesSelf && childRows.length === 0) continue
-      rows.push(h('button', {
+      rows.push(h(FileTreeRow, {
         key: `dir:${depth}:${path}:${entry.name}`,
-        type: 'button',
-        role: 'treeitem',
+        entry: isCyclic ? { ...entry, cyclic: true } : entry,
+        menuOpen: menuPath === path,
+        onContextMenu,
         className: 'dsb-ft-row is-dir',
-        'data-tree-path': path,
         'data-revealed': highlightedDir === path ? '' : undefined,
-        style: { paddingLeft: `${10 + depth * 14}px` },
-        'aria-expanded': isOpen,
-        'data-path': path,
-        'data-menu-open': menuPath === path ? '' : undefined,
+        style: { paddingInlineStart: `${10 + indent}px` },
+        'aria-level': depth + 1,
+        'aria-busy': loadingDirs.has(path) || undefined,
+        'aria-expanded': isCyclic ? undefined : isOpen,
         draggable: canDragOut || undefined,
         onDragStart: canDragOut ? (event => startDragPath(event, path)) : undefined,
         onClick: () => { if (!isCyclic) onToggleDir(path) },
-        onContextMenu: (event) => {
-          event.preventDefault()
-          event.stopPropagation()
-          onContextMenu(entry, event.clientX, event.clientY, event.currentTarget)
-        },
-        onKeyDown: event => openKeyboardMenu(event, entry),
       },
       h('span', { className: 'dsb-ft-chev', 'data-open': isOpen || undefined, 'aria-hidden': true }, h(ChevronRightIcon)),
-      h('span', { className: 'dsb-ft-ico', 'aria-hidden': true }, h(FolderIcon)),
+      h('span', { className: 'dsb-ft-ico', 'data-kind': 'folder', 'aria-hidden': true }, h(FolderIcon)),
       h('span', { className: 'dsb-ft-name', title: path }, entry.name),
-      loadingDirs.has(path) ? h('span', { className: 'dsb-ft-meta' }, '…') : null))
+      loadingDirs.has(path) ? h('span', { className: 'dsb-ft-loading' }, t('Loading…')) : null))
+      if (isOpen && directoryErrors.has(path)) {
+        rows.push(h('div', {
+          key: `error:${depth}:${path}`,
+          className: 'dsb-ft-branch-error',
+          'data-tree-error': path,
+          style: { paddingInlineStart: `${26 + indent}px` },
+        },
+        h('span', { role: 'alert' }, directoryErrors.get(path)),
+        h('button', { type: 'button', className: 'bt-soft bt-soft-sm', disabled: loadingDirs.has(path),
+          'aria-label': `${t('Retry')}: ${entry.name}`, onClick: () => onRetryDir(path) }, t('Retry'))))
+      }
       if (isOpen && childRows.length > 0) rows.push(...childRows)
       if (isOpen && truncatedDirs?.has(path)) {
         rows.push(h('div', {
           key: `trunc:${depth}:${path}`,
           className: 'dsb-pv-note',
-          style: { paddingLeft: `${26 + depth * 14}px` },
+          style: { paddingInlineStart: `${26 + indent}px` },
         }, t('Showing first {count} entries', { count: 500 })))
       }
     } else {
       if (needle !== '' && !entry.name.toLowerCase().includes(needle) && !entry.path.toLowerCase().includes(needle)) continue
-      rows.push(h('button', {
+      rows.push(h(FileTreeRow, {
         key: `file:${depth}:${entry.path}:${entry.name}`,
-        type: 'button',
-        role: 'treeitem',
+        entry,
+        menuOpen: menuPath === entry.path,
+        onContextMenu,
         className: 'dsb-ft-row is-file',
-        'data-tree-path': entry.path,
-        style: { paddingLeft: `${26 + depth * 14}px` },
+        style: { paddingInlineStart: `${26 + indent}px` },
+        'aria-level': depth + 1,
         'aria-current': selectedPath === entry.path ? 'true' : undefined,
-        'data-path': entry.path,
-        'data-menu-open': menuPath === entry.path ? '' : undefined,
+        'aria-disabled': onSelectFile ? undefined : true,
         draggable: canDragOut || undefined,
         onDragStart: canDragOut ? (event => startDragPath(event, entry.path)) : undefined,
-        onClick: () => onSelectFile(entry.path),
-        onContextMenu: (event) => {
-          event.preventDefault()
-          event.stopPropagation()
-          onContextMenu(entry, event.clientX, event.clientY, event.currentTarget)
-        },
-        onKeyDown: event => openKeyboardMenu(event, entry),
+        onClick: onSelectFile ? () => onSelectFile(entry.path) : undefined,
       },
-      h('span', { className: 'dsb-ft-ico', 'aria-hidden': true }, h(FileIcon)),
+      h('span', { className: 'dsb-ft-ico', 'data-kind': fileKind(entry.name), 'aria-hidden': true }, h(FileIcon)),
       h('span', { className: 'dsb-ft-name', title: entry.path }, entry.name),
       Number.isFinite(entry.size) ? h('span', { className: 'dsb-ft-meta' }, fileSizeText(entry.size)) : null))
     }
@@ -377,17 +436,18 @@ function FileTreeContextMenu({ menu, expanded, isSearchMode = false, openApps = 
   const [place, setPlace] = useState(() => ({ left: activeMenu?.x ?? 16, top: activeMenu?.y ?? 16 }))
   const tick = useViewport(shown)
 
-  useEffect(() => {
+  useLayoutEffect(() => {
     if (!open) return
     triggerRef.current = menu?.trigger ?? (typeof document === 'undefined' ? null : document.activeElement)
+    ref.current?.querySelector?.('[role="menuitem"]')?.focus?.({ preventScroll: true })
   }, [open, menu])
 
   const closeWithFocus = useCallback(() => {
     const prev = triggerRef.current
     onClose()
     if (prev && prev.isConnected !== false && typeof prev.focus === 'function') {
-      if (typeof requestAnimationFrame === 'function') requestAnimationFrame(() => prev.focus())
-      else prev.focus()
+      if (typeof requestAnimationFrame === 'function') requestAnimationFrame(() => prev.focus({ preventScroll: true }))
+      else prev.focus({ preventScroll: true })
     }
   }, [onClose])
 
@@ -396,15 +456,20 @@ function FileTreeContextMenu({ menu, expanded, isSearchMode = false, openApps = 
   useEffect(() => {
     if (!open) return undefined
     const onDown = (event) => {
-      if (!(event.target instanceof Element) || !event.target.closest('.dsb-ft-menu')) onClose()
+      if (!ref.current?.contains?.(event.target) && !triggerRef.current?.contains?.(event.target)) onClose()
     }
     const onKey = (event) => {
+      if (event.key === 'Tab' && ref.current?.contains?.(document.activeElement)) {
+        triggerRef.current?.focus?.({ preventScroll: true })
+        onClose()
+        return
+      }
       stepMenuFocus(ref.current, event, triggerRef.current)
     }
-    window.addEventListener('mousedown', onDown)
+    window.addEventListener('pointerdown', onDown)
     window.addEventListener('keydown', onKey, true)
     return () => {
-      window.removeEventListener('mousedown', onDown)
+      window.removeEventListener('pointerdown', onDown)
       window.removeEventListener('keydown', onKey, true)
     }
   }, [open, onClose])
@@ -416,17 +481,19 @@ function FileTreeContextMenu({ menu, expanded, isSearchMode = false, openApps = 
       setPlace({ left: activeMenu.x, top: activeMenu.y })
       return
     }
+    const maxHeight = Math.max(0, viewBottom() - 16)
     setPlace({
       left: Math.max(8, Math.min(activeMenu.x, window.innerWidth - box.width - 8)),
-      top: Math.max(8, Math.min(activeMenu.y, viewBottom() - box.height - 8)),
+      top: Math.max(8, Math.min(activeMenu.y, viewBottom() - Math.min(maxHeight, box.height) - 8)),
+      maxHeight,
     })
-  }, [shown, activeMenu?.x, activeMenu?.y, tick])
+  }, [shown, activeMenu, tick])
 
   if (!shown || !activeMenu) return null
   const entry = activeMenu.entry
   const isDir = entry.kind === 'dir'
   const isOpen = isDir && expanded.has(entry.path)
-  const run = fn => () => { onClose(); fn() }
+  const run = fn => () => { closeWithFocus(); fn() }
 
   const appItems = openApps.length > 0 && typeof onOpenInApp === 'function'
     ? [
@@ -445,7 +512,7 @@ function FileTreeContextMenu({ menu, expanded, isSearchMode = false, openApps = 
     ? [
         isSearchMode && onOpenSearchDir
           ? { key: 'open-in-tree', icon: FolderIcon, label: t('Open'), onClick: run(() => onOpenSearchDir(entry.path)) }
-          : { key: 'toggle', icon: ChevronRightIcon, label: isOpen ? t('Collapse') : t('Expand'), onClick: run(() => onToggleDir(entry.path)) },
+          : (!entry.cyclic ? { key: 'toggle', icon: ChevronRightIcon, label: isOpen ? t('Collapse') : t('Expand'), onClick: run(() => onToggleDir(entry.path)) } : null),
         ...(onReveal ? [{ key: 'reveal', icon: FolderIcon, label: t('Show in folder'), onClick: run(() => onReveal(entry.path, activeMenu.root)) }] : []),
         ...appItems,
         { sep: true },
@@ -468,9 +535,12 @@ function FileTreeContextMenu({ menu, expanded, isSearchMode = false, openApps = 
     role: 'menu',
     'aria-label': entry.name,
     'data-leaving': leaving ? '' : undefined,
+    inert: leaving || undefined,
     style: place,
   },
-  items.map((item, idx) => (item.sep
+  items.filter(Boolean).filter((item, idx, visibleItems) => !item.sep || (
+    idx > 0 && idx < visibleItems.length - 1 && !visibleItems[idx - 1].sep
+  )).map((item, idx) => (item.sep
     ? h('div', { key: `sep:${idx}`, className: 'bt-menu-sep', role: 'separator' })
     : h('button', {
       key: item.key,
@@ -593,6 +663,34 @@ function parentRelDir(relPath) {
   return slash > 0 ? norm.slice(0, slash) : ''
 }
 
+function navigateFileRows(event) {
+  if (event.altKey || event.ctrlKey || event.metaKey || event.shiftKey) return
+  const row = event.target.closest('[role="treeitem"]')
+  if (!row) return
+  const rows = Array.from(event.currentTarget.querySelectorAll('[role="treeitem"]'))
+  const index = rows.indexOf(row)
+  const level = Number(row.getAttribute('aria-level') || 1)
+  const expanded = row.getAttribute('aria-expanded')
+  let target
+  switch (event.key) {
+    case 'ArrowDown': target = rows[index + 1]; break
+    case 'ArrowUp': target = rows[index - 1]; break
+    case 'Home': target = rows[0]; break
+    case 'End': target = rows.at(-1); break
+    case 'ArrowRight':
+      if (expanded === 'false') row.click()
+      else if (expanded === 'true' && Number(rows[index + 1]?.getAttribute('aria-level')) > level) target = rows[index + 1]
+      break
+    case 'ArrowLeft':
+      if (expanded === 'true') row.click()
+      else if (level > 1) target = rows.slice(0, index).findLast(item => Number(item.getAttribute('aria-level')) < level)
+      break
+    default: return
+  }
+  event.preventDefault()
+  target?.focus()
+}
+
 function resolvePreviewRelPath(entry, fileState, activeWatchRoot) {
   const loaded = fileState?.path === entry?.path && typeof fileState?.data?.path === 'string'
     ? fileState.data.path
@@ -630,14 +728,15 @@ function searchIncompleteMessage(searchState) {
   return t('Results may be incomplete')
 }
 
-function FileTree({ sessionId, feed, actions, selectedPath, revealDir = null, revealNonce = 0, onOpenFile, active = true, taskScope = null, fileControls = null }) {
+function FileTree({ sessionId, feed, actions, selectedPath, revealDir = null, revealNonce = 0, onOpenFile, active = true, taskScope = null, fileControls = null, readOnly = false }) {
   const request = taskScope?.request ?? call
   const canSearch = !taskScope || taskScope.can('workspace-search')
   const canWatch = !taskScope || taskScope.can('workspace-watch')
-  const canOpen = !taskScope || (taskScope.local && taskScope.can('workspace-open'))
+  const canOpen = !readOnly && (!taskScope || (taskScope.local && taskScope.can('workspace-open')))
   const [rootInfo, setRootInfo] = useState({ root: '', rootName: '', missing: false, truncated: false })
   const [childrenByPath, setChildrenByPath] = useState({})
   const [truncatedDirs, setTruncatedDirs] = useState(() => new Set())
+  const [directoryErrors, setDirectoryErrors] = useState(() => new Map())
   const [expanded, setExpanded] = useState(() => new Set())
   const [loadingDirs, setLoadingDirs] = useState(() => new Set())
   const [localIncludeHidden, setLocalIncludeHidden] = useState(false)
@@ -667,6 +766,7 @@ function FileTree({ sessionId, feed, actions, selectedPath, revealDir = null, re
   const [appMenuOpen, setAppMenuOpen] = useState(false)
   const appMenuRef = useRef(null)
   const genRef = useRef(0)
+  const directoryRequests = useRef(new Map())
   const searchRunRef = useRef(0)
   const searchAbortRef = useRef(null)
   const searchIdRef = useRef(null)
@@ -707,13 +807,21 @@ function FileTree({ sessionId, feed, actions, selectedPath, revealDir = null, re
     }
   }, [])
 
+  useLayoutEffect(() => () => {
+    genRef.current += 1
+    directoryRequests.current.clear()
+  }, [sessionId, taskScope?.key])
+
   const loadDir = useCallback(async (dirPath, gen, { silent = false, hiddenOverride } = {}) => {
     const showHidden = hiddenOverride ?? includeHidden
+    const token = Symbol()
+    if (dirPath !== '') directoryRequests.current.set(dirPath, token)
+    const currentRequest = () => genRef.current === gen && (dirPath === '' || directoryRequests.current.get(dirPath) === token)
     if (!silent) setLoadingDirs(current => new Set(current).add(dirPath))
     try {
       const expectedRoot = dirPath !== '' && rootPathRef.current ? rootPathRef.current : undefined
       const res = await request('workspace-list', { sessionId, path: dirPath, includeHidden: showHidden, ...(expectedRoot ? { expectedRoot } : {}) })
-      if (genRef.current !== gen) return { ok: false, stale: false }
+      if (!currentRequest()) return { ok: false }
       if (dirPath === '') {
         rootPathRef.current = res.root ?? ''
         setRootInfo({
@@ -722,6 +830,7 @@ function FileTree({ sessionId, feed, actions, selectedPath, revealDir = null, re
           missing: res.missing === true,
           truncated: res.truncated === true,
         })
+        setError('')
       } else {
         setTruncatedDirs((current) => {
           const isTrunc = res.truncated === true
@@ -731,47 +840,24 @@ function FileTree({ sessionId, feed, actions, selectedPath, revealDir = null, re
           else next.delete(dirPath)
           return next
         })
+        setDirectoryErrors(current => {
+          if (!current.has(dirPath)) return current
+          const next = new Map(current)
+          next.delete(dirPath)
+          return next
+        })
       }
       setChildrenByPath(current => ({ ...current, [dirPath]: res.entries ?? [] }))
-      setError('')
       return { ok: true, root: res.root ?? '', res }
     } catch (failure) {
-      if (genRef.current !== gen) return { ok: false, stale: false }
+      if (!currentRequest()) return { ok: false }
       const message = hostText(failure?.message ?? String(failure))
-      if (dirPath !== '' && failure?.code === 'bot/stale') {
-        return { ok: false, stale: true, error: message }
-      }
-      if (dirPath !== '' && (failure?.code === 'bot/not-found' || failure?.code === 'bot/invalid')) {
-        // Expanded folder was deleted or replaced; drop it cleanly without disturbing sibling state.
-        if (expandedRef.current.has(dirPath)) {
-          const next = new Set(expandedRef.current)
-          next.delete(dirPath)
-          expandedRef.current = next
-        }
-        setExpanded((current) => {
-          if (!current.has(dirPath)) return current
-          const next = new Set(current)
-          next.delete(dirPath)
-          return next
-        })
-        setChildrenByPath((current) => {
-          if (!Object.hasOwn(current, dirPath)) return current
-          const next = { ...current }
-          delete next[dirPath]
-          return next
-        })
-        setTruncatedDirs((current) => {
-          if (!current.has(dirPath)) return current
-          const next = new Set(current)
-          next.delete(dirPath)
-          return next
-        })
-        return { ok: false, removed: true, error: message }
-      }
       if (dirPath === '') setError(message)
-      return { ok: false, error: message }
+      else setDirectoryErrors(current => new Map(current).set(dirPath, message || t('Could not open folder')))
+      return { ok: false, error: message, stale: failure?.code === 'bot/stale' }
     } finally {
-      if (!silent && genRef.current === gen) {
+      if (currentRequest()) {
+        directoryRequests.current.delete(dirPath)
         setLoadingDirs((current) => {
           if (!current.has(dirPath)) return current
           const next = new Set(current)
@@ -784,6 +870,8 @@ function FileTree({ sessionId, feed, actions, selectedPath, revealDir = null, re
 
   const refreshTree = useCallback(async ({ silent = false, reset = false } = {}) => {
     const gen = ++genRef.current
+    directoryRequests.current.clear()
+    setLoadingDirs(current => current.size ? new Set() : current)
     const scrollTop = listRef.current?.scrollTop ?? 0
     const prevRoot = rootPathRef.current
     if (reset) {
@@ -791,8 +879,8 @@ function FileTree({ sessionId, feed, actions, selectedPath, revealDir = null, re
       expandedRef.current = new Set()
       setChildrenByPath({})
       setTruncatedDirs(new Set())
+      setDirectoryErrors(new Map())
       setExpanded(new Set())
-      setLoadingDirs(new Set())
       flashHighlightedDir(null)
       setError('')
       await loadDir('', gen, { silent: false })
@@ -805,6 +893,7 @@ function FileTree({ sessionId, feed, actions, selectedPath, revealDir = null, re
       expandedRef.current = new Set()
       setExpanded(new Set())
       setTruncatedDirs(new Set())
+      setDirectoryErrors(new Map())
       flashHighlightedDir(null)
       setChildrenByPath(current => (Object.hasOwn(current, '') ? { '': current[''] } : {}))
       return
@@ -855,7 +944,7 @@ function FileTree({ sessionId, feed, actions, selectedPath, revealDir = null, re
   // Load installed editors/terminals and workspace-root default when the Electron bridge is available.
   useEffect(() => {
     const bridge = typeof window !== 'undefined' ? window.dsBotApp?.openInApp : null
-    if (taskScope || !bridge || typeof bridge.list !== 'function' || !rootInfo.root) {
+    if (!canOpen || taskScope || !bridge || typeof bridge.list !== 'function' || !rootInfo.root) {
       setOpenApps([])
       setDirDefaults({})
       return undefined
@@ -869,14 +958,14 @@ function FileTree({ sessionId, feed, actions, selectedPath, revealDir = null, re
       setDirDefaults(prev => ({ ...prev, '': rootDefault }))
     }).catch(() => {})
     return () => { alive = false }
-  }, [sessionId, rootInfo.root, taskScope])
+  }, [sessionId, rootInfo.root, taskScope, canOpen])
 
   // Load the per-directory default app for the right-clicked entry's own folder (via Host canonicalization).
   const menuDirRel = menu?.entry
     ? (menu.entry.kind === 'dir' ? (menu.entry.path || '') : parentRelDir(menu.entry.path))
     : null
   useEffect(() => {
-    if (taskScope || menuDirRel === null || menuDirRel === '') return undefined
+    if (!canOpen || taskScope || menuDirRel === null || menuDirRel === '') return undefined
     const bridge = typeof window !== 'undefined' ? window.dsBotApp?.openInApp : null
     const expectedRoot = menu?.root || rootInfo.root
     if (!bridge || typeof bridge.list !== 'function' || !expectedRoot) return undefined
@@ -887,7 +976,7 @@ function FileTree({ sessionId, feed, actions, selectedPath, revealDir = null, re
       setDirDefaults(prev => (prev[menuDirRel] === dirDefault ? prev : { ...prev, [menuDirRel]: dirDefault }))
     }).catch(() => {})
     return () => { alive = false }
-  }, [menuDirRel, menu?.root, sessionId, rootInfo.root, taskScope])
+  }, [menuDirRel, menu?.root, sessionId, rootInfo.root, taskScope, canOpen])
 
   // When returning from a hidden tab (e.g. Preview/Terminal), refresh once cleanly.
   useEffect(() => {
@@ -1089,9 +1178,8 @@ function FileTree({ sessionId, feed, actions, selectedPath, revealDir = null, re
           if (loaded.ok || genRef.current === stepGen) break
         }
         if (!loaded?.ok) {
-          if (loaded?.stale) void refreshTreeRef.current({ silent: false, reset: false })
+          if (loaded?.stale && !taskScope) void refreshTreeRef.current({ silent: false, reset: false })
           flashHighlightedDir(null)
-          setRevealNotice(loaded?.error || t('Could not open folder'))
           return
         }
       }
@@ -1111,7 +1199,12 @@ function FileTree({ sessionId, feed, actions, selectedPath, revealDir = null, re
     }
     void run()
     return () => { alive = false }
-  }, [revealDir, revealNonce, includeHidden, loadDir, flashHighlightedDir, setFilter, setIncludeHidden])
+  }, [revealDir, revealNonce, includeHidden, loadDir, flashHighlightedDir, setFilter, setIncludeHidden, taskScope])
+
+  const retryDir = useCallback((dirPath) => {
+    if (!expandedRef.current.has(dirPath)) return
+    void loadDir(dirPath, genRef.current)
+  }, [loadDir])
 
   const toggleDir = useCallback((dirPath) => {
     setRevealNotice('')
@@ -1129,10 +1222,10 @@ function FileTree({ sessionId, feed, actions, selectedPath, revealDir = null, re
     if (!isOpen) {
       const hasCached = Object.hasOwn(childrenByPath, dirPath)
       void loadDir(dirPath, genRef.current, { silent: hasCached }).then((res) => {
-        if (res?.stale) void refreshTree({ silent: false, reset: false })
+        if (res?.stale && !taskScope) void refreshTree({ silent: false, reset: false })
       })
     }
-  }, [childrenByPath, loadDir, refreshTree])
+  }, [childrenByPath, loadDir, refreshTree, taskScope])
 
   const cancelActiveSearch = useCallback((markCancelled = false) => {
     searchRunRef.current += 1
@@ -1253,18 +1346,20 @@ function FileTree({ sessionId, feed, actions, selectedPath, revealDir = null, re
   const runOpenAction = useCallback((path, action, capturedRoot) => {
     const expectedRoot = capturedRoot || rootPathRef.current || undefined
     if (!canOpen) return
+    const gen = genRef.current
     void request('workspace-open', {
       sessionId,
       path,
       action,
       ...(expectedRoot ? { expectedRoot } : {}),
     }).catch((failure) => {
-      if (failure?.code === 'bot/stale') {
+      if (genRef.current !== gen) return
+      if (!taskScope && failure?.code === 'bot/stale') {
         void refreshTreeRef.current({ silent: false, reset: false })
       }
       const msg = hostText(failure?.message ?? String(failure))
       if (!taskScope && actions?.reportError) actions.reportError(failure, 'workspace-open')
-      else setError(msg)
+      else setRevealNotice(msg)
     })
   }, [sessionId, actions, request, taskScope, canOpen])
 
@@ -1277,7 +1372,7 @@ function FileTree({ sessionId, feed, actions, selectedPath, revealDir = null, re
 
   const openInAppTarget = useCallback((appId, relPath = '', capturedRoot = '', entryKind = 'dir') => {
     const bridge = typeof window !== 'undefined' ? window.dsBotApp?.openInApp : null
-    if (taskScope || !bridge || typeof bridge.open !== 'function') return
+    if (!canOpen || taskScope || !bridge || typeof bridge.open !== 'function') return
     const root = capturedRoot || rootPathRef.current
     if (!root) return
     const targetDirRel = entryKind === 'dir' ? (relPath || '') : parentRelDir(relPath)
@@ -1290,44 +1385,46 @@ function FileTree({ sessionId, feed, actions, selectedPath, revealDir = null, re
       if (actions?.reportError) actions.reportError(failure, 'open-in-app')
       else setError(msg)
     })
-  }, [sessionId, actions, taskScope])
+  }, [sessionId, actions, taskScope, canOpen])
 
   const closeAppMenu = useCallback(() => setAppMenuOpen(false), [])
+  const closeMenu = useCallback(() => setMenu(null), [])
+  const showMenu = useCallback((entry, x, y, trigger, toggle) => {
+    setMenu(current => toggle && current?.entry.path === entry.path
+      ? null
+      : { entry, x, y, trigger, root: rootPathRef.current })
+  }, [])
   const rootDefaultAppId = dirDefaults[''] ?? null
   const defaultApp = openApps.find(app => app.id === rootDefaultAppId) ?? openApps[0] ?? null
   const menuDefaultAppId = menuDirRel !== null && Object.hasOwn(dirDefaults, menuDirRel)
     ? dirDefaults[menuDirRel]
     : (defaultApp?.id ?? null)
 
-  const canDragOut = Boolean(!taskScope && rootInfo.root && typeof window !== 'undefined' && typeof window.dsBotApp?.startDrag === 'function')
+  const canDragOut = Boolean(canOpen && !taskScope && rootInfo.root && typeof window !== 'undefined' && typeof window.dsBotApp?.startDrag === 'function')
   const isSearchingMode = filter.trim() !== ''
+  const normalizedSelection = normalizeRevealPath(selectedPath, rootInfo.root)
+  const selectedRelativePath = normalizedSelection.status === 'ok' ? normalizedSelection.path : null
   const rootEntries = childrenByPath[''] ?? []
   const rows = isSearchingMode
     ? searchState.entries.map((entry) => {
       const isDir = entry.kind === 'dir'
       const parent = parentRelDir(entry.path)
-      return h('button', {
+      return h(FileTreeRow, {
         key: `sr:${entry.kind}:${entry.path}`,
-        type: 'button',
-        role: 'treeitem',
+        entry,
+        menuOpen: menu?.entry?.path === entry.path,
+        onContextMenu: showMenu,
         className: isDir ? 'dsb-ft-row is-dir is-search-hit' : 'dsb-ft-row is-file is-search-hit',
-        'data-tree-path': entry.path,
-        'data-path': entry.path,
-        'data-menu-open': menu?.entry?.path === entry.path ? '' : undefined,
-        'aria-current': !isDir && selectedPath === entry.path ? 'true' : undefined,
+        'aria-current': !isDir && selectedRelativePath === entry.path ? 'true' : undefined,
+        'aria-disabled': !isDir && !onOpenFile ? true : undefined,
         draggable: canDragOut || undefined,
         onDragStart: canDragOut ? ((event) => {
           event.preventDefault()
           window.dsBotApp.startDrag({ sessionId: sessionId ?? '', path: entry.path, expectedRoot: rootInfo.root })
         }) : undefined,
-        onClick: () => { if (isDir) openSearchDir(entry.path); else openFileTarget(entry.path) },
-        onContextMenu: (event) => {
-          event.preventDefault()
-          event.stopPropagation()
-          setMenu({ entry, x: event.clientX, y: event.clientY, trigger: event.currentTarget, root: rootPathRef.current })
-        },
+        onClick: isDir ? () => openSearchDir(entry.path) : onOpenFile ? () => openFileTarget(entry.path) : undefined,
       },
-      h('span', { className: 'dsb-ft-ico', 'aria-hidden': true }, isDir ? h(FolderIcon) : h(FileIcon)),
+      h('span', { className: 'dsb-ft-ico', 'data-kind': isDir ? 'folder' : fileKind(entry.name), 'aria-hidden': true }, isDir ? h(FolderIcon) : h(FileIcon)),
       h('span', { className: 'dsb-ft-hit-text' },
         h('span', { className: 'dsb-ft-name', title: entry.path }, entry.name),
         parent ? h('span', { className: 'dsb-ft-sub', title: entry.path }, parent) : null),
@@ -1341,16 +1438,18 @@ function FileTree({ sessionId, feed, actions, selectedPath, revealDir = null, re
       childrenByPath,
       loadingDirs,
       truncatedDirs,
-      selectedPath,
+      directoryErrors,
+      selectedPath: selectedRelativePath,
       highlightedDir,
       menuPath: menu?.entry?.path ?? null,
       filter: '',
       sessionId,
       rootPath: rootInfo.root,
-      allowNativeDrag: !taskScope,
+      allowNativeDrag: canDragOut,
       onToggleDir: toggleDir,
-      onSelectFile: openFileTarget,
-      onContextMenu: (entry, x, y, trigger) => setMenu({ entry, x, y, trigger, root: rootPathRef.current }),
+      onRetryDir: retryDir,
+      onSelectFile: onOpenFile ? openFileTarget : null,
+      onContextMenu: showMenu,
     })
 
   return h('div', { className: 'dsb-ft' },
@@ -1384,14 +1483,16 @@ function FileTree({ sessionId, feed, actions, selectedPath, revealDir = null, re
           })) : null,
         h('button', {
           type: 'button',
-          className: 'bt-soft bt-soft-sm',
+          className: 'bt-icon-btn dsb-ft-hidden-btn',
           'aria-pressed': includeHidden,
+          'aria-label': includeHidden ? t('Hide dotfiles') : t('Show hidden'),
+          title: includeHidden ? t('Hide dotfiles') : t('Show hidden'),
           onClick: () => {
             pendingHiddenRevealRef.current = null
             setRevealNotice('')
             setIncludeHidden(v => !v)
           },
-        }, includeHidden ? t('Hide dotfiles') : t('Show hidden')),
+        }, h(EyeIcon), h('span', { className: 'dsb-sr' }, includeHidden ? t('Hide dotfiles') : t('Show hidden'))),
         h('button', {
           type: 'button',
           className: 'bt-icon-btn',
@@ -1450,14 +1551,14 @@ function FileTree({ sessionId, feed, actions, selectedPath, revealDir = null, re
         : (isSearchingMode ? (searchState.searching && rows.length === 0) : (loadingDirs.has('') && rootEntries.length === 0))
           ? h('div', { className: 'dsb-rp-empty' }, isSearchingMode ? t('Searching…') : t('Loading…'))
           : rows.length === 0 ? h('div', { className: 'dsb-rp-empty' }, isSearchingMode ? t('No matching files') : t('Workspace folder is empty'))
-            : h('div', { ref: listRef, className: 'dsb-ft-list', role: 'tree', 'aria-label': t('Files') },
+            : h('div', { ref: listRef, className: 'dsb-ft-list', role: 'tree', 'aria-label': t('Files'), onKeyDown: navigateFileRows },
               rows,
               !isSearchingMode && rootInfo.truncated ? h('p', { className: 'dsb-pv-note' }, t('Showing first {count} entries', { count: 500 })) : null),
     h(FileTreeContextMenu, {
       menu,
       expanded,
       isSearchMode: isSearchingMode,
-      openApps,
+      openApps: canOpen ? openApps : [],
       defaultAppId: menuDefaultAppId,
       onOpen: onOpenFile ? openFileTarget : null,
       onToggleDir: toggleDir,
@@ -1467,7 +1568,7 @@ function FileTree({ sessionId, feed, actions, selectedPath, revealDir = null, re
       onOpenInApp: openInAppTarget,
       onCopyPath: (path, root) => copyPath(path, false, root),
       onCopyRelativePath: path => copyPath(path, true),
-      onClose: () => setMenu(null),
+      onClose: closeMenu,
     }))
 }
 
@@ -1528,7 +1629,14 @@ export function WorkspacePaneBody({ sessionId, panel, team, registry = defaultSl
     ? (hasFiles ? 'files' : openIds.find(id => !isPreviewTabId(id) || previewEntries.some(e => e.id === id)) ?? null)
     : rawTab
   const activePlugin = pluginById.get(activeTab) ?? null
-  const selectedFilePath = activePreview?.path ?? panel?.file ?? null
+  const treeKey = taskScope?.key ?? sessionId
+  const lastSelection = useRef(null)
+  useLayoutEffect(() => {
+    if (activePreview) lastSelection.current = { key: treeKey, path: activePreview.path }
+  }, [treeKey, activePreview])
+  const selectedFilePath = activePreview?.path
+    ?? (lastSelection.current?.key === treeKey ? lastSelection.current?.path : null)
+    ?? panel?.file ?? null
 
   const openWorkspaceFile = useCallback((path) => {
     actions.openFile?.(path)
@@ -1813,6 +1921,7 @@ export function WorkspacePaneBody({ sessionId, panel, team, registry = defaultSl
     hasFiles
       ? h('div', { className: 'dsb-ws-pane', hidden: !visible || activeTab !== 'files' },
         canList ? h(FileTree, {
+          key: treeKey,
           sessionId,
           feed,
           actions,
@@ -1823,6 +1932,7 @@ export function WorkspacePaneBody({ sessionId, panel, team, registry = defaultSl
           revealNonce: panel?.revealNonce ?? 0,
           onOpenFile: canRead ? openWorkspaceFile : null,
           active: visible && activeTab === 'files',
+          readOnly,
         }) : h('div', { className: 'dsb-rp-empty', role: 'status' }, text('Files are unavailable for this task')))
       : null,
     previewEntries.map((entry) => {
@@ -1834,6 +1944,7 @@ export function WorkspacePaneBody({ sessionId, panel, team, registry = defaultSl
         hidden: !visible || activeTab !== entry.id,
       },
       h(FilePreview, {
+        tabbed: Boolean(taskScope),
         file: state.data,
         line: entry.line ?? null,
         lineNonce: entry.lineNonce ?? 0,
@@ -1842,7 +1953,7 @@ export function WorkspacePaneBody({ sessionId, panel, team, registry = defaultSl
         updated: state.updated === true,
         onReload: () => loadPreviewEntry(entry, { silent: true, retry: true }),
         autoRefresh,
-        onToggleAutoRefresh: toggleAutoRefresh,
+        onToggleAutoRefresh: canWatch ? toggleAutoRefresh : null,
         onRetry: () => loadPreviewEntry(entry, { silent: false, retry: true }),
       }))
     }),

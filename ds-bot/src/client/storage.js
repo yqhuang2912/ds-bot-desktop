@@ -14,6 +14,7 @@ export const STORAGE = {
   sidebar: 'ds-bot:sidebar',
   browsers: 'ds-bot.browser.v2',
   drafts: 'ds-bot:drafts',
+  failedSendDrafts: 'ds-bot:failed-send-drafts',
   taskCreation: 'ds-bot:task-creation',
   rescuedDrafts: 'ds-bot:rescued-drafts',
 }

@@ -2,11 +2,13 @@ import { createHash, randomUUID } from 'node:crypto'
 import { mkdtempSync } from 'node:fs'
 import { rm } from 'node:fs/promises'
 import { tmpdir } from 'node:os'
-import { basename, join, posix, resolve } from 'node:path'
+import { join, posix, resolve } from 'node:path'
 import { defineTool } from '@deepseek-ai/dsh-tools'
+import { customAlphabet } from 'nanoid'
 import { sshTerminals } from './ssh-workbench-terminal.js'
 import { remoteRootName, sshError, sshRequest, sshRoot, validateConnection } from './ssh-transport.js'
 import { taskWorkspaceBusy } from './task-send.js'
+import { taskWorkspaceProject } from './task-workspace-project.js'
 
 const tools = new Set(['ssh_project_read', 'ssh_project_write', 'ssh_project_command'])
 const coordinationTools = new Set(['list_bots', 'group_todo', 'group_relay', 'delegate_work'])
@@ -20,6 +22,8 @@ const canWrite = mode => ['workspace-write', 'danger-full-access'].includes(mode
 const digest = value => createHash('sha256').update(JSON.stringify(value)).digest('hex')
 const sshIdentity = connection => connection && [connection.host, connection.port, connection.username, connection.hostKey].join('\0')
 const notInitialized = () => sshError('Initialize a workspace for this task first.', 'bot/workspace-uninitialized')
+const workspaceId = customAlphabet('0123456789abcdefghijklmnopqrstuvwxyz', 20)
+const allocationAttempts = 5
 
 export function install(rt) {
   const { ctx, state } = rt
@@ -82,7 +86,8 @@ export function install(rt) {
       throw sshError('The SSH task target is unavailable')
     }
     const environment = { taskId: room.id, room, binding, connection }
-    return { ...environment, terminalAllowed: terminalPermission(environment) && terminal.supported() }
+    return { ...environment, project: taskWorkspaceProject(room, binding.root, targetOf(room, connection.id)?.managed === true, connection.id),
+      terminalAllowed: terminalPermission(environment) && terminal.supported() }
   }
   const signalFor = (environment, signal) => {
     let lifetime = lifetimes.get(environment.binding)
@@ -108,9 +113,9 @@ export function install(rt) {
     return result
   }
   const view = (environment, result, offlineReason) => {
-    const { taskId, room, binding, connection, terminalAllowed } = environment
+    const { taskId, room, binding, connection, project, terminalAllowed } = environment
     if (!result) {
-      return { taskId, environmentId: binding.environmentId, connection: connection.id, root: binding.root,
+      return { taskId, environmentId: binding.environmentId, connection: connection.id, root: binding.root, ...project,
         status: 'offline', offlineReason, host: connection.host, label: connection.label,
         terminalAllowed: false, git: { status: 'unavailable' },
         capabilities: { git: false, workspaceList: false, workspaceRead: false, workspaceSearch: false,
@@ -118,7 +123,7 @@ export function install(rt) {
           terminal: false, botRead: false, botWrite: false, botCommand: false, localAgent: false, background: false } }
     }
     const policies = room.members.map(botId => botPolicy(room, rt.botOf(botId)))
-    return { taskId, environmentId: binding.environmentId, connection: connection.id, root: result.root,
+    return { taskId, environmentId: binding.environmentId, connection: connection.id, root: result.root, ...project,
       status: 'ready', terminalAllowed, git: result.git, host: result.host, label: connection.label,
       capabilities: {
         git: result.git.status !== 'unavailable', workspaceList: true, workspaceRead: true,
@@ -164,24 +169,58 @@ export function install(rt) {
     ? state.workbenchConnections[id] : undefined
   const planInputs = (room, id) => [
     activeConnection(room), activeId(room), room.permission, rt.localTaskFolder(room), targetOf(room, id),
-    id === 'local' ? localRootKey() : [sshIdentity(savedConnection(id)), savedConnection(id)?.root],
+    id === 'local' ? localRootKey() : [sshIdentity(savedConnection(id)), savedConnection(id)?.root, savedConnection(id)?.terminalAllowed],
   ]
 
-  async function planFor(room, id) {
+  const plannedPath = (id, root) => (id === 'local' ? join : posix.join)(root, `task-${workspaceId()}`)
+  const matchesPlan = (room, id, inputs) => rt.roomOf(room.id) === room && inputs === digest(planInputs(room, id))
+
+  async function writeIntent(room, id, inputs, sharedRoot, replace, verify) {
+    let intent
+    await rt.save({ required: true, prepare: () => {
+      if (!matchesPlan(room, id, inputs)) throw stale()
+      verify?.()
+      const existing = room.taskWorkspaceIntent?.[id]
+      if (existing?.inputs === inputs && existing !== replace) {
+        intent = existing
+        return
+      }
+      const root = plannedPath(id, sharedRoot)
+      intent = { root, planRoot: replace?.planRoot ?? root, inputs, owner: randomUUID() }
+      const intents = { ...room.taskWorkspaceIntent, [id]: intent }
+      const nextRoom = { ...room, taskWorkspaceIntent: intents }
+      return {
+        snapshot: { rooms: { ...state.rooms, [room.id]: nextRoom } },
+        commit: () => { room.taskWorkspaceIntent = intents },
+      }
+    } })
+    return intent
+  }
+
+  async function planFor(room, id, preview = true) {
     const local = id === 'local'
     const connection = local ? undefined : savedConnection(id)
     if (!local && connection?.kind !== 'ssh') throw sshError('Select a saved SSH connection', 'bot/invalid')
     const inputs = digest(planInputs(room, id))
     const target = targetOf(room, id)
     const legacy = local && legacyLocal(room)
-    const sharedRoot = target || legacy ? (target?.sharedRoot ?? null) : local ? (await localSettings()).root : connection.root ?? null
-    if (!target && !legacy && sharedRoot === null) throw sshError('Set a shared root for this SSH connection in settings.', 'bot/workspace-unconfigured')
-    const name = `task-${digest([room.id, id])}`
-    const root = target?.root ?? (legacy ? rt.localTaskFolder(room) : (local ? join : posix.join)(sharedRoot, name))
+    const initialized = target !== undefined || legacy
+    const sharedRoot = initialized ? target?.sharedRoot ?? null : local ? (await localSettings()).root : connection.root ?? null
+    let root = target?.root ?? (legacy ? rt.localTaskFolder(room) : undefined)
+    if (!matchesPlan(room, id, inputs)) throw stale()
+    let intent
+    if (!initialized) {
+      if (sharedRoot === null) throw sshError('Set a shared root for this SSH connection in settings.', 'bot/workspace-unconfigured')
+      const saved = room.taskWorkspaceIntent?.[id]
+      intent = saved?.inputs === inputs ? saved : preview ? await writeIntent(room, id, inputs, sharedRoot) : undefined
+      if (!intent || !matchesPlan(room, id, inputs)) throw stale()
+      root = intent.planRoot
+    }
     if (typeof root !== 'string') throw sshError('The existing local task directory is unavailable.', 'bot/workspace-unavailable')
-    if (rt.roomOf(room.id) !== room || inputs !== digest(planInputs(room, id))) throw stale()
-    return { status: 'planned', taskId: room.id, connection: id, root, sharedRoot, planId: digest([room.id, id, root, inputs]),
-      initialized: target !== undefined || legacy, environmentId: activeId(room), terminalAllowed: false, capabilities: {} }
+    const view = { status: 'planned', taskId: room.id, connection: id, root, sharedRoot, planId: digest([room.id, id, root, inputs]),
+      ...taskWorkspaceProject(room, root, !initialized || target?.managed === true, id),
+      initialized, environmentId: activeId(room), terminalAllowed: false, capabilities: {} }
+    return preview ? view : { view, intent, inputs }
   }
 
   function connectionTasks(id) {
@@ -220,22 +259,33 @@ export function install(rt) {
     return deleting ? { id } : { connection: connectionView(connection) }
   }
 
-  async function saveIntent(room, plan, verify) {
-    let intent = room.taskWorkspaceIntent?.[plan.connection]
-    const transport = sshIdentity(savedConnection(plan.connection))
-    if (intent?.root === plan.root && intent.transport === transport) return intent
-    intent = { root: plan.root, owner: randomUUID(), transport }
-    await rt.save({ required: true, prepare: () => {
+  function assertUnclaimed(room, id, root) {
+    const fold = value => id === 'local' && (process.platform === 'win32' || process.platform === 'darwin')
+      ? value?.toLowerCase() : value
+    const key = fold(root)
+    if (Object.values(state.rooms ?? {}).some(other => other !== room && (
+      fold(targetOf(other, id)?.root) === key
+      || id === 'local' && !other.taskWorkspacePending && fold(rt.localTaskFolder(other)) === key
+    ))) throw sshError('Another task already owns the planned directory.', 'bot/workspace-conflict')
+  }
+
+  async function allocate(room, plan, inputs, intent, initialize, verify) {
+    for (let attempt = 0; attempt < allocationAttempts; attempt++) {
       verify()
-      rt.assertTaskWorkspaceIdle(room)
-      const intents = { ...room.taskWorkspaceIntent, [plan.connection]: intent }
-      const nextRoom = { ...room, taskWorkspaceIntent: intents }
-      return {
-        snapshot: { rooms: { ...state.rooms, [room.id]: nextRoom } },
-        commit: () => { room.taskWorkspaceIntent = intents },
+      try {
+        assertUnclaimed(room, plan.connection, intent.root)
+        return await initialize(intent.root, intent.owner)
+      } catch (error) {
+        if (error.code !== 'bot/workspace-conflict') throw error
+        if (attempt === allocationAttempts - 1) {
+          throw Object.assign(sshError('Could not allocate a unique task directory. Try again.', error.code), { details: { managed: true } })
+        }
       }
-    } })
-    return intent
+      intent = await writeIntent(room, plan.connection, inputs, plan.sharedRoot, intent, () => {
+        verify()
+        rt.assertTaskWorkspaceIdle(room)
+      })
+    }
   }
 
   async function switchWorkspace(room, body, signal) {
@@ -246,15 +296,14 @@ export function install(rt) {
       return rt.workspaceEndpoint('environment', { taskId: room.id, environmentId: previous.environmentId }, signal)
     }
     await rt.recoverLegacyTaskInputs?.(room)
-    const plan = await planFor(room, id)
+    const { view: plan, inputs, intent } = await planFor(room, id, false)
     if (planId !== plan.planId) throw stale()
-    const inputs = digest(planInputs(room, id))
     const connection = savedConnection(id)
     const first = room.taskWorkspacePending === true
     const target = targetOf(room, id)
     const verify = () => {
       if (signal?.aborted || shutdown.signal.aborted) throw aborted()
-      if (rt.roomOf(room.id) !== room || rt.readOnly?.() !== undefined || inputs !== digest(planInputs(room, id))) throw stale()
+      if (rt.readOnly?.() !== undefined || !matchesPlan(room, id, inputs)) throw stale()
       if (!local && room.members.some(botId => rt.isLocalAgentRef?.(rt.botOf(botId)?.model ?? rt.botOf(botId)?.appliedModel))) {
         throw sshError('Local agent CLIs are unavailable in SSH tasks. Choose model API Bots.')
       }
@@ -263,29 +312,28 @@ export function install(rt) {
     if (id === activeConnection(room) && plan.initialized) return rt.workspaceEndpoint('environment', { taskId: room.id }, signal)
     rt.assertTaskWorkspaceIdle(room)
     const operationSignal = AbortSignal.any([shutdown.signal, ...(signal ? [signal] : [])])
-    const containingTask = Object.values(state.rooms ?? {}).some(other => other !== room && (
-      targetOf(other, id)?.root === plan.root || other.taskWorkspaceIntent?.[id]?.root === plan.root
-      || local && !other.taskWorkspacePending && rt.localTaskFolder(other) === plan.root
-    ))
-    if (containingTask && !plan.initialized) throw sshError('Another task already owns the planned directory.', 'bot/workspace-conflict')
-
-    const intent = plan.initialized ? undefined : await saveIntent(room, plan, verify)
     let result
     let place
     if (local) {
-      place = intent ? await rt.initializeLocalTaskFolder(plan, intent.owner, verify)
+      place = intent ? await allocate(room, plan, inputs, intent,
+        (root, owner) => rt.initializeLocalTaskFolder({ sharedRoot: plan.sharedRoot, root }, owner, verify), verify)
         : await rt.inspectLocalTaskWorkspace(target ? { ...room, workDir: target.root } : room)
       if (target && place.identity !== target.identity) throw sshError('The existing local task directory changed.', 'bot/workspace-unavailable')
     } else {
-      const request = intent ? { action: 'initialize', root: plan.sharedRoot, name: basename(plan.root), owner: intent.owner }
-        : { action: 'environment', root: target.root, identity: target.identity }
-      try {
-        result = await sshRequest(connection, request, operationSignal, verify)
-      } catch (error) {
-        if (error.code !== 'bot/refused') throw error
-        throw sshError(error.message, 'bot/unavailable')
+      const requestAt = async (root, request) => {
+        let answer
+        try {
+          answer = await sshRequest(connection, request, operationSignal, verify)
+        } catch (error) {
+          if (error.code !== 'bot/refused') throw error
+          throw sshError(error.message, 'bot/unavailable')
+        }
+        if (answer.root !== root) throw sshError('The SSH task directory changed.', 'bot/workspace-unavailable')
+        return answer
       }
-      if (result.root !== plan.root) throw sshError('The SSH task directory changed.', 'bot/workspace-unavailable')
+      result = intent ? await allocate(room, plan, inputs, intent,
+        (root, owner) => requestAt(root, { action: 'initialize', root: plan.sharedRoot, name: posix.basename(root), owner }), verify)
+        : await requestAt(target.root, { action: 'environment', root: target.root, identity: target.identity })
       place = { root: result.root, identity: result.identity }
     }
     verify()
@@ -300,11 +348,11 @@ export function install(rt) {
         if (!['bot/not-found', 'bot/refused'].includes(error.code)) throw error
       }
     }
-    targets[id] = { ...place, ...(plan.sharedRoot ? { sharedRoot: plan.sharedRoot, managed: true } : {}) }
+    targets[id] = { ...place, ...(plan.sharedRoot ? { sharedRoot: plan.sharedRoot } : {}), ...(plan.managed ? { managed: true } : {}) }
     const localEnvironment = local ? rt.prepareLocalTaskEnvironment(room, place) : undefined
     const binding = local ? undefined : { connection: id, ...place, environmentId: randomUUID() }
     const environmentId = localEnvironment?.environmentId ?? binding.environmentId
-    const description = local ? await rt.describeLocalTaskEnvironment(localEnvironment, signal) : undefined
+    const description = local ? await rt.describeLocalTaskEnvironment(localEnvironment, signal, plan.managed) : undefined
     verify()
     rt.assertTaskWorkspaceIdle(room)
     let relayId
@@ -540,7 +588,7 @@ export function install(rt) {
         const path = name === 'list' ? (body.path ?? '') : body.path
         if (typeof path !== 'string' || path.length > 4096) throw sshError('Invalid project path', 'bot/invalid')
         const { host: _host, ...result } = await invoke(environment, { action: name, path, includeHidden: body.includeHidden === true }, signal)
-        return { ...result, taskId: room.id, environmentId: binding.environmentId, rootName: remoteRootName(binding.root) }
+        return { ...result, taskId: room.id, environmentId: binding.environmentId, rootName: remoteRootName(binding.root), ...environment.project }
       }
       throw sshError(`Workspace ${name} is unavailable for SSH tasks`)
     },

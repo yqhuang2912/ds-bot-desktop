@@ -58,12 +58,10 @@ export function matchApprovalShortcut(event, {
   const active = doc?.activeElement ?? null
   if (!container || typeof container.contains !== 'function' || !active || !container.contains(active)) return null
   if (isEditableElement(event.target) || isEditableElement(active)) return null
+  if (isInteractiveElement(event.target) || isInteractiveElement(active)) return null
 
   if (event.key === 'Escape') return 'reject'
-  if (event.key === 'Enter') {
-    if (isInteractiveElement(event.target) || isInteractiveElement(active)) return null
-    return 'allow'
-  }
+  if (event.key === 'Enter') return 'allow'
   return null
 }
 

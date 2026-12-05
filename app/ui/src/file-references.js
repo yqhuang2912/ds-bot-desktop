@@ -2,9 +2,11 @@
 // Detects workspace-relative paths, explicit relative/absolute paths, `@path` / `@"quoted path"`
 // references, and optional `:line` / `#Lline` suffixes without creating false positives on
 // plain words, URLs, MIME types, JS property accesses, or fenced code blocks.
-import { createElement as h } from 'react'
+import { createContext, createElement as h, useContext } from 'react'
 import { t } from '../../../ds-bot/src/client/i18n.js'
 import { FileIcon, FolderIcon } from '../../../ds-bot/src/client/icons.js'
+
+export const ManagedWorkspaceRoot = createContext(null)
 
 const WINDOWS_DRIVE_RE = /^[A-Za-z]:[\\/]/
 const SCHEME_RE = /^[A-Za-z][A-Za-z0-9+.-]*:/
@@ -434,9 +436,7 @@ export function remarkFileReferences() {
   return tree => { visit(tree) }
 }
 
-function compactRefLabel(target, fallbackLabel) {
-  if (typeof fallbackLabel === 'string' && fallbackLabel.trim() !== '') return fallbackLabel
-  const name = basenameOf(target.path) || target.path
+function refLabel(target, name) {
   if (target.line) {
     return `${name}:${target.line}${target.endLine && target.endLine !== target.line ? `-${target.endLine}` : ''}`
   }
@@ -447,10 +447,18 @@ function compactRefLabel(target, fallbackLabel) {
  * Compact clickable file/folder reference chip matching DS Bot's design system.
  */
 export function FileRefChip({ target, label, title, onOpenFile, onRevealFolder, className = '' }) {
+  const managedRoots = useContext(ManagedWorkspaceRoot)
   if (!target) return null
   const isDir = target.isDir === true
-  const shown = compactRefLabel(target, label)
-  const fullTitle = title || target.display || target.path
+  const root = managedRoots?.map(path => normalizeSlashPath(path).path)
+    .find(path => target.path === path || target.path.startsWith(`${path}/`))
+  const relative = root && target.path === root ? '' : root && target.path.startsWith(`${root}/`)
+    ? target.path.slice(root.length + 1) : null
+  const shownLabel = typeof label === 'string' && label.trim() !== ''
+    && (relative === null || !label.includes(basenameOf(root))) ? label : null
+  const shown = shownLabel ?? (relative === '' ? t('Workspace files') : refLabel(target, basenameOf(target.path) || target.path))
+  const fullTitle = relative === null ? title || target.display || target.path
+    : relative === '' ? t('Workspace files') : refLabel(target, relative)
   const handleClick = (event) => {
     event.preventDefault()
     event.stopPropagation()
@@ -462,7 +470,7 @@ export function FileRefChip({ target, label, title, onOpenFile, onRevealFolder, 
     onOpenFile?.({ path: target.path, ...(target.line ? { line: target.line } : {}) })
   }
   const ariaLabel = isDir
-    ? t('Reveal folder {path}', { path: target.path })
+    ? t('Reveal folder {path}', { path: relative === null ? target.path : fullTitle })
     : t('Open file {path}', { path: fullTitle })
   return h('button', {
     type: 'button',
