@@ -734,6 +734,23 @@ export function install(rt) {
   const offAdopted = rt.onAdopted?.(reconcileTaskEnvironments)
   const directoryIdentity = info => `${info.dev}:${info.ino}:${info.birthtimeNs}`
 
+  async function sameWindowsDirectoryPath(input, canonical) {
+    const readDirectory = path => lstat(path, { bigint: true }).catch(error => {
+      if (error.code !== 'ENOENT') throw error
+    })
+    while (rootKeyOf(input) !== rootKeyOf(canonical)) {
+      if (dirname(input) === input || dirname(canonical) === canonical) return false
+      const [entered, actual] = await Promise.all([readDirectory(input), readDirectory(canonical)])
+      if (entered === undefined && actual === undefined) {
+        if (rootKeyOf(basename(input)) !== rootKeyOf(basename(canonical))) return false
+      } else if (!entered?.isDirectory() || !actual?.isDirectory()
+        || entered.ino === 0n || directoryIdentity(entered) !== directoryIdentity(actual)) return false
+      input = dirname(input)
+      canonical = dirname(canonical)
+    }
+    return true
+  }
+
   async function authorizeTaskFolder(path) {
     if (await isProtectedData(path) || await rt.privateClash?.(path)
       || (await Promise.all([rt.dshHome, rt.home, process.env.DS_BOT_USER_DSH_HOME?.trim()].filter(Boolean).map(rt.real)))
@@ -779,10 +796,14 @@ export function install(rt) {
       || /[\p{Cc}\p{Cf}\p{Zl}\p{Zp}]/u.test(input) || input.split(/[\\/]/).some(part => part === '.' || part === '..')) {
       throw invalid('Enter an absolute local workspace root')
     }
-    const root = resolve(input)
-    if (root === dirname(root)) throw invalid('Select a folder inside this filesystem')
-    const canonical = await rt.realBeyond(root)
-    if (rootKeyOf(canonical) !== rootKeyOf(root)) throw refused('The shared workspace root cannot traverse a symbolic link')
+    const entered = resolve(input)
+    if (entered === dirname(entered)) throw invalid('Select a folder inside this filesystem')
+    const canonical = await rt.realBeyond(entered)
+    const changed = rootKeyOf(canonical) !== rootKeyOf(entered)
+    if (changed && (process.platform !== 'win32' || !(await sameWindowsDirectoryPath(entered, canonical)))) {
+      throw refused('The shared workspace root cannot traverse a symbolic link')
+    }
+    const root = changed ? canonical : entered
     await authorizeTaskFolder(root)
     for (let path = root; path !== dirname(path); path = dirname(path)) {
       try {

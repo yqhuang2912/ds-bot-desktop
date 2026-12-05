@@ -215,9 +215,10 @@ test('managed task folders are assigned on confirmation, recover after failed sa
   const redirected = join(temp, 'redirected')
   await fsp.symlink(team, redirected, process.platform === 'win32' ? 'junction' : 'dir')
   await assert.rejects(rt.sshWorkbenchConfig('root-save', { root: redirected }), { code: 'bot/refused' })
+  await assert.rejects(rt.sshWorkbenchConfig('root-save', { root: join(redirected, 'missing') }), { code: 'bot/refused' })
   if (process.platform === 'win32' && tempPath.toLowerCase() !== temp.toLowerCase()) {
-    await assert.rejects(rt.sshWorkbenchConfig('root-save', { root: join(tempPath, 'next-root') }), { code: 'bot/refused' })
-    t.diagnostic('Windows short-path alias rejected by explicit shared-root validation')
+    const saved = await rt.sshWorkbenchConfig('root-save', { root: join(tempPath, 'next-root') })
+    assert.equal(saved.local.root, join(temp, 'next-root'))
   }
   const nextRoot = join(temp, 'next-root')
   await rt.sshWorkbenchConfig('root-save', { root: nextRoot })

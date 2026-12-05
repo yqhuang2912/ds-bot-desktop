@@ -1,11 +1,11 @@
 import assert from 'node:assert/strict'
-import { spawn } from 'node:child_process'
+import { execFileSync, spawn } from 'node:child_process'
 import { createHash } from 'node:crypto'
 import { existsSync, mkdirSync, mkdtempSync, readFileSync, readdirSync, rmSync, writeFileSync } from 'node:fs'
 import fsp from 'node:fs/promises'
 import { syncBuiltinESMExports } from 'node:module'
 import { hostname, tmpdir } from 'node:os'
-import { join } from 'node:path'
+import { basename, join } from 'node:path'
 import { test } from 'node:test'
 import { afterRound } from './relay-rows.js'
 import { format } from 'node:util'
@@ -780,6 +780,84 @@ test('first task binds the missing default workspace under a profile path alias'
   const reopened = await host.call('workspace-environment', { taskId: id })
   assert.equal(reopened.value.root, plan.root)
   assert.equal(reopened.value.environmentId, initialized.value.environmentId)
+})
+
+test('Windows short and long directory names initialize and reopen default and configured task roots', {
+  skip: process.platform !== 'win32',
+}, async t => {
+  const fixture = await fsp.realpath(mkdtempSync(join(tmpdir(), 'ds-bot-task-short-name-')))
+  t.after(() => rmSync(fixture, { recursive: true, force: true, maxRetries: 5 }))
+  const directory = join(fixture, 'Long Task Workspace Fixture')
+  await fsp.mkdir(directory)
+  const shortPath = () => execFileSync('cmd.exe', [
+    '/d', '/c', 'for %D in ("%DS_BOT_TEST_LONG_PATH%") do @echo %~sD',
+  ], {
+    encoding: 'utf8', windowsVerbatimArguments: true, env: { ...process.env, DS_BOT_TEST_LONG_PATH: directory },
+  }).trim()
+  let short = shortPath()
+  if (basename(short).toLowerCase() === basename(directory).toLowerCase()) {
+    try {
+      execFileSync('fsutil.exe', ['file', 'setshortname', directory, 'DSBTASK'], { stdio: 'pipe' })
+      short = shortPath()
+    } catch (error) {
+      if (process.env.GITHUB_ACTIONS === 'true') throw error
+      t.skip('The local NTFS volume did not generate a short name and setshortname is unavailable')
+      return
+    }
+  }
+  assert.notEqual(basename(short).toLowerCase(), basename(directory).toLowerCase())
+  assert.equal(await fsp.realpath(short), directory)
+  const identity = async path => {
+    const info = await fsp.lstat(path, { bigint: true })
+    assert.ok(info.isDirectory() && info.ino !== 0n)
+    return `${info.dev}:${info.ino}:${info.birthtimeNs}`
+  }
+  const longIdentity = await identity(directory)
+  const shortIdentity = await identity(short)
+  assert.equal(shortIdentity, longIdentity)
+  t.diagnostic(`NTFS long=${directory} (${longIdentity}); short=${short} (${shortIdentity})`)
+
+  for (const [spelling, input] of [['short', short], ['long', directory]]) {
+    const home = join(input, `${spelling}-profile`, 'bot')
+    const configured = join(input, `${spelling}-configured`)
+    const expected = join(directory, `${spelling}-configured`)
+    await fsp.mkdir(home, { recursive: true })
+    let host = start(TEAM_WITH_PART, { home, keepHome: true })
+    try {
+      assert.equal(existsSync(join(home, 'workspace')), false)
+      const bind = async sharedRoot => {
+        const created = await host.call('create-room', {
+          members: ['m1', 'w1'], admin: 'w1', taskGroup: true, greet: false,
+        })
+        assert.equal(created.ok, true, created.error?.message)
+        const taskId = created.value.id
+        const plan = await host.call('workspace-environment', { taskId, candidateConnection: 'local' })
+        assert.equal(plan.ok, true, plan.error?.message)
+        assert.equal(plan.value.sharedRoot, sharedRoot)
+        assert.equal(existsSync(sharedRoot), false)
+        const bound = await host.call('workspace-bind', { taskId, connection: 'local', planId: plan.value.planId })
+        assert.equal(bound.ok, true, bound.error?.message)
+        assert.equal(bound.value.root, plan.value.root)
+        return { taskId, root: bound.value.root, environmentId: bound.value.environmentId }
+      }
+      const implicit = await bind(join(directory, `${spelling}-profile`, 'bot', 'workspace', 'Tasks'))
+      const saved = await host.call('workspace-root-save', { root: configured })
+      assert.equal(saved.ok, true, saved.error?.message)
+      assert.equal(saved.value.local.root, expected)
+      const explicit = await bind(expected)
+      await host.stop()
+      host = start(undefined, { home, keepHome: true })
+      for (const { taskId, root, environmentId } of [implicit, explicit]) {
+        const reopened = await host.call('workspace-environment', { taskId })
+        assert.equal(reopened.ok, true, reopened.error?.message)
+        assert.equal(reopened.value.root, root)
+        assert.equal(reopened.value.environmentId, environmentId)
+      }
+      t.diagnostic(`${spelling} input: missing default and configured roots initialized and reopened`)
+    } finally {
+      await host.stop()
+    }
+  }
 })
 
 test('confirmed workspace survives relay selection and kickoff flush failures after commit', async context => {
