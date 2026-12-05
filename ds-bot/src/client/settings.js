@@ -3,7 +3,7 @@ import { isMainOf } from './sources.js'
 import { ApiIcon, BlocksIcon, CheckIcon, ChevronDownIcon, ChevronLeftIcon, ChevronRightIcon, ClockIcon, CloseIcon, CompassIcon, ConnectorIcon, GlobeIcon, InfoIcon, KeyboardIcon, LayersIcon, MonitorIcon, OverviewIcon, PaletteIcon, PersonIcon, PlusIcon, PuzzleIcon, SearchIcon, SendIcon, ShieldIcon, SlidersIcon, TerminalIcon, WaveIcon, SETTINGS_ICONS } from './icons.js'
 import { IconAgentPresetOutlineMedium, IconArchiveOutlineMedium, IconSettingsOutlineMedium, IconUserOutlineMedium } from './dsh-primitives.js'
 import { AdminStar, BotAvatar, RoomAvatar } from './mark.js'
-import { settingsOwnsKeyboard, useEscape } from './overlay-hooks.js'
+import { settingsOwnsKeyboard, useEscape, useModalFocusTrap } from './overlay-hooks.js'
 export { settingsOwnsKeyboard }
 import { Switch } from './bot-settings.js'
 import { Segmented, useGlide } from './motion.js'
@@ -109,7 +109,7 @@ const MERGED_SECTIONS = new Set(['general', 'models', 'plugins', 'web-search', '
 const DIAGNOSTIC_TARGETS = new Set(['shell', 'agent-loop', 'subagent', 'inventory'])
 // DSH General rows placed in Appearance, Basics, or Privacy; the rest go under Advanced.
 const LOOK_ITEMS = ['appearance', 'font-size']
-const BASIC_ITEMS = ['language', 'composer-enter']
+const BASIC_ITEMS = ['language', 'composer-enter', 'notifications']
 const PRIVACY_ITEMS = ['session-log-deepseek']
 const lookRows = dsh => LOOK_ITEMS.filter(id => (dsh?.items ?? []).some(row => row.id === id)).map(id => dshItem(dsh, id))
 const DSH_ICONS = { account: IconUserOutlineMedium, 'agent-presets': IconAgentPresetOutlineMedium, plugins: PuzzleIcon, 'archived-sessions': IconArchiveOutlineMedium }
@@ -205,7 +205,8 @@ export function GeneralPage({ roster, actions, run, dsh, openAdvanced = 0 }) {
             disabled: readOnly,
             pick: runningEnter => run(actions.setPrefs({ runningEnter })),
           }))
-        : dshItem(dsh, 'composer-enter')),
+        : dshItem(dsh, 'composer-enter'),
+      basicDsh.includes('notifications') ? dshItem(dsh, 'notifications') : null),
     h(SetSection, { key: 'approvals', title: t('Approvals') },
       h(SetRow, { label: t('Approval model'), className: 'bt-set-model' },
         h(ModelMenu, {
@@ -469,13 +470,11 @@ function BotsPage({ roster, actions, run }) {
   ]
 }
 
-function GroupsPage({ roster, actions, run }) {
+function GroupsPage({ roster, actions }) {
   const readOnly = Boolean(roster?.readOnly)
-  const [creating, setCreating] = useState(false)
-  const newGroupBtn = creating ? null : h('button', { type: 'button', className: 'bt-soft bt-soft-sm bt-with-icon', 'data-tour': 'new-group', disabled: readOnly || roster.bots.length < 2, title: roster.bots.length < 2 ? t('A group chat needs at least two Bots') : undefined, onClick: () => setCreating(true) }, h(PlusIcon), t('Create group chat'))
-  return [
-    creating ? h(NewGroupForm, { key: 'create', roster, actions, run, onCancel: () => setCreating(false), onCreated: room => actions.openSettings('groups', room.id) }) : null,
-    h(SetSection, { key: 'groups', title: t('Group chats · {count}', { count: roster.rooms.length }), action: newGroupBtn, tour: 'group-list' },
+  const openGroup = actions.openNewGroup
+  const newTaskBtn = h('button', { type: 'button', className: 'bt-soft bt-soft-sm bt-with-icon', disabled: readOnly, onClick: () => (openGroup ?? actions.openNewTask)() }, h(PlusIcon), t(openGroup ? 'Create group chat' : 'New task'))
+  return h(SetSection, { title: t('Group chats · {count}', { count: roster.rooms.length }), action: newTaskBtn, tour: 'group-list' },
       roster.rooms.length === 0
         ? h('div', { className: 'bt-set-row' }, h('span', { className: 'bt-set-hint' }, t('No group chats yet.')))
         : roster.rooms.map((room) => {
@@ -488,22 +487,22 @@ function GroupsPage({ roster, actions, run }) {
                 admin ? h('span', { className: 'bt-tag bt-tag-admin' }, h(AdminStar), admin.name) : null,
                 room.hidden ? h('span', { className: 'bt-tag' }, t('Hidden')) : null),
               h('span', { className: 'bt-chevron' }, h(ChevronRightIcon)))
-          })),
-  ]
+          }))
 }
 
-function TaskGroupForm({ roster, actions, run, onCancel, close }) {
+function TaskGroupForm({ roster, actions, onCancel, close, sectionId, taskGroup }) {
   const active = useRef(false)
   useLayoutEffect(() => {
     active.current = true
     return () => { active.current = false }
   }, [])
   return h('div', { className: 'bt-settings-form' }, h(NewGroupForm, {
-    roster, actions, run, onCancel, taskGroup: true,
+    roster, actions, onCancel, sectionId, taskGroup,
     onCreated: room => {
-      if (!active.current) return
+      if (!active.current) return false
       close()
       actions.openSession(room.id)
+      return true
     },
   }))
 }
@@ -554,13 +553,15 @@ const reducedMotion = () => typeof window !== 'undefined' && window.matchMedia?.
 const OWN_HEAD_PARTS = new Set(['groups', 'schedules', 'capabilities', 'feedback'])
 
 // While `leaving`, the dialog plays its exit and takes no input.
-export function SettingsDialog({ page, id, roster, actions, useUpdate, leaving = false, dsh }) {
+export function SettingsDialog({ page, id, targetSectionId, roster, actions, useUpdate, leaving = false, dsh }) {
   const [error, setError] = useState('')
   const [palette, setPalette] = useState(false)
   const [paletteFailures, setPaletteFailures] = useState(0)
   const [advancedToken, setAdvancedToken] = useState(0)
   const [tour, setTour] = useState(() => (!leaving && (!page || page === 'overview' || page === 'general' || page === 'guide') && !id && canAutoStartTour() ? { mode: 'full', nonce: 1 } : null))
   const dialogRef = useRef(null)
+  const layerRef = useRef(null)
+  const closeRef = useRef(null)
   const scrollRef = useRef(null)
   const tourNonceRef = useRef(1)
   const tourRef = useRef(tour)
@@ -575,6 +576,7 @@ export function SettingsDialog({ page, id, roster, actions, useUpdate, leaving =
     close()
   }, [palette, close])
   useEscape(onEscape, !leaving)
+  useModalFocusTrap(layerRef, !leaving, { initialFocusRef: closeRef })
   // Search sits over the page; a walkthrough under way ends when the user opens it, since
   // the walkthrough keeps the keyboard to its own card.
   const paletteRef = useRef(palette)
@@ -688,13 +690,14 @@ export function SettingsDialog({ page, id, roster, actions, useUpdate, leaving =
   // A Bot or group deleted while its form is open leaves its page on the list.
   const creatingBot = shown === 'bots' && id === 'new'
   const bot = shown === 'bots' && id && !creatingBot ? roster.byId[id] : undefined
-  const creatingGroup = shown === 'groups' && id === 'new:task-group'
+  const taskGroup = id === 'new:task-group'
+  const creatingGroup = shown === 'groups' && (taskGroup || (id === 'new:group' && actions.openNewGroup))
   const room = shown === 'groups' && id && !creatingGroup ? roster.roomsById[id] : undefined
   const activeGroup = section ? null : groups.find(group => group.pages.some(([key]) => key === shown)) ?? groups[0]
   const usageFocus = shown === 'usage' && id ? id : null
   const depth = bot || creatingBot || room || creatingGroup || enginePlugins || providerRoute ? 1 : 0
   const atHome = shown === 'overview'
-  const label = section ? section.label : creatingBot ? t('New Bot') : creatingGroup ? t('Create task group') : enginePlugins ? t('Engine plugins') : atHome && narrowNav ? t('Settings') : t(activeGroup.label)
+  const label = section ? section.label : creatingBot ? t('New Bot') : creatingGroup ? t(taskGroup ? 'New task' : 'Create group chat') : enginePlugins ? t('Engine plugins') : atHome && narrowNav ? t('Settings') : t(activeGroup.label)
   // Phone width: the rail hides and Overview lists the pages, so each page leads back there.
   const back = bot || creatingBot ? t('Back to Bots') : room || creatingGroup ? t('Back to group chats') : usageFocus ? t('All usage') : providerRoute ? t('Back to models') : enginePlugins ? t('Back to Plugins') : narrowNav && !atHome ? t('Settings') : null
   const goBack = () => actions.openSettings(depth > 0 || usageFocus ? shown : 'overview')
@@ -1003,13 +1006,24 @@ export function SettingsDialog({ page, id, roster, actions, useUpdate, leaving =
   const topGroups = groups.filter(group => group.section === 'top')
   const mainGroups = groups.filter(group => group.section === 'main')
   const lastGroups = groups.filter(group => group.section === 'last')
+  const placedAfter = group => extra.filter(row => row.afterGroup === group.id)
+  const engineSections = extra.filter(row => !mainGroups.some(group => group.id === row.afterGroup))
+  const sectionButton = row => h('button', {
+    key: `dsh:${row.id}`, type: 'button', className: 'bt-settings-item', 'aria-current': section?.id === row.id ? 'page' : undefined,
+    onClick: () => goUser('dsh', row.id),
+  }, h('span', { className: 'bt-settings-icon', 'aria-hidden': true }, dshIcon(row, 16, section?.id === row.id)), h('span', { className: 'bt-settings-label' }, row.label))
+  const sectionLink = row => ({ key: `dsh:${row.id}`, label: row.label,
+    icon: h('span', { className: 'bt-settings-icon' }, dshIcon(row, 16, false)), page: 'dsh', id: row.id })
   const guideKey = activePart ?? shown
   const showSectionGuide = !section && depth === 0 && !usageFocus && hasSectionTour(guideKey)
 
   // Phone width: Overview's list of pages, in the rail's order.
   const homeGroups = [
-    { key: 'main', items: mainGroups.map(group => ({ key: group.id, label: t(group.label), iconKey: group.icon, page: group.pages[0][0] })) },
-    extra.length > 0 ? { key: 'engine', items: extra.map(row => ({ key: `dsh:${row.id}`, label: row.label, icon: h('span', { className: 'bt-settings-icon' }, dshIcon(row, 16, false)), page: 'dsh', id: row.id })) } : null,
+    { key: 'main', items: mainGroups.flatMap(group => [
+      { key: group.id, label: t(group.label), iconKey: group.icon, page: group.pages[0][0] },
+      ...placedAfter(group).map(sectionLink),
+    ]) },
+    engineSections.length > 0 ? { key: 'engine', items: engineSections.map(sectionLink) } : null,
     { key: 'last', items: lastGroups.map(group => ({ key: group.id, label: t(group.label), iconKey: group.icon, page: group.pages[0][0] })) },
   ].filter(Boolean)
 
@@ -1030,7 +1044,7 @@ export function SettingsDialog({ page, id, roster, actions, useUpdate, leaving =
         openEnginePlugins: hasSection(dsh, 'plugins') ? () => actions.openSettings('plugins', 'dsh') : null,
       })
       case 'bots': return h(BotsPage, { roster, actions, run })
-      case 'groups': return h(GroupsPage, { roster, actions, run })
+      case 'groups': return h(GroupsPage, { roster, actions })
       case 'schedules': return h(SchedulesPage, { key: request('schedules')?.key ?? 'schedules', roster, actions, start: request('schedules')?.id })
       case 'connectors': return h(ConnectorsPage, { roster, actions })
       case 'im': return h(ImPage, { roster, actions })
@@ -1104,17 +1118,20 @@ export function SettingsDialog({ page, id, roster, actions, useUpdate, leaving =
         }) : null,
         enginePlugins ? h('div', { className: 'bt-dsh-section' }, dsh.renderSlot('settings.section', { close, subTarget, jump }, { only: 'plugins' })) : null,
         section ? h('div', { className: 'bt-dsh-section' }, dsh.renderSlot('settings.section', { close, subTarget, openModels: () => actions.openSettings('models') }, { only: section.id })) : null,
-        creatingBot ? h('div', { className: 'bt-settings-form' }, h(CreateBot, { roster, actions, inline: true, onBack: () => actions.openSettings('bots'), onCreated: created => actions.openSettings('bots', created.id) })) : null,
+        creatingBot && !leaving ? h('div', { className: 'bt-settings-form' }, h(CreateBot, { key: targetSectionId, roster, actions, sectionId: targetSectionId, onBack: () => actions.openSettings('bots'), onCreated: created => actions.openSettings('bots', created.id) })) : null,
         providerRoute ? h(ProviderPage, { key: providerRoute, route: providerRoute, actions, roster }) : null,
+        ownWindow && (bot || room)
+          ? h('button', { type: 'button', className: 'bt-soft bt-soft-sm', onClick: () => { close(); actions.openSession((room ?? bot).id) } }, t('Open chat'))
+          : null,
         bot ? h('div', { className: 'bt-settings-form' }, h(BotSettingsForm, { key: bot.id, bot, roster, actions, run })) : null,
-        creatingGroup && !leaving ? h(TaskGroupForm, { roster, actions, run, onCancel: goBack, close }) : null,
+        creatingGroup && !leaving ? h(TaskGroupForm, { key: `${id}:${targetSectionId ?? ''}`, roster, actions, onCancel: goBack, close, sectionId: targetSectionId, taskGroup }) : null,
         room ? h('div', { className: 'bt-settings-form' }, h(GroupSettingsForm, { key: room.id, room, roster, actions, run })) : null,
         !parts && !atHome && !bot && !creatingBot && !room && !creatingGroup && !enginePlugins && !providerRoute && !section && !['account', 'general', 'appearance', 'plugins', 'usage'].includes(shown) ? partPage(shown) : null))
   }
 
-  return h('div', { className: 'bt-settings-layer', 'data-leaving': leaving || undefined },
+  return h('div', { ref: layerRef, className: 'bt-settings-layer', 'data-leaving': leaving || undefined },
     h('div', { className: 'bt-scrim', onMouseDown: close }),
-    h('div', { ref: dialogRef, className: 'bt-settings', role: 'dialog', 'aria-modal': true, 'aria-label': t('Settings'), 'data-shortcut-modal': 'settings', 'data-home': atHome || undefined },
+    h('div', { ref: dialogRef, className: 'bt-settings', role: 'dialog', 'aria-modal': !leaving || undefined, 'aria-label': creatingGroup ? label : t('Settings'), 'data-shortcut-modal': 'settings', 'data-home': atHome || undefined },
       h('div', { className: 'bt-settings-rail' },
         h('button', { type: 'button', className: 'bt-set-search', 'data-tour': 'search', 'aria-haspopup': 'dialog', 'aria-keyshortcuts': isMac() ? 'Meta+K' : 'Control+K', onClick: openPalette },
           h(SearchIcon),
@@ -1124,12 +1141,9 @@ export function SettingsDialog({ page, id, roster, actions, useUpdate, leaving =
           h('span', { ref: nav.thumb, className: 'bt-thumb', 'aria-hidden': true }),
           topGroups.map(groupButton),
           h('span', { className: 'bt-settings-gap', 'aria-hidden': true }),
-          mainGroups.map(groupButton),
-          extra.length > 0 ? h('span', { className: 'bt-settings-heading' }, t('Engine')) : null,
-          extra.map(row => h('button', {
-            key: `dsh:${row.id}`, type: 'button', className: 'bt-settings-item', 'aria-current': section?.id === row.id ? 'page' : undefined,
-            onClick: () => goUser('dsh', row.id),
-          }, h('span', { className: 'bt-settings-icon', 'aria-hidden': true }, dshIcon(row, 16, section?.id === row.id)), h('span', { className: 'bt-settings-label' }, row.label))),
+          mainGroups.flatMap(group => [groupButton(group), ...placedAfter(group).map(sectionButton)]),
+          engineSections.length > 0 ? h('span', { className: 'bt-settings-heading' }, t('Engine')) : null,
+          engineSections.map(sectionButton),
           h('span', { className: 'bt-settings-fill', 'aria-hidden': true }),
           lastGroups.map(groupButton))),
       h('div', { className: 'bt-settings-main' },
@@ -1162,7 +1176,7 @@ export function SettingsDialog({ page, id, roster, actions, useUpdate, leaving =
         usageOpened ? h('div', { key: 'usage', className: 'bt-settings-scroll bt-settings-usage', 'data-off': shown === 'usage' ? undefined : '', 'aria-hidden': shown === 'usage' ? undefined : true, inert: shown !== 'usage' },
           shown === 'usage' ? errorLine : null,
           h(PageBoundary, { reset: shown }, h(UsagePage, { roster, actions, focusId: usageFocus }))) : null),
-      h('button', { type: 'button', className: 'bt-settings-close', 'aria-label': t('Close settings'), onClick: close }, h(CloseIcon)),
+      h('button', { ref: closeRef, type: 'button', className: 'bt-settings-close', 'aria-label': t('Close settings'), onClick: close }, h(CloseIcon)),
       palette && !leaving ? h(PaletteBoundary, {
         onError: () => {
           SettingsPalette.reset?.()

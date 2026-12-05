@@ -1,10 +1,11 @@
 import assert from 'node:assert/strict'
-import { spawn } from 'node:child_process'
+import { execFileSync, spawn } from 'node:child_process'
+import { createHash } from 'node:crypto'
 import { existsSync, mkdirSync, mkdtempSync, readFileSync, readdirSync, rmSync, writeFileSync } from 'node:fs'
 import fsp from 'node:fs/promises'
 import { syncBuiltinESMExports } from 'node:module'
 import { hostname, tmpdir } from 'node:os'
-import { join } from 'node:path'
+import { basename, join } from 'node:path'
 import { test } from 'node:test'
 import { afterRound } from './relay-rows.js'
 import { format } from 'node:util'
@@ -572,20 +573,31 @@ const TEAM_WITH_PART = {
   questions: {},
 }
 
-test('a task group keeps its explicit admin and marker after the host reloads', async (t) => {
+test('task creation retries return the same room across concurrent requests and a host reload', async (t) => {
   const legacy = { id: 'legacy', name: 'Legacy', named: true, members: ['m1', 'w1'], admin: 'w1', mode: 'everyone', notice: '' }
   const team = { ...TEAM_WITH_PART, rooms: { [legacy.id]: legacy } }
   const home = mkdtempSync(join(tmpdir(), 'ds-bot-task-room-'))
   t.after(() => rmSync(home, { recursive: true, force: true, maxRetries: 5 }))
   const options = { home, keepHome: true, models: ['deepseek-v4-flash'] }
   const first = start(team, options)
+  const group = { members: ['m1', 'w1'], admin: 'w1' }
+  const request = { ...group, taskGroup: true, greet: true, requestId: 'a'.repeat(32) }
   let task
   let ordinary
   try {
-    const group = { members: ['m1', 'w1'], admin: 'w1' }
-    task = (await first.call('create-room', { ...group, name: 'Task', taskGroup: true })).value
+    const [created, concurrent] = await Promise.all([first.call('create-room', request), first.call('create-room', request)])
+    assert.equal(created.ok, true)
+    task = created.value
+    assert.equal(concurrent.value.id, task.id)
+    const changed = await first.call('create-room', { ...request, greet: false })
+    assert.equal(changed.ok, false)
+    assert.equal(changed.error.code, 'bot/invalid')
+    assert.equal(task.taskWorkspacePending, true)
+    assert.equal(task.sessionId, undefined)
+    assert.equal(first.sent.filter(entry => entry.message.source.role === 'kickoff').length, 0)
     ordinary = (await first.call('create-room', { ...group, name: 'Ordinary' })).value
     const { rooms } = JSON.parse(readFileSync(join(home, 'state.json'), 'utf8'))
+    assert.equal(Object.keys(rooms).length, 3)
     assert.equal(rooms[task.id].taskGroup, true)
     assert.equal(rooms[task.id].admin, 'w1')
     assert.equal(Object.hasOwn(rooms[ordinary.id], 'taskGroup'), false)
@@ -594,6 +606,10 @@ test('a task group keeps its explicit admin and marker after the host reloads', 
   }
   const reloaded = start(undefined, options)
   try {
+    const replayed = await reloaded.call('create-room', request)
+    assert.equal(replayed.value.id, task.id)
+    assert.equal((await reloaded.call('create-room', { ...request, name: 'Different' })).ok, false)
+    assert.equal(reloaded.sent.some(entry => entry.sessionId === task.id), false)
     const { value } = await reloaded.call('state', {})
     const rooms = Object.fromEntries(value.rooms.map(room => [room.id, room]))
     assert.equal(rooms[task.id].taskGroup, true)
@@ -603,9 +619,387 @@ test('a task group keeps its explicit admin and marker after the host reloads', 
     assert.equal(Object.hasOwn(rooms[legacy.id], 'taskGroup'), false)
     assert.equal(rooms[legacy.id].admin, legacy.admin)
     assert.equal(rooms[legacy.id].mode, legacy.mode)
+    assert.equal(Object.keys(rooms).length, 3)
   } finally {
     await reloaded.stop()
   }
+})
+
+test('deleting a task commits its creation request as deleted and prevents recreation after reload', async t => {
+  const legacy = { id: 'legacy', name: 'Legacy', named: true, members: ['m1', 'w1'], admin: 'w1', mode: 'everyone', notice: '' }
+  const home = mkdtempSync(join(tmpdir(), 'ds-bot-deleted-task-room-'))
+  t.after(() => rmSync(home, { recursive: true, force: true, maxRetries: 5 }))
+  const statePath = join(home, 'state.json')
+  const options = { home, keepHome: true, models: ['deepseek-v4-flash'] }
+  const first = start({ ...TEAM_WITH_PART, rooms: { [legacy.id]: legacy } }, options)
+  const request = { members: ['m1', 'w1'], admin: 'w1', taskGroup: true, greet: true, name: 'Reusable name', requestId: 'd'.repeat(32) }
+  const deleted = { code: 'bot/task-deleted', message: 'This task has been deleted.', details: {} }
+  let id
+  try {
+    id = (await first.call('create-room', request)).value.id
+    first.rt.roomOf(id).sessions = { w1: 'active-member-part' }
+    await first.rt.save({ required: true })
+    const waiter = t.mock.fn()
+    first.rt.roomWaiters.set('ongoing-round', {
+      sessionId: 'previous-member-part', botId: 'w1', roomId: id, resolve: waiter,
+    })
+    const relay = t.mock.method(first.ctx.sessionController, 'create')
+    const originalRename = fsp.rename
+    const entered = Promise.withResolvers()
+    const release = Promise.withResolvers()
+    let persisted
+    try {
+      fsp.rename = async (from, to) => {
+        if (to === statePath) throw new Error('simulated disk failure')
+        return originalRename(from, to)
+      }
+      syncBuiltinESMExports()
+      const failed = await first.call('delete-room', { id })
+      assert.equal(failed.ok, false)
+      assert.match(failed.error.message, /simulated disk failure/)
+      assert.equal(first.archived.some(([sessionId]) => sessionId === id), false)
+      assert.equal(waiter.mock.callCount(), 0)
+      assert.equal((await first.call('create-room', request)).value.id, id)
+      persisted = JSON.parse(readFileSync(statePath, 'utf8'))
+      assert.ok(persisted.rooms[id])
+      assert.equal(persisted.deletedRoomCreations, undefined)
+      fsp.rename = async (from, to) => {
+        if (to === statePath && !persisted.deletedRoomCreations) {
+          persisted = JSON.parse(readFileSync(from, 'utf8'))
+          if (persisted.deletedRoomCreations) {
+            entered.resolve()
+            await release.promise
+          }
+        }
+        return originalRename(from, to)
+      }
+      syncBuiltinESMExports()
+      const deletion = first.call('delete-room', { id })
+      await Promise.race([entered.promise, deletion.then(() => assert.fail('deletion did not write a terminal record'))])
+      assert.equal(persisted.rooms[id], undefined)
+      assert.deepEqual(persisted.deletedRoomCreations, { [request.requestId]: true })
+      assert.equal((await first.call('create-room', request)).value.id, id)
+      release.resolve()
+      assert.equal((await deletion).ok, true)
+    } finally {
+      release.resolve()
+      fsp.rename = originalRename
+      syncBuiltinESMExports()
+    }
+    assert.deepEqual((await first.call('create-room', request)).error, deleted)
+    assert.equal(relay.mock.callCount(), 0)
+    assert.equal(first.sent.filter(entry => entry.message.source.role === 'kickoff').length, 0)
+    assert.equal(first.archived.filter(([sessionId]) => sessionId === id).length, 0)
+    assert.deepEqual(waiter.mock.calls.map(call => call.arguments), [[{ left: true }]])
+    first.rt.roomWaiters.delete('ongoing-round')
+    assert.equal((await first.call('delete-room', { id: legacy.id })).ok, true)
+    assert.deepEqual(JSON.parse(readFileSync(statePath, 'utf8')).deletedRoomCreations, { [request.requestId]: true })
+  } finally {
+    await first.stop()
+  }
+  const reader = start(undefined, { ...options, lock: { pid: process.ppid, host: hostname(), token: 'other-host', since: Date.now() } })
+  try {
+    assert.equal((await reader.call('create-room', request)).error.code, 'bot/read-only')
+    assert.equal((await reader.call('create-room', { ...request, requestId: 'e'.repeat(32) })).error.code, 'bot/read-only')
+  } finally {
+    await reader.stop()
+    rmSync(join(home, 'state.lock'), { force: true })
+  }
+  const restarted = start(undefined, options)
+  try {
+    const relay = t.mock.method(restarted.ctx.sessionController, 'create', async () => ({ sessionId: 'fresh-relay' }))
+    const retries = await Promise.all([request, request, { ...request, greet: false }].map(payload => restarted.call('create-room', payload)))
+    assert.ok(retries.every(reply => !reply.ok))
+    assert.deepEqual(retries.map(reply => reply.error), [deleted, deleted, deleted])
+    assert.deepEqual((await restarted.call('state', {})).value.rooms, [])
+    assert.equal(relay.mock.callCount(), 0)
+    assert.equal(restarted.sent.length, 0)
+    const fresh = await restarted.call('create-room', { ...request, requestId: 'e'.repeat(32) })
+    assert.equal(fresh.ok, true)
+    assert.equal(fresh.value.name, request.name)
+    assert.notEqual(fresh.value.id, id)
+    assert.equal(fresh.value.taskWorkspacePending, true)
+    assert.equal(relay.mock.callCount(), 0)
+    assert.equal(restarted.sent.filter(entry => entry.message.source.role === 'kickoff').length, 0)
+  } finally {
+    await restarted.stop()
+  }
+})
+
+test('deletion during workspace initialization archives the unpublished relay without greeting', async t => {
+  const host = start(TEAM_WITH_PART)
+  t.after(host.stop)
+  const request = { members: ['m1', 'w1'], admin: 'w1', taskGroup: true, greet: true, requestId: 'f'.repeat(32) }
+  const entered = Promise.withResolvers()
+  const release = Promise.withResolvers()
+  t.mock.method(host.rt, 'createSession', async () => {
+    entered.resolve()
+    await release.promise
+    return 'unpublished-task-relay'
+  })
+  const { value: { id } } = await host.call('create-room', request)
+  const { value: plan } = await host.call('workspace-environment', { taskId: id, candidateConnection: 'local' })
+  const binding = host.call('workspace-bind', { taskId: id, connection: 'local', planId: plan.planId })
+  await Promise.race([entered.promise, binding.then(() => assert.fail('initialization did not prepare a relay'))])
+  try {
+    assert.equal((await host.call('delete-room', { id })).ok, true)
+  } finally {
+    release.resolve()
+  }
+  assert.equal((await binding).error.code, 'bot/stale')
+  assert.equal((await host.call('create-room', request)).error.code, 'bot/task-deleted')
+  assert.ok(host.archived.some(([sessionId]) => sessionId === 'unpublished-task-relay'))
+  assert.equal(host.sent.some(entry => entry.message.source.role === 'kickoff'), false)
+})
+
+test('first task binds the missing default workspace under a profile path alias', async t => {
+  const fixture = await fsp.realpath(mkdtempSync(join(tmpdir(), 'ds-bot-task-alias-')))
+  const profile = join(fixture, 'profile')
+  const alias = join(fixture, 'profile-alias')
+  await fsp.mkdir(join(profile, 'bot'), { recursive: true })
+  await fsp.symlink(profile, alias, process.platform === 'win32' ? 'junction' : 'dir')
+  const home = join(alias, 'bot')
+  let host = start(TEAM_WITH_PART, { home, keepHome: true })
+  t.after(async () => {
+    await host.stop()
+    rmSync(fixture, { recursive: true, force: true, maxRetries: 5 })
+  })
+  t.mock.method(host.rt, 'createSession', async () => 'fixture-aliased-task-relay')
+  assert.equal(existsSync(join(home, 'workspace')), false)
+  const { value: { id } } = await host.call('create-room', {
+    members: ['m1', 'w1'], admin: 'w1', taskGroup: true, greet: false,
+  })
+  const { value: plan } = await host.call('workspace-environment', { taskId: id, candidateConnection: 'local' })
+  assert.equal(plan.sharedRoot, join(profile, 'bot', 'workspace', 'Tasks'))
+  assert.equal(existsSync(plan.sharedRoot), false)
+  const initialized = await host.call('workspace-bind', { taskId: id, connection: 'local', planId: plan.planId })
+  assert.equal(initialized.ok, true, initialized.error?.message)
+  assert.equal(initialized.value.root, plan.root)
+  await host.stop()
+  host = start(undefined, { home, keepHome: true })
+  const reopened = await host.call('workspace-environment', { taskId: id })
+  assert.equal(reopened.value.root, plan.root)
+  assert.equal(reopened.value.environmentId, initialized.value.environmentId)
+})
+
+async function shortDirectoryPath(directory, t) {
+  const shortPath = () => execFileSync('cmd.exe', [
+    '/d', '/c', 'for %D in ("%DS_BOT_TEST_LONG_PATH%") do @echo %~sD',
+  ], {
+    encoding: 'utf8', windowsVerbatimArguments: true, env: { ...process.env, DS_BOT_TEST_LONG_PATH: directory },
+  }).trim()
+  let short = shortPath()
+  if (basename(short).toLowerCase() === basename(directory).toLowerCase()) {
+    try {
+      execFileSync('fsutil.exe', ['file', 'setshortname', directory, 'DSBTASK'], { stdio: 'pipe' })
+      short = shortPath()
+    } catch (error) {
+      if (process.env.GITHUB_ACTIONS === 'true') throw error
+      t.diagnostic('The local NTFS volume did not generate a short name and setshortname is unavailable')
+      return
+    }
+  }
+  assert.notEqual(basename(short).toLowerCase(), basename(directory).toLowerCase())
+  assert.equal(await fsp.realpath(short), directory)
+  const identity = async path => {
+    const info = await fsp.lstat(path, { bigint: true })
+    assert.ok(info.isDirectory() && info.ino !== 0n)
+    return `${info.dev}:${info.ino}:${info.birthtimeNs}`
+  }
+  const longIdentity = await identity(directory)
+  const shortIdentity = await identity(short)
+  assert.equal(shortIdentity, longIdentity)
+  t.diagnostic(`NTFS long=${directory} (${longIdentity}); short=${short} (${shortIdentity})`)
+  return short
+}
+
+test('default and configured task roots initialize and reopen with a relay in the assigned folder', async t => {
+  const fixture = await fsp.realpath(mkdtempSync(join(tmpdir(), 'ds-bot-task-short-name-')))
+  t.after(() => rmSync(fixture, { recursive: true, force: true, maxRetries: 5 }))
+  const directory = join(fixture, 'Long Task Workspace Fixture')
+  await fsp.mkdir(directory)
+  const short = process.platform === 'win32' ? await shortDirectoryPath(directory, t) : undefined
+  const spellings = short === undefined ? [['long', directory]] : [['short', short], ['long', directory]]
+  for (const [spelling, input] of spellings) {
+    const home = join(input, `${spelling}-profile`, 'bot')
+    const configured = join(input, `${spelling}-configured`)
+    const expected = join(directory, `${spelling}-configured`)
+    await fsp.mkdir(home, { recursive: true })
+    let host = start(TEAM_WITH_PART, { home, keepHome: true })
+    try {
+      const sessions = new Map()
+      const { sessionController } = host.ctx
+      const { create, resolveAgent } = sessionController
+      t.mock.method(sessionController, 'create', async options => {
+        const result = await create(options)
+        sessions.set(result.sessionId, options.cwd)
+        return result
+      })
+      t.mock.method(sessionController, 'resolveAgent', async sessionId => {
+        const result = await resolveAgent(sessionId)
+        if (result.agent !== undefined && sessions.has(sessionId)) {
+          result.agent.session.header = { cwd: sessions.get(sessionId) }
+        }
+        return result
+      })
+      assert.equal(existsSync(join(home, 'workspace')), false)
+      const bind = async sharedRoot => {
+        const created = await host.call('create-room', {
+          members: ['m1', 'w1'], admin: 'w1', taskGroup: true, greet: false,
+        })
+        assert.equal(created.ok, true, created.error?.message)
+        const taskId = created.value.id
+        const plan = await host.call('workspace-environment', { taskId, candidateConnection: 'local' })
+        assert.equal(plan.ok, true, plan.error?.message)
+        assert.equal(plan.value.sharedRoot, sharedRoot)
+        assert.equal(existsSync(sharedRoot), false)
+        const bound = await host.call('workspace-bind', { taskId, connection: 'local', planId: plan.value.planId })
+        assert.equal(bound.ok, true, bound.error?.message)
+        assert.equal(bound.value.root, plan.value.root)
+        assert.equal(sessions.get(host.rt.roomOf(taskId).sessionId), bound.value.root)
+        return { taskId, root: bound.value.root, environmentId: bound.value.environmentId }
+      }
+      const implicit = await bind(join(directory, `${spelling}-profile`, 'bot', 'workspace', 'Tasks'))
+      const saved = await host.call('workspace-root-save', { root: configured })
+      assert.equal(saved.ok, true, saved.error?.message)
+      assert.equal(saved.value.local.root, expected)
+      const explicit = await bind(expected)
+      await host.stop()
+      host = start(undefined, { home, keepHome: true })
+      for (const { taskId, root, environmentId } of [implicit, explicit]) {
+        const reopened = await host.call('workspace-environment', { taskId })
+        assert.equal(reopened.ok, true, reopened.error?.message)
+        assert.equal(reopened.value.root, root)
+        assert.equal(reopened.value.environmentId, environmentId)
+      }
+      t.diagnostic(`${spelling} input: missing default and configured roots initialized and reopened`)
+    } finally {
+      await host.stop()
+    }
+  }
+})
+
+test('confirmed workspace survives relay selection and kickoff flush failures after commit', async context => {
+  const home = mkdtempSync(join(tmpdir(), 'ds-bot-task-room-side-effects-'))
+  context.after(() => rmSync(home, { recursive: true, force: true, maxRetries: 5 }))
+  const options = { home, keepHome: true }
+  let first
+  const flush = async session => {
+    if (first.rt.roomOf(session.id)) throw new Error('kickoff flush failed')
+  }
+  first = start(TEAM_WITH_PART, { ...options, flush })
+  const request = {
+    members: ['m1', 'w1'], admin: 'w1', taskGroup: true, greet: true,
+    requestId: 'b'.repeat(32),
+  }
+  const select = context.mock.method(first.rt, 'selectRoomSession', async () => {
+    throw new Error('relay preparation failed')
+  })
+  context.mock.method(first.rt, 'createSession', async () => 'fixture-task-relay')
+  let id
+  try {
+    const created = await first.call('create-room', request)
+    assert.equal(created.ok, true)
+    id = created.value.id
+    assert.equal((await first.call('create-room', request)).value.id, id)
+    assert.equal(select.mock.callCount(), 0)
+    assert.equal(first.sent.length, 0)
+    const { value: plan } = await first.call('workspace-environment', { taskId: id, candidateConnection: 'local' })
+    const initialized = await first.call('workspace-bind', { taskId: id, connection: 'local', planId: plan.planId })
+    assert.equal(initialized.ok, true, initialized.error?.message)
+    await settle()
+    assert.equal(select.mock.callCount(), 1)
+    assert.equal(first.sent.filter(entry => entry.sessionId === 'fixture-task-relay' && entry.message.source.role === 'kickoff').length, 1)
+    assert.equal((await first.call('workspace-environment', { taskId: id })).value.environmentId, initialized.value.environmentId)
+  } finally {
+    await first.stop()
+  }
+  const restarted = start(undefined, options)
+  try {
+    const relay = context.mock.method(restarted.ctx.sessionController, 'create')
+    assert.equal((await restarted.call('create-room', request)).value.id, id)
+    assert.equal(relay.mock.callCount(), 0)
+    assert.equal(restarted.sent.some(entry => entry.sessionId === id), false)
+  } finally {
+    await restarted.stop()
+  }
+})
+
+test('task sidebar previews abbreviate owned workspace paths while retaining the original log', async (t) => {
+  const host = start(TEAM_WITH_PART)
+  t.after(host.stop)
+  t.mock.method(host.rt, 'createSession', async () => 'fixture-sidebar-relay')
+  const { value: { id } } = await host.call('create-room', {
+    members: ['m1', 'w1'], admin: 'w1', taskGroup: true, greet: false,
+  })
+  const { value: plan } = await host.call('workspace-environment', { taskId: id, candidateConnection: 'local' })
+  const initialized = await host.call('workspace-bind', { taskId: id, connection: 'local', planId: plan.planId })
+  assert.equal(initialized.ok, true, initialized.error?.message)
+  const oldId = createHash('sha256').update(JSON.stringify([id, 'local'])).digest('hex')
+  const oldRoot = join(plan.sharedRoot, `task-${oldId}`)
+  const current = initialized.value.root
+  const selected = `${current}-selected`
+  const text = `Open [current](<${current}/report.md>) or [old](<${oldRoot}/draft.md>). Keep <${selected}/raw.md>.`
+  const room = host.rt.roomOf(id)
+  host.rt.logRoom(room, { who: 'User', text })
+  const { value: state } = await host.call('state', {})
+  const publicRoom = state.rooms.find(room => room.id === id)
+  assert.deepEqual(publicRoom.managedWorkspacePaths, [current, oldRoot])
+  assert.equal(publicRoom.preview, `Open [current](<report.md>) or [old](<draft.md>). Keep <${selected}/raw.md>.`)
+  assert.equal(room.log.at(-1).text, text)
+})
+
+test('tasks keep one eligible manager through creation, membership changes and legacy repair', async (t) => {
+  const scout = { id: 'scout', name: 'Scout', role: '', instructions: '', createdAt: 4 }
+  const privateBot = { ...scout, id: 'private', name: 'Private', private: true }
+  const legacy = { id: 'legacy', name: 'Legacy task', named: true, members: ['m1', 'w1'], admin: null, mode: 'everyone', taskGroup: true }
+  const empty = { ...legacy, id: 'empty', name: 'Empty task', members: [] }
+  const host = start({
+    ...TEAM_WITH_PART,
+    bots: { ...TEAM_WITH_PART.bots, [scout.id]: scout, [privateBot.id]: privateBot },
+    rooms: { legacy, empty },
+  }, { models: ['deepseek-v4-flash'] })
+  t.after(() => host.stop())
+  const create = (members, options = {}) => host.call('create-room', { members, taskGroup: true, ...options })
+  const update = (patch, id) => host.call('update-room', { id, ...patch })
+
+  assert.match((await create([])).error.message, /at least one/)
+  assert.match((await create([privateBot.id])).error.message, /private Bot/i)
+  assert.match((await create(['m1', 'w1'])).error.message, /Choose a task member/)
+  assert.match((await create(['m1', 'w1'], { admin: scout.id })).error.message, /must be a member/)
+  assert.equal((await host.call('create-room', { members: ['w1'] })).ok, false)
+  const ordinary = (await host.call('create-room', { members: ['m1', 'w1'] })).value
+  assert.equal((await update({ admin: null, mode: 'everyone' }, ordinary.id)).value.room.admin, null)
+
+  const requestId = '8'.repeat(32)
+  const created = (await create(['w1'], { requestId, name: 'Solo task' })).value
+  assert.deepEqual(created.members, ['w1'])
+  assert.equal(created.admin, 'w1')
+  assert.equal((await create(['w1'], { requestId, name: 'Solo task' })).value.id, created.id)
+  assert.equal((await update({ remove: ['w1'] }, created.id)).ok, false)
+  assert.equal((await update({ admin: null }, created.id)).ok, false)
+  assert.equal((await update({ mode: 'everyone' }, created.id)).ok, false)
+  assert.equal((await update({ add: [privateBot.id] }, created.id)).ok, false)
+  assert.equal((await update({ add: ['m1', scout.id] }, created.id)).value.room.admin, 'w1')
+  assert.equal((await update({ remove: ['w1'] }, created.id)).ok, false, 'removing the manager from a multi-Bot task requires a transfer')
+  assert.equal((await update({ remove: ['w1'], admin: 'm1' }, created.id)).value.room.admin, 'm1')
+  assert.equal((await update({ remove: ['m1'] }, created.id)).value.room.admin, scout.id, 'the remaining Bot becomes manager')
+
+  assert.equal((await host.call('group-rows', { roomId: legacy.id, from: 0 })).ok, true)
+  assert.equal((await host.call('group-rows', { roomId: empty.id, from: 0 })).ok, true)
+  assert.equal((await update({ name: 'Readable empty task' }, empty.id)).ok, true)
+  assert.equal((await host.call('send', { sessionId: legacy.id, text: 'Needs an admin' })).error.code, 'bot/refused')
+  assert.equal((await host.call('send', { sessionId: empty.id, text: 'Needs a member' })).error.code, 'bot/refused')
+  assert.equal((await update({ admin: 'w1' }, legacy.id)).value.room.admin, 'w1')
+  assert.equal((await update({ add: [scout.id] }, empty.id)).value.room.admin, scout.id)
+
+  assert.equal((await host.call('delete-room', { id: created.id })).ok, true)
+  assert.equal((await create(['w1'], { requestId, name: 'Solo task' })).error.code, 'bot/task-deleted')
+  assert.equal((await host.call('delete-bot', { id: 'w1' })).ok, true)
+  assert.equal((await host.call('delete-bot', { id: scout.id })).ok, true)
+  assert.equal(host.rt.roomOf(legacy.id).admin, 'm1')
+  assert.deepEqual(host.rt.roomOf(empty.id).members, [])
+  assert.equal(host.rt.roomOf(empty.id).admin, null)
 })
 
 test('adding an existing Bot to a saved task group keeps its other memberships after reload', async (t) => {

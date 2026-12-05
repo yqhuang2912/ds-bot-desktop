@@ -16,7 +16,7 @@ import {
   selectReleaseNotes,
 } from '../shared/release-notes.js'
 
-const DEFAULT_RELEASES_URL = 'https://github.com/Fei-Craft/DS-Bot/releases'
+const DEFAULT_RELEASES_URL = 'https://github.com/yqhuang2912/ds-bot-desktop/releases'
 const FOCUSABLE = 'a[href],button:not([disabled]),input:not([disabled]),select:not([disabled]),textarea:not([disabled]),[tabindex]:not([tabindex="-1"])'
 
 function focusablesIn(container) {

@@ -65,14 +65,13 @@ const SECTION_TOURS = {
     { target: 'bot-list', title: 'Bots', cue: 'Click any Bot row to edit its role, model, folder, and permissions.' },
   ],
   groups: [
-    { target: 'new-group', title: 'Create group chat', cue: 'Click "+ Create group chat" to put multiple Bots in one room.' },
     { target: 'group-list', title: 'Group chats', cue: 'Click a group row to change its members, admin, or shared folder.' },
   ],
   schedules: [
     {
       target: 'new-task',
-      title: 'New task',
-      cue: 'Click "+ New task" to pick a Bot, schedule, and prompt.',
+      title: 'New scheduled task',
+      cue: 'Click "+ New scheduled task" to pick a Bot, schedule, and prompt.',
       fallback: {
         target: 'open-plugins',
         title: 'Turn on scheduled tasks',

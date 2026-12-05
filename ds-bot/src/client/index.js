@@ -623,8 +623,8 @@ export function apply(ctx) {
       nav.bumpNavSeq()
       const target = partFor(id)
       const fromInbox = ui.getSnapshot().inbox === true
-      ui.set(state => (state.newChat || state.exchange || state.menu || state.palette || state.groupSearch || state.inbox || state.inboxTarget
-        ? { ...state, newChat: null, exchange: null, menu: null, palette: null, groupSearch: null, inbox: false, inboxTarget: fromInbox ? target : null }
+      ui.set(state => (state.exchange || state.menu || state.palette || state.groupSearch || state.inbox || state.inboxTarget
+        ? { ...state, exchange: null, menu: null, palette: null, groupSearch: null, inbox: false, inboxTarget: fromInbox ? target : null }
         : state))
       setPlain(false)
       show(target)
@@ -637,15 +637,18 @@ export function apply(ctx) {
     openAgentSession: (sessionId) => {
       nav.bumpNavSeq()
       const fromInbox = ui.getSnapshot().inbox === true
-      ui.set(state => ({ ...state, newChat: null, exchange: null, menu: null, palette: null, groupSearch: null, inbox: false, inboxTarget: fromInbox ? sessionId : null, details: null, view: 'details', renaming: false, tab: null, task: null, taskDeck: null }))
+      ui.set(state => ({ ...state, exchange: null, menu: null, palette: null, groupSearch: null, inbox: false, inboxTarget: fromInbox ? sessionId : null, details: null, view: 'details', renaming: false, tab: null, task: null, taskDeck: null }))
       setPlain(true)
       show(sessionId)
     },
+    openNewConversation: () => actions.openPalette('', { newConversation: true }),
+    openNewGroup: sectionId => actions.openSettings('groups', 'new:group', sectionId),
     addAgent: async () => {
       const agent = await after(call('add-agent'))
       if (agent?.sessions?.[0] !== undefined) actions.openAgentSession(agent.sessions[0])
       return agent
     },
+    createRoom: (members, options) => after(call('create-room', { members, ...options })),
     openAgent: (agentId) => {
       const agent = roster.getSnapshot().agentsById[agentId]
       if (agent === undefined) return
@@ -707,7 +710,7 @@ export function apply(ctx) {
         return
       }
       if (mode === 'agent') {
-        ui.set(state => ({ ...state, details: null, view: 'details', task: null, taskDeck: null, settings: null, palette: null, groupSearch: null, newChat: null, inbox: false, menu: null, voice: null, exchange: null, memory: null, toast: null, goalOpen: null, goalCompose: null, approvalOpen: null }))
+        ui.set(state => ({ ...state, details: null, view: 'details', task: null, taskDeck: null, settings: null, palette: null, groupSearch: null, inbox: false, menu: null, voice: null, exchange: null, memory: null, toast: null, goalOpen: null, goalCompose: null, approvalOpen: null }))
       }
       writeMode(mode)
       surface.set(state => ({ ...state, mode }))

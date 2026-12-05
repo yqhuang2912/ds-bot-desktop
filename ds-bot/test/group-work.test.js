@@ -1,5 +1,5 @@
 import assert from 'node:assert/strict'
-import { mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from 'node:fs'
+import { mkdirSync, mkdtempSync, readFileSync, realpathSync, rmSync, writeFileSync } from 'node:fs'
 import filesystem from 'node:fs/promises'
 import { syncBuiltinESMExports } from 'node:module'
 import { tmpdir } from 'node:os'
@@ -13,6 +13,7 @@ import { scopeTarget } from '@deepseek-ai/dsh-scope'
 import { promisesWork } from '../src/host/turns.js'
 
 let rt
+const activeHosts = new Map()
 
 // Chief, the admin of group 'r1', speaks there from 'ga'; Writer from 'gb'; Tester from 'gc'.
 const seed = (room = {}, extraRooms = {}, bots = {}, top = {}) => ({
@@ -36,11 +37,14 @@ const seed = (room = {}, extraRooms = {}, bots = {}, top = {}) => ({
 
 async function start(t, room, services, extraRooms, bots, llm, top, files = {}, restartHome, beforeLoad) {
   const home = restartHome ?? mkdtempSync(join(tmpdir(), 'ds-bot-work-'))
+  mkdirSync(join(home, 'workspace'), { recursive: true })
+  const workspace = realpathSync.native(join(home, 'workspace'))
   if (restartHome === undefined) writeFileSync(join(home, 'state.json'), JSON.stringify(seed(room, extraRooms, bots, top)))
   for (const [name, value] of Object.entries(files)) writeFileSync(join(home, name), JSON.stringify(value))
   const selected = []
   const ctx = fakeContext({ services })
   const agents = new Map()
+  const created = []
   const agentOf = (sessionId) => {
     if (!agents.has(sessionId)) {
       const calls = []
@@ -59,14 +63,28 @@ async function start(t, room, services, extraRooms, bots, llm, top, files = {}, 
         },
       }
       const keep = list => message => { calls.push(message); list.push(message) }
-      agents.set(sessionId, { session: { id: sessionId }, calls, cancelled, inbox, followup: keep(held), steer: keep(nextStep), cancel(reason) { cancelled.push(reason) } })
+      agents.set(sessionId, { session: { id: sessionId, header: { cwd: workspace } }, calls, cancelled, inbox, followup: keep(held), steer: keep(nextStep), cancel(reason) { cancelled.push(reason) } })
     }
     return agents.get(sessionId)
   }
   Object.assign(ctx, {
     llm: llm ?? { listProviders: () => [], listModels: async () => [], resolveModelInfo: async () => ({}) },
-    workspaceRegistry: { get: () => undefined, resolveByPath: async () => undefined, create: async path => ({ id: 'w1', path }), archiveSession: async () => {} },
-    sessionController: { create: async () => ({ sessionId: 's1' }), resolveAgent: async sessionId => ({ agent: agentOf(sessionId) }), selectModel: async (request) => { selected.push(request) } },
+    workspaceRegistry: {
+      get: id => id === 'w1' ? { id, path: workspace } : undefined,
+      resolveByPath: async path => path === workspace ? { id: 'w1', path } : undefined,
+      create: async path => ({ id: 'w1', path }),
+      archiveSession: async () => {},
+    },
+    sessionController: {
+      create: async ({ cwd, workspaceId }) => {
+        const sessionId = `s${created.push({ cwd, workspaceId })}`
+        agentOf(sessionId).session.header.cwd = cwd ?? workspace
+        return { sessionId }
+      },
+      resolveAgent: async sessionId => ({ agent: agentOf(sessionId) }),
+      selectModel: async (request) => { selected.push(request) },
+      page: async () => ({ records: [], hasMore: false }),
+    },
     sessionTitle: { rename: async () => {} },
     sessions: { flush: async () => {} },
   })
@@ -76,11 +94,22 @@ async function start(t, room, services, extraRooms, bots, llm, top, files = {}, 
   rt = createRuntime(ctx, { home })
   beforeLoad?.(agentOf)
   const roundStops = []
-  t.after(async () => {
+  const close = async () => {
     for (const stop of roundStops) stop.abort()
     await ctx.dispose()
-    if (restartHome === undefined) rmSync(home, { recursive: true, force: true, maxRetries: 10, retryDelay: 50 })
-  })
+    activeHosts.get(home)?.delete(close)
+  }
+  if (restartHome === undefined) {
+    activeHosts.set(home, new Set([close]))
+    t.after(async () => {
+      for (const dispose of [...activeHosts.get(home)].reverse()) await dispose()
+      activeHosts.delete(home)
+      rmSync(home, { recursive: true, force: true, maxRetries: 10, retryDelay: 50 })
+    })
+  } else {
+    activeHosts.get(home).add(close)
+    t.after(close)
+  }
   let seq = 0
   const turns = new Map()
   const emit = (id, type, data) => {
@@ -129,7 +158,7 @@ async function start(t, room, services, extraRooms, bots, llm, top, files = {}, 
     return { id: post.id, content: post.content, source: post.source }
   }
   await tool('list_bots', {}, 'a')
-  return { home, ctx, agentOf, emit, emitScoped, tool, call, begin, finish, round, say, takePost, selected }
+  return { home, workspace, ctx, agentOf, emit, emitScoped, tool, call, begin, finish, round, say, takePost, selected }
 }
 
 // The save before a group post runs on a real timer/threadpool turn; waiting with
@@ -228,6 +257,58 @@ test('delegate_work from a group to one of its members calls it there, as "@Name
   assert.deepEqual([host.agentOf('b').calls, host.agentOf('gc').calls], [[], []])
 })
 
+test('local task members use the workbench root even when each Bot has its own default folder', async (t) => {
+  const projects = realpathSync.native(mkdtempSync(join(tmpdir(), 'ds-bot-task-projects-')))
+  t.after(() => rmSync(projects, { recursive: true, force: true }))
+  const chiefDir = join(projects, 'chief')
+  const writerDir = join(projects, 'writer')
+  const explicitDir = join(projects, 'explicit')
+  for (const path of [chiefDir, writerDir, explicitDir]) mkdirSync(path)
+  const solo = { ...seed().rooms.r1, id: 'solo', name: 'Solo', taskGroup: true, members: ['a'], sessions: {}, memberDirs: { a: writerDir } }
+  const explicit = { ...seed().rooms.r1, id: 'explicit', name: 'Explicit', taskGroup: true, workDir: explicitDir, members: ['a'], sessions: {} }
+  const ordinary = { ...seed().rooms.r1, id: 'ordinary', name: 'Ordinary', members: ['a'], sessions: {} }
+  const presets = new Map()
+  const services = { permissionPresets: { set: (session, name) => { presets.set(session.id, name) } } }
+  const host = await start(t, { taskGroup: true, members: ['a', 'b'], sessions: {} }, services, { solo, explicit, ordinary }, {
+    a: { workDir: chiefDir, permission: 'read-only' }, b: { workDir: writerDir, permission: 'workspace-write' },
+  })
+
+  async function assertTurn(roomId, text, members, expectedRoot) {
+    const round = host.round(`read-${roomId}`, host.say(text), roomId)
+    await settle(() => members.every(id => rt.roomOf(roomId).sessions[id] !== undefined))
+    for (const id of members) {
+      const sessionId = rt.roomOf(roomId).sessions[id]
+      await settle(() => host.agentOf(sessionId).calls.length > 0)
+      assert.equal(host.agentOf(sessionId).session.header.cwd, expectedRoot)
+      assert.equal(presets.get(sessionId), rt.botOf(id).permission)
+      host.begin(sessionId)
+      host.finish(sessionId, `Read from ${expectedRoot}`)
+    }
+    await settle(() => round() !== undefined)
+  }
+
+  for (const [roomId, message, members, expectedRoot] of [
+    ['solo', 'Read marker.txt', ['a'], host.workspace],
+    ['r1', '@all Read marker.txt', ['a', 'b'], host.workspace],
+    ['explicit', 'Read marker.txt', ['a'], explicitDir],
+  ]) {
+    const environment = await host.call('workspace-environment', { taskId: roomId })
+    assert.equal(environment.value?.root, expectedRoot, JSON.stringify(environment))
+    await assertTurn(roomId, message, members, expectedRoot)
+  }
+  await assertTurn('ordinary', 'Read marker.txt', ['a'], chiefDir)
+  assert.equal(rt.workDirOf({ botId: 'b' }), writerDir)
+
+  const sessionId = rt.roomOf('explicit').sessions.a
+  const calls = host.agentOf(sessionId).calls.length
+  rmSync(explicitDir, { recursive: true })
+  const unavailable = host.round('missing-task-folder', host.say('Read again'), 'explicit')
+  await settle(() => unavailable() !== undefined)
+  assert.equal(host.agentOf(sessionId).calls.length, calls)
+  assert.equal(rt.roomOf('explicit').sessions.a, sessionId)
+  assert.ok(rt.roomOf('explicit').log.some(line => line.reason === 'failed' && line.message === 'Task workspace folder does not exist'))
+})
+
 test('a task-group manager delegates a goal and acceptance criteria, and the panel reads the actual work', async (t) => {
   const host = await start(t, { taskGroup: true, members: ['a', 'b'], sessions: { a: 'ga', b: 'gb' } })
   const round = host.round('c1', host.say('请安排 Writer 把「木棉-17」原样交回。'))
@@ -273,6 +354,100 @@ test('a task-group manager delegates a goal and acceptance criteria, and the pan
     acceptance: { status: 'pending', reviewerBotId: 'a', reviewerName: 'Chief', resultRef: originalCall.resultRef, revision: 1 },
   }])
   assert.equal(rt.coordDb.listCalls().length, 1)
+})
+
+const sshTask = {
+  taskGroup: true,
+  sshWorkbench: { connection: 'loopback', root: '/project', environmentId: 'ssh-first' },
+}
+async function startSshTask(t) {
+  const connections = { workbenchConnections: { loopback: { id: 'loopback', kind: 'ssh' } } }
+  const host = await start(t, sshTask, undefined, undefined, undefined, undefined, connections)
+  for (const id of ['ga', 'gb', 'gc', 's1']) {
+    const { ctx } = host.ctx.scopeAgent(id)
+    ctx.tools.restrict = () => {}
+    host.agentOf(id).ctx = ctx
+  }
+  return host
+}
+
+test('SSH task members receive the scoped delegation tool and a formal result returns once', async (t) => {
+  const host = await startSshTask(t)
+  const manager = host.ctx.scopeAgent('ga')
+  const registered = new Set()
+  manager.ctx.tools.register = tool => { registered.add(tool.name); return () => registered.delete(tool.name) }
+  manager.ctx.tools.restrict = () => {}
+  await host.ctx.emitAsync('agent/created', { agent: manager })
+  assert.ok(registered.has('delegate_work'))
+  assert.equal(registered.has('post_to_group'), false)
+
+  const round = host.round('ssh-request', host.say('Assign Writer to read the project marker.'))
+  await settle(() => host.agentOf('ga').calls.length === 1)
+  host.begin('ga')
+  const args = { to: 'Writer', goal: 'Read marker.txt', acceptance_criteria: 'Return its exact contents', request_id: 'marker' }
+  await assert.rejects(host.tool('delegate_work', { ...args, acceptance_criteria: '' }, 'ga'), /Specify acceptance_criteria/)
+  await assert.rejects(host.tool('delegate_work', { ...args, to: 'Chief' }, 'gb'), /requires a direct report/)
+  assert.deepEqual(host.agentOf('gb').calls, [])
+  const receipt = await host.tool('delegate_work', args, 'ga')
+  assert.match(receipt, /^Called Writer in "Ops"/)
+  assert.equal(await host.tool('delegate_work', args, 'ga'), receipt)
+  host.finish('ga', '[PASS]')
+  await settle(() => host.agentOf('gb').calls.length === 1)
+  const assigned = host.begin('gb')
+  assert.equal(assigned.source.askedBy, 'a')
+  assert.equal(assigned.source.roomId, 'r1')
+  assert.match(text(assigned), /Read marker.txt\n\nAcceptance criteria: Return its exact contents/)
+  assert.equal(rt.coordDb.getWork(assigned.source.work).meta.sshEnvironmentId, 'ssh-first')
+  host.finish('gb', 'ssh-project-marker')
+  await settle(() => host.agentOf('ga').calls.length === 2)
+  assert.match(text(host.begin('ga')), /ssh-project-marker/)
+  host.finish('ga', '[PASS]')
+  await settle(() => round() !== undefined)
+  const [record, duplicate] = (await host.call('room-delegations', { roomId: 'r1' })).value
+  assert.equal(duplicate, undefined)
+  assert.equal(record.result, 'ssh-project-marker')
+  assert.equal(record.status, 'done')
+  assert.equal(rt.coordDb.listCalls({ childWorkId: record.workId })[0].deliveryStatus, 'delivered')
+  assert.deepEqual(host.agentOf('b').calls, [])
+})
+
+test('queued SSH delegations cannot execute after a rebind, removal, or stop', async (t) => {
+  for (const change of ['rebind', 'remove recipient', 'remove caller', 'stop']) {
+    await t.test(change, async (scenario) => {
+      const host = await startSshTask(scenario)
+      const round = host.round('ssh-request', host.say('Assign Writer to read the project marker.'))
+      await settle(() => host.agentOf('ga').calls.length === 1)
+      const managerTurn = host.begin('ga')
+      rt.roomWaiters.get(managerTurn.source.exchangeId).resolve({ working: true })
+      await settle(() => round() !== undefined)
+      assert.match(await host.tool('delegate_work', {
+        to: 'Writer', goal: 'Read marker.txt', acceptance_criteria: 'Return its contents',
+      }, 'ga'), /^Called Writer/)
+      const relay = host.takePost()
+      const workId = relay.source.delegationWorkId
+      host.finish('ga', '[PASS]')
+
+      if (change === 'rebind') {
+        const room = rt.roomOf('r1')
+        room.sshWorkbench = { ...room.sshWorkbench, root: '/other-project', environmentId: 'ssh-second' }
+      } else if (change === 'remove recipient') {
+        assert.equal((await host.call('update-room', { id: 'r1', remove: ['b'] })).ok, true)
+        assert.equal((await host.call('update-room', { id: 'r1', add: ['b'] })).ok, true)
+      } else if (change === 'remove caller') {
+        assert.equal((await host.call('update-room', { id: 'r1', remove: ['a'], admin: 'c' })).ok, true)
+        assert.equal((await host.call('update-room', { id: 'r1', add: ['a'], admin: 'a' })).ok, true)
+      } else {
+        assert.equal((await host.call('stop-room-work', { roomId: 'r1' })).ok, true)
+      }
+
+      const delivered = host.round('late-ssh-relay', relay)
+      await settle(() => delivered() !== undefined)
+      assert.equal(rt.coordDb.getWork(workId).status, 'stopped')
+      assert.deepEqual(host.agentOf('gb').calls, [])
+      assert.deepEqual(host.agentOf('s1').calls, [])
+      assert.deepEqual(host.agentOf('b').calls, [])
+    })
+  }
 })
 
 test('a formal delivery awaits acceptance by the original supervisor after the room relationship changes', async (t) => {

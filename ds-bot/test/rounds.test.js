@@ -1,12 +1,13 @@
 import assert from 'node:assert/strict'
 import { randomUUID } from 'node:crypto'
-import { existsSync, mkdtempSync, readFileSync, realpathSync, rmSync, writeFileSync } from 'node:fs'
+import { existsSync, mkdirSync, mkdtempSync, readFileSync, realpathSync, rmSync, writeFileSync } from 'node:fs'
 import { tmpdir } from 'node:os'
 import { join } from 'node:path'
 import { test } from 'node:test'
 import { afterRound } from './relay-rows.js'
 import { createRuntime } from '../index.js'
 import { lineText } from '../src/host/groups.js'
+import { taskSendRequestId, taskSendStep } from '../src/host/task-send.js'
 import { fakeAttachments, fakeContext } from './fake-ctx.js'
 
 // A fake team of two Bots in one group; member answers are played back through the
@@ -18,6 +19,7 @@ let rt
 function start({ home = mkdtempSync(join(tmpdir(), 'ds-bot-rounds-')) } = {}) {
   const ctx = fakeContext()
   const workspaces = new Map()
+  const sessionFolders = new Map()
   const sent = []
   const inboxes = new Map()
   const inboxOf = (sessionId) => {
@@ -38,6 +40,8 @@ function start({ home = mkdtempSync(join(tmpdir(), 'ds-bot-rounds-')) } = {}) {
     return inboxes.get(sessionId)
   }
   let sessions = 0
+  const get = ctx.get.bind(ctx)
+  ctx.get = key => key === 'agents' ? { get: id => ({ inbox: inboxOf(id) }) } : get(key)
   Object.assign(ctx, {
     llm: {
       listProviders: () => [{ id: 'deepseek', name: 'DeepSeek' }],
@@ -46,17 +50,21 @@ function start({ home = mkdtempSync(join(tmpdir(), 'ds-bot-rounds-')) } = {}) {
     },
     workspaceRegistry: {
       get: id => workspaces.get(id),
-      resolveByPath: async () => undefined,
+      resolveByPath: async path => [...workspaces.values()].find(workspace => workspace.path === path),
       create: async (path) => {
-        const workspace = { id: `w${workspaces.size + 1}`, path }
+        const workspace = { id: `w${workspaces.size + 1}`, path: realpathSync.native(path) }
         workspaces.set(workspace.id, workspace)
         return workspace
       },
       archiveSession: async () => {},
     },
     sessionController: {
-      create: async () => ({ sessionId: `s${++sessions}` }),
-      resolveAgent: async sessionId => ({ agent: { session: { id: sessionId }, followup: message => sent.push({ sessionId, message }) } }),
+      create: async ({ cwd, workspaceId }) => {
+        const sessionId = `s${++sessions}`
+        sessionFolders.set(sessionId, cwd ?? workspaces.get(workspaceId)?.path)
+        return { sessionId }
+      },
+      resolveAgent: async sessionId => ({ agent: { session: { id: sessionId, header: { cwd: sessionFolders.get(sessionId) } }, inbox: inboxOf(sessionId), followup: message => sent.push({ sessionId, message }) } }),
       selectModel: async () => {},
       prompt: async (request) => {
         const inbox = inboxOf(request.sessionId)
@@ -111,7 +119,7 @@ function start({ home = mkdtempSync(join(tmpdir(), 'ds-bot-rounds-')) } = {}) {
     await ctx.dispose()
     if (!keep) rmSync(home, { recursive: true, force: true, maxRetries: 5 })
   }
-  return { call, emit, userMessage, compose, relay, inboxOf, answer, stop, sent, ctx, home, rt }
+  return { call, emit, userMessage, compose, relay, inboxOf, answer, stop, sent, ctx, home, rt, sessionFolders }
 }
 
 const settle = () => new Promise(resolve => setTimeout(resolve, 20))
@@ -190,6 +198,347 @@ async function team(call, sent) {
   sent.length = 0
   return room
 }
+
+async function managedTask(call, payload) {
+  const created = await call('create-room', { ...payload, taskGroup: true })
+  assert.equal(created.ok, true, created.error?.message)
+  const { id } = created.value
+  const planned = await call('workspace-environment', { taskId: id, candidateConnection: 'local' })
+  assert.equal(planned.ok, true, planned.error?.message)
+  const bound = await call('workspace-bind', { taskId: id, connection: 'local', planId: planned.value.planId })
+  assert.equal(bound.ok, true, bound.error?.message)
+  const state = await call('state', {})
+  return state.value.rooms.find(room => room.id === id)
+}
+
+async function legacyTask(rt, name, member) {
+  const id = await rt.createSession(name)
+  const room = { id, name, members: [member], admin: member, mode: 'admin', taskGroup: true, createdAt: Date.now() }
+  rt.state.rooms[id] = room
+  await rt.save({ required: true })
+  return room
+}
+
+test('two single-Bot tasks keep independent relay, member turns and late replies', async (t) => {
+  const { call, emit, relay, inboxOf, answer, stop, sent, rt } = start()
+  t.after(stop)
+  const bot = (await call('state', {})).value.bots[0]
+  const solo = name => managedTask(call, { name, members: [bot.id] })
+  const first = await solo('Build A')
+  const second = await solo('Build B')
+  assert.notEqual(first.id, second.id)
+  const userTurn = async (room, text) => {
+    const result = await call('send', { sessionId: room.id, text })
+    assert.equal(result.ok, true)
+    await emit(room.sessionId, { type: 'user/message', data: inboxOf(room.sessionId).nextTurn.shift() })
+  }
+  await userTurn(first, 'Only in A')
+  const firstRound = relay(first.sessionId, 'solo-a')
+  const firstDelivery = await turnFor(sent)
+  await userTurn(second, 'Only in B')
+  const secondRound = relay(second.sessionId, 'solo-b')
+  const secondDelivery = await turnFor(sent, firstDelivery)
+  assert.equal(rt.roomOf(first.id).sessions[bot.id], firstDelivery.sessionId)
+  assert.equal(rt.roomOf(second.id).sessions[bot.id], secondDelivery.sessionId)
+  assert.equal(new Set([firstDelivery.sessionId, secondDelivery.sessionId, rt.chatOf(bot.id)]).size, 3)
+  await answer(secondDelivery.sessionId, secondDelivery.message.source.exchangeId, 'B finished.', 1)
+  await secondRound
+  await answer(firstDelivery.sessionId, firstDelivery.message.source.exchangeId, 'A finished.', 1)
+  await firstRound
+  await rt.lateRoomReply(firstDelivery.sessionId, { role: 'room', roomId: first.id }, 'Late A result.')
+  const late = sent.find(entry => entry.message.source?.late)
+  assert.equal(late?.sessionId, first.sessionId)
+  await emit(first.sessionId, { type: 'user/message', data: late.message })
+  await relay(first.sessionId, 'solo-a-late')
+  const messages = room => rt.roomOf(room.id).log.map(line => line.text).filter(Boolean).join('\n')
+  assert.match(messages(first), /Only in A[\s\S]*A finished\.[\s\S]*Late A result\./)
+  assert.match(messages(second), /Only in B[\s\S]*B finished\./)
+  assert.doesNotMatch(messages(first), /Only in B|B finished/)
+  assert.doesNotMatch(messages(second), /Late A result|Only in A|A finished/)
+})
+
+test('plain task messages follow the assigned manager and mentions still reach members', async (t) => {
+  const { call, emit, userMessage, relay, answer, stop, sent, rt } = start()
+  t.after(stop)
+  const chief = (await call('state', {})).value.mainBotId
+  const writer = (await call('create-bot', { name: 'Writer' })).value.id
+  const room = await managedTask(call, { name: 'Multi task', members: [chief, writer], admin: writer })
+  rt.roomOf(room.id).mode = 'everyone'
+  const prompt = async (text, botId, turn) => {
+    const previous = [...sent]
+    await emit(room.sessionId, userMessage(text))
+    const running = relay(room.sessionId, `task-manager-${turn}`)
+    const delivery = await turnFor(sent, ...previous)
+    assert.equal(rt.groupOwners.get(delivery?.sessionId)?.botId, botId)
+    await answer(delivery.sessionId, delivery.message.source.exchangeId, `Handled ${turn}`, turn)
+    await running
+    assert.deepEqual(sent.filter(entry => !previous.includes(entry) && entry.message.source?.role === 'room'), [delivery])
+  }
+  await prompt('First request', writer, 1)
+  assert.equal((await call('update-room', { id: room.id, admin: chief })).ok, true)
+  await prompt('Next request', chief, 2)
+  await prompt('@Writer explicit request', writer, 3)
+})
+
+test('scoped task sends refuse an old directory before uploading or delivering queued input', async (t) => {
+  const { call, emit, userMessage, relay, inboxOf, answer, stop, sent, ctx, rt } = start()
+  t.after(stop)
+  const project = realpathSync(mkdtempSync(join(tmpdir(), 'ds-bot-send-')))
+  t.after(() => rmSync(project, { recursive: true, force: true }))
+  const firstRoot = join(project, 'first')
+  const secondRoot = join(project, 'second')
+  mkdirSync(firstRoot)
+  mkdirSync(secondRoot)
+  const bot = (await call('state', {})).value.bots[0]
+  const room = await legacyTask(rt, 'Scoped', bot.id)
+  assert.equal((await call('update-room', { id: room.id, workDir: firstRoot })).ok, true)
+  const environment = async () => {
+    const result = await call('workspace-environment', { taskId: room.id })
+    assert.equal(result.ok, true, result.error?.message)
+    return { taskId: result.value.taskId, environmentId: result.value.environmentId }
+  }
+  const original = await environment()
+  const send = (text, taskSend, options = {}) => call('send', { sessionId: room.id, text, taskSend, ...options })
+  assert.equal((await send('an old queued request', original)).ok, true)
+  const oldQueued = inboxOf(room.id).nextTurn[0]
+  const baselineDeliveries = sent.length
+  assert.equal((await call('update-room', { id: room.id, workDir: secondRoot })).error.code, 'bot/busy')
+  assert.deepEqual(await environment(), original)
+  assert.equal(inboxOf(room.id).nextTurn[0], oldQueued)
+  assert.equal((await call('stop-room-work', { roomId: room.id })).ok, true)
+  assert.equal((await call('update-room', { id: room.id, workDir: secondRoot })).ok, true)
+  const next = await environment()
+  assert.notEqual(next.environmentId, original.environmentId)
+  const late = await send('an old attachment', original, { files: ['unavailable-attachment-handle'] })
+  assert.equal(late.error.code, 'bot/task-environment-changed')
+  assert.equal(inboxOf(room.id).nextTurn.length, 0)
+
+  const events = []
+  rt.publishLocalFeed = (event, data) => events.push({ event, data })
+  const admission = ctx.listeners.get('agent/pre-step').at(-1)
+  const step = (messages, next) => admission({ agent: { id: room.id }, messages }, next)
+  assert.deepEqual(await step([oldQueued], () => assert.fail('stale text must not reach the relay step')), { kind: 'reject' })
+  assert.equal(events[0].event, 'task-send-settled')
+  assert.equal(events[0].data.changed, true)
+
+  await emit(room.id, userMessage('an ordinary unscoped caller'))
+  const running = relay(room.id, 'scoped-during-round')
+  const good = await turnFor(sent, ...sent.slice(0, baselineDeliveries))
+  assert.ok(good)
+  assert.equal(inboxOf(room.id).nextTurn.length, 0)
+  await answer(good.sessionId, good.message.source.exchangeId, 'First answer', 1)
+  await running
+  assert.equal(sent.filter(entry => entry.message.source.role === 'room').length, 1)
+  assert.doesNotMatch(rt.roomOf(room.id).log.map(line => line.text).join('\n'), /old queued request|old attachment/)
+  assert.equal((await send('a fresh request', next, { mode: 'steer' })).ok, true)
+  const fresh = inboxOf(room.id).nextStep[0]
+  const mixed = [oldQueued, fresh]
+  assert.deepEqual(await taskSendStep(rt, room.id, mixed).filter(mixed), [fresh])
+  await emit(room.id, { type: 'user/message', data: inboxOf(room.id).nextStep.shift() })
+  const freshRound = relay(room.id, 'scoped-fresh')
+  const delivery = await turnFor(sent, good)
+  assert.equal(delivery.message.source.taskEnvironmentId, next.environmentId)
+  assert.equal((await call('update-room', { id: room.id, workDir: firstRoot })).error.code, 'bot/busy')
+  await answer(delivery.sessionId, delivery.message.source.exchangeId, 'Fresh answer', 2)
+  await freshRound
+  assert.equal((await call('update-room', { id: room.id, workDir: firstRoot })).ok, true)
+  assert.notEqual((await environment()).environmentId, original.environmentId)
+})
+
+test('task workspace changes wait for approval and durable member input until an explicit stop', async (t) => {
+  const first = start()
+  const directory = realpathSync(mkdtempSync(join(tmpdir(), 'ds-bot-task-idle-')))
+  const replacement = join(directory, 'replacement')
+  mkdirSync(replacement)
+  t.after(() => rmSync(directory, { recursive: true, force: true }))
+  let active = first
+  t.after(() => active.stop())
+  const bot = (await first.call('state', {})).value.bots[0]
+  const room = await legacyTask(first.rt, 'Pending', bot.id)
+  const other = await legacyTask(first.rt, 'Independent', bot.id)
+  assert.equal((await first.call('update-room', { id: room.id, workDir: directory })).ok, true)
+  const environment = async (app) => {
+    const result = await app.call('workspace-environment', { taskId: room.id })
+    assert.equal(result.ok, true, result.error?.message)
+    return result.value.environmentId
+  }
+  const original = await environment(first)
+  const move = (app, id = room.id) => app.call('update-room', { id, workDir: replacement })
+  await first.emit(room.id, first.userMessage('Completed input stays in history'))
+  const completedRound = first.relay(room.id, 'completed')
+  const completed = await turnFor(first.sent)
+  await first.answer(completed.sessionId, completed.message.source.exchangeId, 'Finished.', 1)
+  await completedRound
+  first.rt.waitsForApproval = id => id === completed.sessionId
+  assert.equal(first.rt.roomActive(room.id), false)
+  assert.equal((await move(first)).error.code, 'bot/busy')
+  assert.equal((await move(first, other.id)).ok, true)
+
+  const file = { attachmentId: 'sha256:39cb3dab00', name: 'never-delivered.txt', bytes: 607 }
+  await first.emit(room.id, { type: 'user/message', data: {
+    source: { kind: 'user' },
+    content: [{ type: 'text', text: 'Unconsumed input' }, { type: 'file', attachment: file }],
+  } })
+  const nextRound = first.relay(room.id, 'unconsumed')
+  const unconsumed = await turnFor(first.sent, completed)
+  await nextRound
+  first.rt.waitsForApproval = () => false
+  assert.equal(first.rt.roomActive(room.id), false)
+  assert.deepEqual(unconsumed.message.content.find(block => block.type === 'file')?.attachment, file)
+  assert.equal((await move(first)).error.code, 'bot/busy')
+  await first.stop({ keep: true })
+
+  const restarted = start({ home: first.home })
+  active = restarted
+  assert.equal(await environment(restarted), original)
+  assert.equal((await move(restarted)).error.code, 'bot/busy')
+  assert.ok((await restarted.call('state', {})).value.work.rooms[room.id]?.length)
+  assert.equal((await restarted.call('stop-room-work', { roomId: room.id })).ok, true)
+  assert.equal(restarted.rt.cancelledTaskDelivery(unconsumed.message.source), true)
+  assert.deepEqual(await taskSendStep(restarted.rt, completed.sessionId, [unconsumed.message]).filter([unconsumed.message]), [])
+  assert.equal((await move(restarted)).ok, true)
+  assert.notEqual(await environment(restarted), original)
+  restarted.rt.retireGroupSession(restarted.rt.roomOf(room.id), bot.id)
+  await restarted.emit(room.id, restarted.userMessage('Fresh input for the replacement root'))
+  const currentRound = restarted.relay(room.id, 'new-root')
+  const current = await turnFor(restarted.sent)
+  assert.doesNotMatch(JSON.stringify(current.message.content), /Unconsumed input|never-delivered\.txt/)
+  assert.match(JSON.stringify(current.message.content), /Fresh input for the replacement root/)
+  const visible = await restarted.rt.groupLinesAfter(room.id)
+  assert.ok(visible.some(line => line.text?.includes('Completed input stays in history')))
+  assert.ok(restarted.rt.roomOf(room.id).log.some(line => line.text?.includes('Unconsumed input')))
+  await restarted.answer(current.sessionId, current.message.source.exchangeId, 'Fresh answer.', 2)
+  await currentRound
+})
+
+test('legacy task input survives technical cancellation until a member receives it or the user stops it', async (t) => {
+  for (const finish of ['stop', 'deliver', 'old binding']) await t.test(finish, async (t) => {
+    const first = start()
+    let active = first
+    t.after(() => active.stop())
+    const root = realpathSync(mkdtempSync(join(tmpdir(), 'ds-bot-legacy-root-')))
+    t.after(() => rmSync(root, { recursive: true, force: true }))
+    const original = join(root, 'original')
+    const replacement = join(root, 'replacement')
+    mkdirSync(original)
+    mkdirSync(replacement)
+    const bot = (await first.call('state', {})).value.bots[0]
+    const room = await legacyTask(first.rt, 'Legacy task', bot.id)
+    assert.equal((await first.call('update-room', { id: room.id, workDir: original })).ok, true)
+    const { value: environment } = await first.call('workspace-environment', { taskId: room.id })
+    await first.emit(room.id, first.userMessage('Set up the member'))
+    const initialRound = first.relay(room.id, 'initial')
+    const initial = await turnFor(first.sent)
+    await first.answer(initial.sessionId, initial.message.source.exchangeId, 'Ready.', 1)
+    await initialRound
+    const file = { attachmentId: 'sha256:legacy-processed', name: 'processed.txt', bytes: 20 }
+    const pendingFile = { attachmentId: 'sha256:legacy-pending', name: 'pending.txt', bytes: 40 }
+    const completed = first.rt.logRoom(first.rt.roomOf(room.id), {
+      who: 'User', text: 'Earlier input\n[File "processed.txt" (20 bytes) attached]', files: [file], time: 10,
+    })
+    const pending = first.rt.logRoom(first.rt.roomOf(room.id), {
+      who: 'User', text: 'Later input\n[File "pending.txt" (40 bytes) attached]', files: [pendingFile], time: 20,
+    })
+    const payload = (line, attachment) => ({
+      source: { kind: 'bot', role: 'room', roomId: room.id, exchangeId: `legacy-${line.seq}` },
+      content: [{ type: 'text', text: `This round so far:\n${lineText(line)}` }, { type: 'file', attachment }],
+    })
+    const completedDelivery = payload(completed, file)
+    const pendingDelivery = payload(pending, pendingFile)
+    first.rt.roomOf(room.id).seen[bot.id] = pending.seq
+    await first.rt.save()
+    await first.stop({ keep: true })
+
+    const restored = start({ home: first.home })
+    active = restored
+    restored.sessionFolders.set(initial.sessionId, original)
+    const priorScope = { taskId: room.id, environmentId: finish === 'old binding' ? 'older-environment' : environment.environmentId }
+    restored.rt.readSessionEvidence = async id => {
+      if (id === room.id) return { status: 'ok', events: [{ type: 'user/message', time: 19, data: {
+        source: { kind: 'user', rpcId: taskSendRequestId(priorScope, 'fixture-request') },
+        content: [{ type: 'text', text: 'Later input' }, { type: 'file', attachment: pendingFile }],
+      } }] }
+      return { status: 'ok', events: id === initial.sessionId ? [
+        { type: 'user/message', time: 12, data: completedDelivery },
+        { type: 'agent/inbox/spliced', time: 21, data: { inserted: [pendingDelivery] } },
+        { type: 'agent/inbox/spliced', time: 22, data: { removed: [pendingDelivery], outcome: 'canceled' } },
+      ] : [] }
+    }
+    const move = app => app.call('update-room', { id: room.id, workDir: replacement })
+    const blocked = await move(restored)
+    assert.equal(blocked.error?.code, 'bot/busy', blocked.error?.message)
+    assert.ok((await restored.call('state', {})).value.work.rooms[room.id]?.length)
+    const context = await restored.rt.groupLinesAfter(room.id)
+    assert.ok(context.some(line => line.seq === completed.seq))
+    assert.ok(!context.some(line => line.seq === pending.seq))
+    if (finish !== 'stop') {
+      assert.equal((await restored.call('team-workspace', { path: root })).ok, true)
+      assert.equal((await restored.call('workspace-environment', { taskId: room.id })).value.environmentId, environment.environmentId)
+      await restored.emit(room.id, restored.userMessage('Continue in the original environment'))
+      const round = restored.relay(room.id, 'resume-legacy')
+      const delivery = await turnFor(restored.sent)
+      const sameBinding = finish === 'deliver'
+      assert.equal(delivery.message.source.taskInputs.includes(pending.seq), sameBinding)
+      assert.deepEqual(delivery.message.content.find(block => block.type === 'file')?.attachment, sameBinding ? pendingFile : undefined)
+      await restored.answer(delivery.sessionId, delivery.message.source.exchangeId, 'Processed in the original environment.', 2)
+      await round
+    }
+    if (finish !== 'deliver') {
+      assert.equal((await move(restored)).error.code, 'bot/busy')
+      assert.equal((await restored.call('stop-room-work', { roomId: room.id })).ok, true)
+      assert.equal(restored.rt.cancelledTaskDelivery(pendingDelivery.source, pendingDelivery.content), true)
+    }
+    await restored.stop({ keep: true })
+
+    const restarted = start({ home: first.home })
+    active = restarted
+    assert.equal((await move(restarted)).ok, true)
+    const ledger = restarted.rt.ledger.records(`group-${room.id}`)
+    assert.equal(ledger.filter(record => record.event === 'task-input-settled' && record.inputs.includes(pending.seq)).length, 1)
+    assert.equal(ledger.find(record => record.event === 'task-input-settled' && record.inputs.includes(pending.seq)).cancelled === true, finish !== 'deliver')
+    assert.ok(restarted.rt.roomOf(room.id).log.some(line => line.seq === pending.seq))
+    const history = await restarted.rt.groupLinesAfter(room.id)
+    assert.ok(history.some(line => line.seq === completed.seq))
+    assert.equal(history.some(line => line.seq === pending.seq), finish === 'deliver')
+  })
+})
+
+test('an in-flight task prompt reserves its inherited workspace before the inbox is populated', async (t) => {
+  const { call, ctx, inboxOf, stop, rt } = start()
+  t.after(stop)
+  const directory = realpathSync.native(mkdtempSync(join(tmpdir(), 'ds-bot-team-move-')))
+  const replacement = join(directory, 'replacement')
+  mkdirSync(replacement)
+  t.after(() => rmSync(directory, { recursive: true, force: true }))
+  const bot = (await call('state', {})).value.bots[0]
+  assert.equal((await call('team-workspace', { path: directory })).ok, true)
+  const room = await legacyTask(rt, 'Inherited', bot.id)
+  const { value: { taskId, environmentId } } = await call('workspace-environment', { taskId: room.id })
+  const prompt = ctx.sessionController.prompt
+  const started = Promise.withResolvers()
+  const release = Promise.withResolvers()
+  ctx.sessionController.prompt = async request => {
+    started.resolve()
+    await release.promise
+    return prompt(request)
+  }
+  const sending = call('send', { sessionId: taskId, taskSend: { taskId, environmentId }, text: 'Admit me in the original workspace' })
+  await started.promise
+  try {
+    assert.equal(inboxOf(room.id).nextTurn.length, 0)
+    const move = await call('team-workspace', { path: replacement })
+    assert.equal(move.error?.code, 'bot/busy')
+    assert.equal((await call('workspace-environment', { taskId })).value.environmentId, environmentId)
+  } finally {
+    release.resolve()
+  }
+  assert.equal((await sending).ok, true)
+  assert.equal(inboxOf(room.id).nextTurn.length, 1)
+  assert.equal((await call('team-workspace', { path: replacement })).error?.code, 'bot/busy')
+  assert.equal((await call('stop-room-work', { roomId: taskId })).ok, true)
+  assert.equal((await call('team-workspace', { path: replacement })).ok, true)
+  assert.equal((await call('workspace-environment', { taskId })).value.root, replacement)
+})
 
 test('a message the composer queues mid-round joins the round and leaves the Session\'s queue', async (t) => {
   const { call, emit, userMessage, compose, relay, inboxOf, answer, stop, sent } = start()

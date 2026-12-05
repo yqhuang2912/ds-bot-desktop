@@ -5,9 +5,9 @@ import { join, resolve } from 'node:path'
 import { FileMatcher, getNodeModuleFileMatcher } from 'app-builder-lib/out/fileMatcher.js'
 import { parse } from 'yaml'
 
-test('packaged auto-updates use the Fei-Craft GitHub release feed', () => {
+test('packaged auto-updates use this repository’s GitHub release feed', () => {
   const config = parse(readFileSync(new URL('../electron-builder.yml', import.meta.url), 'utf8'))
-  assert.deepEqual(config.publish, { provider: 'github', owner: 'Fei-Craft', repo: 'DS-Bot' })
+  assert.deepEqual(config.publish, { provider: 'github', owner: 'yqhuang2912', repo: 'ds-bot-desktop' })
 })
 
 // npm installs the peers that the DSH packages ask for, but electron-builder packs only the

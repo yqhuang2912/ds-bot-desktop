@@ -1,4 +1,4 @@
-// Check a packaged app: copy files that end in .asar with its copy of a user's folders, process an image with its sharp, convert a Word document with its LibreOffice engine, then start it on throwaway folders with the ds-bot mock model, choose a model,
+// Check a packaged app: copy files that end in .asar with its copy of a user's folders, process an image with its sharp, convert a Word document with its LibreOffice engine, then start it on throwaway folders with the ds-bot mock model and a Bot,
 // send a message, wait for the reply, then close the window the way a user does: the window hides
 // and the app goes on. The window comes back when the app is started again, and the app ends the
 // way the tray's Quit ends it. Fails on a page error or a non-zero exit.
@@ -395,32 +395,58 @@ async function chat(cdp) {
     throw new Error(`timed out waiting for ${label}`)
   }
   const text = needle => `document.body.innerText.includes(${JSON.stringify(needle)})`
+  const request = (endpoint, payload = {}) => `fetch('api/bot', {
+    method: 'POST', headers: { 'content-type': 'application/json' },
+    body: ${JSON.stringify(JSON.stringify({ endpoint, payload }))},
+  }).then(response => response.json())`
+  const teamState = `${request('state')}.then(reply => reply.value)`
+  const mockModel = `${teamState}.then(team => team?.models?.find(model => model.needsKey !== true && model.ref.startsWith('deepseek-official/'))?.ref)`
+  const click = async (selector, label) => {
+    const control = `document.querySelector(${JSON.stringify(selector)})`
+    await until(`${control} && !${control}.disabled`, label)
+    await evaluate(`${control}.click()`)
+  }
   await cdp.call('Runtime.enable')
   await cdp.call('Log.enable')
-  await until("document.querySelector('.bt-tile, .bt-row')", 'the team')
+  await until("document.querySelector('.dsb-frame')", 'the team window')
+  await until(`${teamState}.then(team => Array.isArray(team?.bots))`, 'the team roster')
+  const team = await evaluate(teamState)
+  let bot = team.bots.find(entry => entry.id === team.mainBotId) ?? team.bots[0]
+  if (bot === undefined) {
+    await until(mockModel, 'the mock model')
+    const ref = await evaluate(mockModel)
+    await click('.dsb-bot-empty button', 'New task in the empty team')
+    await click('.bt-task-foot button:last-child', 'Manage team')
+    await click('[data-tour="new-bot"]', 'New Bot in Team settings')
+    await click('.bt-create-inline .bt-model-trigger', 'the Create Bot model picker')
+    await click(`.bt-model-menu [aria-description="${ref}"]`, 'the mock model option')
+    await click('.bt-create-inline .bt-create-go', 'Create Bot')
+    await until(`${teamState}.then(team => team?.bots?.length === 1)`, 'the new Bot')
+    bot = (await evaluate(teamState)).bots[0]
+    if (bot.model !== ref) throw new Error('the new Bot did not keep the selected mock model')
+    await click('.bt-settings-close', 'close Team settings')
+    console.log('check-packed: created a Bot with the mock model in the empty desktop team')
+  }
+  await click('.bt-side-actions button:last-child', 'Search')
+  await click(`.bt-palette [role=option][data-flip="${bot.id}"]`, 'the smoke-test Bot search result')
   for (const file of frameSheets) {
     const stale = await evaluate(`${JSON.stringify(frameRules(file))}.filter(rule => !rule.some(selector => document.querySelector(selector) !== null)).map(rule => rule.join(', '))`)
     if (stale.length > 0) throw new Error(`src/${file} no longer matches the page: ${stale.join(' | ')}`)
   }
-  const main = await evaluate("fetch('api/bot', { method: 'POST', headers: { 'content-type': 'application/json' }, body: JSON.stringify({ endpoint: 'state', payload: {} }) }).then(r => r.json()).then(r => r.value.mainBotId)")
-  await evaluate(`document.querySelector(${JSON.stringify(`[data-bot-id="${main}"]`)}).click()`)
-  await until("document.querySelector('.bt-model-chip[aria-label]')", 'the model choice')
-  // Wait for a real model chip: setup actions share the chip class while the catalog is
-  // still loading, but only model choices carry an aria-label. The chip is rebound while the
-  // first team state arrives, so retry while the unchosen chip is still there.
-  const greeting = text('先让团队帮你做哪块')
-  const greetingDeadline = Date.now() + 120_000
-  let modelClicks = 0
-  let nextModelClick = 0
-  for (;;) {
-    if (await evaluate(`(async () => Boolean(await (${greeting})))()`)) break
-    if (Date.now() >= greetingDeadline) throw new Error(`timed out waiting for the greeting after ${modelClicks} model-choice click(s)`)
-    if (Date.now() >= nextModelClick && await evaluate("(() => { const chip = document.querySelector('.bt-model-chip[aria-label]:not(:disabled)'); if (chip === null || chip.disabled) return false; chip.click(); return true })()")) {
-      modelClicks += 1
-      nextModelClick = Date.now() + 5_000
+  const greeting = text(bot.id === team.mainBotId ? '先让团队帮你做哪块' : 'Where should I start?')
+  if (!bot.model) {
+    const ref = await evaluate(mockModel)
+    if (!ref) throw new Error('no mock model was available for the existing Bot')
+    const chip = `document.querySelector(${JSON.stringify(`.bt-model-chip[aria-label][data-model-ref="${ref}"]`)})`
+    const deadline = Date.now() + 120_000
+    let nextClick = 0
+    for (;;) {
+      if (await evaluate(greeting)) break
+      if (Date.now() >= deadline) throw new Error('timed out waiting for the greeting after selecting the mock model')
+      if (Date.now() >= nextClick && await evaluate(`(() => { const choice = ${chip}; if (!choice || choice.disabled) return false; choice.click(); return true })()`)) nextClick = Date.now() + 5_000
+      await sleep(250)
     }
-    await sleep(250)
-  }
+  } else await until(greeting, 'the mock greeting')
   // Click the composer through the input pipeline. A bare focus() is not enough where no window
   // manager gives the window focus (xvfb in CI): the text and the Enter would go nowhere.
   const box = "[...document.querySelectorAll('[role=textbox][contenteditable=true], textarea')].at(-1)"

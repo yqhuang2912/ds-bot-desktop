@@ -5,17 +5,19 @@ import { mkdirSync, mkdtempSync, readdirSync, rmSync, symlinkSync, writeFileSync
 import fsp from 'node:fs/promises'
 import { syncBuiltinESMExports } from 'node:module'
 import { tmpdir } from 'node:os'
-import { dirname, join } from 'node:path'
+import { basename, dirname, join } from 'node:path'
 import { PassThrough } from 'node:stream'
 import { test } from 'node:test'
 import { deflateRawSync } from 'node:zlib'
+import { taskScope } from '../src/shared/workbench.js'
 import { install as installFeed } from '../src/host/feed.js'
 import { install as installFolders } from '../src/host/folders.js'
+import { install as installSshWorkbench } from '../src/host/ssh-workbench.js'
 import { buildOpenOsCommand, classifyOfficeError, detectAvailableShells, install as installWorkspacePanel, openOsPath } from '../src/host/workspace-panel.js'
 import { isGitignored, parseGitignore } from '../src/host/workspace-search.js'
 import { parseXlsxBuffer } from '../src/host/xlsx-preview.js'
 
-function createRuntime(rootDir, { dshHome, workspaceChanges, subprocess, bots, liveSessions, chatOwners, extraRt } = {}) {
+function createRuntime(rootDir, { dshHome, workspaceChanges, subprocess, bots, rooms = {}, liveSessions, chatOwners, extraRt } = {}) {
   const localFeedEvents = []
   const sharedFeedEvents = []
   const services = new Map()
@@ -39,13 +41,14 @@ function createRuntime(rootDir, { dshHome, workspaceChanges, subprocess, bots, l
     config: {},
     dshHome: dshHome ?? mkdtempSync(join(tmpdir(), 'dsb-dsh-')),
     home: join(dshHome ?? tmpdir(), 'bot'),
-    state: { revision: 1, workspaceId: 'ws-1', bots: botMap, rooms: {} },
+    state: { revision: 1, workspaceId: 'ws-1', bots: botMap, rooms },
     load: async () => {},
     onSaved: () => () => {},
     botOf: id => botMap[id],
     selfOf: id => chatMap.get(id),
     chatOwners: chatMap,
-    roomOf: () => undefined,
+    roomOf: id => (id === undefined ? undefined : Object.hasOwn(rooms, id) ? rooms[id] : Object.values(rooms).find(room => room.sessionId === id)),
+    sessionOfRoom: room => room.sessionId ?? room.id,
     groupOwners: new Map(),
     taskOwners: new Map(),
     pastOwners: new Map(),
@@ -57,6 +60,397 @@ function createRuntime(rootDir, { dshHome, workspaceChanges, subprocess, bots, l
   installWorkspacePanel(rt)
   return { rt, localFeedEvents, sharedFeedEvents }
 }
+
+async function workbenchFixture(t) {
+  const temp = await fsp.realpath(mkdtempSync(join(tmpdir(), 'dsb-task-workbench-')))
+  t.after(() => rmSync(temp, { recursive: true, force: true }))
+  const rootA = join(temp, 'worktree A')
+  const rootB = join(temp, 'worktree B')
+  const dshHome = join(temp, 'profile A')
+  const gitEnv = {
+    PATH: process.env.PATH, SystemRoot: process.env.SystemRoot, GIT_CONFIG_GLOBAL: '/dev/null', GIT_CONFIG_NOSYSTEM: '1',
+    GIT_AUTHOR_NAME: 'Fixture', GIT_COMMITTER_NAME: 'Fixture',
+    GIT_AUTHOR_EMAIL: 'fixture@example.invalid', GIT_COMMITTER_EMAIL: 'fixture@example.invalid',
+  }
+  const git = (...args) => execFileSync('git', ['-C', rootA, ...args], { encoding: 'utf8', env: gitEnv }).trim()
+  mkdirSync(rootA)
+  mkdirSync(dshHome)
+  git('init', '--initial-branch=task-a')
+  const head = git('commit-tree', git('write-tree'), '-m', 'Fixture')
+  git('update-ref', 'HEAD', head)
+  git('worktree', 'add', '-b', 'task-b', rootB)
+  writeFileSync(join(rootA, 'marker.txt'), 'A')
+  writeFileSync(join(rootB, 'marker.txt'), 'B')
+  const rooms = {
+    'task-a': { id: 'task-a', sessionId: 'relay-a', taskGroup: true, workDir: rootA },
+    'task-b': { id: 'task-b', sessionId: 'relay-b', taskGroup: true, workDir: rootB },
+    ordinary: { id: 'ordinary', sessionId: 'relay-ordinary', workDir: rootB },
+  }
+  const worktrees = git('worktree', 'list', '--porcelain')
+  return { rooms, rootA, rootB, dshHome, head, git, temp, worktrees }
+}
+
+function workbenchPty(spec) {
+  const output = new PassThrough()
+  const written = []
+  const sizes = []
+  const state = { ended: false }
+  let end
+  const done = new Promise(resolve => { end = resolve })
+  return {
+    spec, output, written, sizes, state, done, end,
+    write: async data => { written.push(data) },
+    resize: async (...size) => { sizes.push(size) },
+    terminate: async () => { state.ended = true; end({ exitCode: 0 }) },
+  }
+}
+
+test('managed task folders are assigned on confirmation, recover after failed saves, and survive restart', async t => {
+  const tempPath = mkdtempSync(join(tmpdir(), 'dsb-task-initialize-'))
+  const temp = await fsp.realpath(tempPath)
+  t.after(() => rmSync(temp, { recursive: true, force: true }))
+  const team = join(temp, 'team')
+  const dshHome = join(temp, 'profile')
+  const legacy = join(temp, `task-${'f'.repeat(64)}`)
+  await Promise.all([team, dshHome, legacy].map(path => fsp.mkdir(path)))
+  const rooms = Object.fromEntries(['alpha', 'beta', 'conflict', 'stale', 'cancelled', 'exhausted'].map(id => [id, {
+    id, name: 'Same title', taskGroup: true, taskWorkspaceManaged: true, taskWorkspacePending: true, members: ['b1'],
+  }]))
+  rooms.legacy = { id: 'legacy', name: 'Existing', taskGroup: true, workDir: legacy }
+  const relays = []
+  const archived = []
+  let failActivation = false
+  const start = storedRooms => {
+    const { rt } = createRuntime(team, { dshHome, rooms: storedRooms })
+    rt.ctx.workspaceRegistry.archiveSession = async id => { archived.push(id) }
+    rt.createSession = async (_name, { dir }) => {
+      relays.push(dir)
+      return `relay-${relays.length}`
+    }
+    rt.assertTaskWorkspaceIdle = () => {}
+    rt.save = async ({ prepare } = {}) => {
+      if (prepare) {
+        const change = prepare()
+        if (change === undefined) return
+        if (failActivation && Object.values(change.snapshot.rooms ?? {}).some(room => room.id === 'beta' && room.sessionId)) {
+          throw new Error('simulated state write failure')
+        }
+        change.commit()
+      }
+    }
+    installSshWorkbench(rt)
+    t.after(() => rt.terminalDispose())
+    return rt
+  }
+  const rt = start(rooms)
+  const preview = (host, taskId) => host.workspaceEndpoint('environment', { taskId, candidateConnection: 'local' })
+  const confirm = (host, { taskId, connection, planId }, signal) => host.sshWorkbenchConfig('bind', { taskId, connection, planId }, signal)
+  const [alpha, beta, conflict, outdated, cancelled, exhausted, anotherAlpha] = await Promise.all(
+    ['alpha', 'beta', 'conflict', 'stale', 'cancelled', 'exhausted', 'alpha'].map(id => preview(rt, id)),
+  )
+  assert.equal(alpha.sharedRoot, join(team, 'Tasks'))
+  assert.match(basename(alpha.root), /^task-[0-9a-z]{20}$/)
+  assert.notEqual(alpha.root, beta.root)
+  assert.deepEqual(alpha, anotherAlpha)
+  assert.equal(alpha.status, 'planned')
+  assert.equal(alpha.managed, true)
+  assert.equal(alpha.projectName, 'Same title')
+  const pending = await rt.workspaceEndpoint('environment', { taskId: 'alpha' })
+  assert.equal(pending.status, 'uninitialized')
+  assert.equal(pending.managed, false)
+  assert.equal(pending.projectName, 'Same title')
+  await assert.rejects(confirm(rt, { ...alpha, taskId: 'beta' }), { code: 'bot/stale' })
+  await assert.rejects(confirm(rt, cancelled, AbortSignal.abort()), { code: 'bot/aborted' })
+  await assert.rejects(confirm(rt, { connection: 'local', taskId: 'missing', planId: alpha.planId }), { code: 'bot/not-found' })
+  assert.throws(() => rt.checkSshMemberRoute(rooms.alpha), { code: 'bot/workspace-uninitialized' })
+  await assert.rejects(rt.workspaceEndpoint('list', { sessionId: 'alpha' }), { code: 'bot/workspace-uninitialized' })
+  await assert.rejects(fsp.stat(alpha.sharedRoot), { code: 'ENOENT' })
+  assert.deepEqual(relays, [])
+
+  const afterPreview = start(JSON.parse(JSON.stringify(rooms)))
+  assert.deepEqual(await preview(afterPreview, 'alpha'), alpha)
+  const [ready, parallel] = await Promise.all([confirm(rt, alpha), confirm(rt, alpha)])
+  assert.equal(ready.status, 'ready')
+  assert.equal(ready.root, alpha.root)
+  assert.equal(ready.managed, true)
+  assert.equal(ready.projectName, 'Same title')
+  assert.equal(ready.environmentId, parallel.environmentId)
+  assert.deepEqual(relays, [alpha.root])
+  await fsp.writeFile(join(alpha.root, 'marker'), 'alpha')
+  failActivation = true
+  await assert.rejects(confirm(rt, beta), { code: 'bot/workspace-unavailable' })
+  assert.equal(rooms.beta.taskWorkspacePending, true)
+  assert.equal(archived.length, 1)
+  failActivation = false
+  const restarted = start(JSON.parse(JSON.stringify(rooms)))
+  const betaReady = await confirm(restarted, beta)
+  assert.equal(betaReady.root, beta.root)
+  assert.equal((await confirm(restarted, alpha)).environmentId, ready.environmentId)
+  assert.equal((await restarted.workspaceEndpoint('read', { ...taskScope(ready), path: 'marker' })).text, 'alpha')
+
+  const uppercase = join(conflict.sharedRoot, basename(conflict.root).toUpperCase())
+  await fsp.mkdir(uppercase)
+  const occupied = await fsp.stat(conflict.root).then(() => uppercase, () => conflict.root)
+  if (occupied !== uppercase) await fsp.mkdir(occupied)
+  await fsp.writeFile(join(occupied, 'user-owned'), 'untouched')
+  const collisionReady = await confirm(rt, conflict)
+  assert.notEqual(collisionReady.root, conflict.root)
+  assert.match(basename(collisionReady.root), /^task-[0-9a-z]{20}$/)
+  assert.equal((await confirm(rt, conflict)).environmentId, collisionReady.environmentId)
+  assert.equal(await fsp.readFile(join(occupied, 'user-owned'), 'utf8'), 'untouched')
+  await assert.rejects(fsp.stat(join(occupied, '.dsbot-workspace-owner')), { code: 'ENOENT' })
+  await assert.rejects(fsp.stat(cancelled.root), { code: 'ENOENT' })
+
+  const initialize = rt.initializeLocalTaskFolder
+  const attempts = new Set()
+  rt.initializeLocalTaskFolder = async ({ root }) => {
+    attempts.add(root)
+    throw Object.assign(new Error('occupied'), { code: 'bot/workspace-conflict' })
+  }
+  await assert.rejects(confirm(rt, exhausted), { code: 'bot/workspace-conflict', details: { managed: true } })
+  assert.equal(attempts.size, 5)
+  rt.initializeLocalTaskFolder = initialize
+  assert.equal((await confirm(rt, exhausted)).status, 'ready')
+  await assert.rejects(rt.sshWorkbenchConfig('root-save', { root: dshHome }), { code: 'bot/refused' })
+  const redirected = join(temp, 'redirected')
+  await fsp.symlink(team, redirected, process.platform === 'win32' ? 'junction' : 'dir')
+  await assert.rejects(rt.sshWorkbenchConfig('root-save', { root: redirected }), { code: 'bot/refused' })
+  await assert.rejects(rt.sshWorkbenchConfig('root-save', { root: join(redirected, 'missing') }), { code: 'bot/refused' })
+  if (process.platform === 'win32' && tempPath.toLowerCase() !== temp.toLowerCase()) {
+    const saved = await rt.sshWorkbenchConfig('root-save', { root: join(tempPath, 'next-root') })
+    assert.equal(saved.local.root, join(temp, 'next-root'))
+  }
+  const nextRoot = join(temp, 'next-root')
+  await rt.sshWorkbenchConfig('root-save', { root: nextRoot })
+  await assert.rejects(confirm(rt, outdated), { code: 'bot/stale' })
+  assert.equal((await preview(rt, 'alpha')).root, alpha.root)
+  const newPlan = await preview(rt, 'stale')
+  assert.equal(newPlan.sharedRoot, nextRoot)
+  const next = await confirm(rt, newPlan)
+  const reopened = start(JSON.parse(JSON.stringify(rooms)))
+  assert.equal((await reopened.workspaceEndpoint('environment', { taskId: 'stale' })).environmentId, next.environmentId)
+  const legacyView = await rt.workspaceEndpoint('environment', { taskId: 'legacy' })
+  assert.equal(legacyView.root, legacy)
+  assert.equal(legacyView.managed, false)
+  assert.equal(legacyView.projectName, basename(legacy))
+})
+
+test('task workbench uses stable room IDs for local Git, files, changes and PTY ownership', async (t) => {
+  const { rooms, rootA, rootB, dshHome, head, git, worktrees } = await workbenchFixture(t)
+  const handles = []
+  let releaseLate
+  let lateStarted
+  const spawningLate = new Promise(resolve => { lateStarted = resolve })
+  const late = new Promise(resolve => { releaseLate = resolve })
+  const { rt, localFeedEvents, sharedFeedEvents } = createRuntime(rootA, {
+    dshHome, rooms,
+    liveSessions: new Map([['relay-a', { id: 'relay-a', header: { cwd: rootB } }]]),
+    workspaceChanges: {
+      summary: session => ({ cwd: session === 'relay-b' ? rootB : rootA, files: [] }),
+    },
+    subprocess: { spawnTerminal: async spec => {
+      const handle = workbenchPty(spec)
+      handles.push(handle)
+      if (spec.cols === 101) { lateStarted(); await late }
+      return handle
+    } },
+  })
+  t.after(() => { releaseLate(); return rt.terminalDispose() })
+  rt.pastOwners.set('old-a', { roomId: 'task-a' })
+  const environment = taskId => rt.workspaceEndpoint('environment', { taskId })
+  const [first, second] = await Promise.all([environment('task-a'), environment('task-b')])
+  const scopeA = taskScope(first)
+  const scopeB = taskScope(second)
+  assert.deepEqual(first.git, { status: 'worktree', root: rootA, branch: 'task-a', head, detached: false, linked: false })
+  assert.deepEqual(second.git, { status: 'worktree', root: rootB, branch: 'task-b', head, detached: false, linked: true })
+  assert.equal(first.root, rootA)
+  assert.equal(second.root, rootB)
+  assert.equal(first.capabilities.workspaceChanges, true)
+  assert.equal(first.connection, 'local')
+  assert.equal(git('worktree', 'list', '--porcelain'), worktrees)
+  assert.notEqual(scopeA.environmentId, scopeB.environmentId)
+  assert.equal((await rt.workspaceEndpoint('read', { ...scopeA, sessionId: 'relay-b', path: 'marker.txt' })).text, 'A')
+  assert.equal((await rt.workspaceEndpoint('read', { ...scopeB, path: 'marker.txt' })).text, 'B')
+  assert.equal((await rt.workspaceEndpoint('changes', { ...scopeA, seq: 1 })).sessionId, 'relay-a')
+  assert.equal((await rt.workspaceEndpoint('changes', { ...scopeA, sessionId: 'old-a', seq: 1 })).sessionId, 'old-a')
+  await assert.rejects(rt.workspaceEndpoint('changes', { ...scopeA, sessionId: 'relay-b', seq: 1 }), { code: 'bot/not-found' })
+  await assert.rejects(rt.workspaceEndpoint('list', { ...scopeA, expectedRoot: rootB }), { code: 'bot/stale' })
+  await assert.rejects(rt.workspaceEndpoint('list', { ...scopeA, path: join(rootB, 'marker.txt') }), { code: 'bot/refused' })
+  for (const invalidRoom of ['relay-a', 'old-a', 'ordinary', 'gone', '__proto__']) {
+    await assert.rejects(environment(invalidRoom), { code: 'bot/not-found' })
+  }
+  await assert.rejects(environment(''), { code: 'bot/invalid' })
+  await assert.rejects(rt.terminalEndpoint('open', { sessionId: 'relay-a' }), { code: 'bot/invalid' })
+  await assert.rejects(rt.terminalEndpoint('open', { taskId: 'task-a' }), { code: 'bot/invalid' })
+
+  const pendingA = rt.terminalEndpoint('open', { ...scopeA, cols: 101 })
+  await spawningLate
+  const termB = await rt.terminalEndpoint('open', scopeB)
+  releaseLate()
+  const termA = await pendingA
+  assert.deepEqual(taskScope(termA), scopeA)
+  assert.deepEqual(taskScope(termB), scopeB)
+  assert.equal(handles[0].spec.cwd, rootA)
+  assert.equal(handles[1].spec.cwd, rootB)
+  for (const action of ['input', 'resize', 'read', 'clear', 'rename', 'close']) {
+    const payload = { id: termA.id, data: 'wrong\r', title: 'Wrong' }
+    await assert.rejects(rt.terminalEndpoint(action, { ...scopeB, ...payload }), { code: 'bot/not-found' })
+    await assert.rejects(rt.terminalEndpoint(action, payload), { code: 'bot/not-found' })
+  }
+  await assert.rejects(rt.terminalEndpoint('list', { ...scopeA, taskId: 'task-b' }), { code: 'bot/stale' })
+  assert.deepEqual(await rt.terminalEndpoint('list', { positions: { [termA.id]: 0 } }), [])
+  await rt.terminalEndpoint('input', { ...scopeA, id: termA.id, data: 'A\r' })
+  await rt.terminalEndpoint('input', { ...scopeB, id: termB.id, data: 'B\r' })
+  await rt.terminalEndpoint('resize', { ...scopeB, id: termB.id, cols: 110, rows: 36 })
+  assert.deepEqual(handles.map(handle => handle.written), [['A\r'], ['B\r']])
+  assert.deepEqual(handles[1].sizes, [[110, 36]])
+  handles[1].output.write('B-only')
+  handles[0].output.write('A-late')
+  handles[0].end({ exitCode: 7 })
+  handles[1].end({ exitCode: 0 })
+  await new Promise(resolve => setImmediate(resolve))
+  assert.deepEqual(localFeedEvents.map(({ event, data }) => [event, data.taskId, data.environmentId, data.id, data.chunk ?? data.code]), [
+    ['terminal', 'task-a', scopeA.environmentId, termA.id, 'A-late'],
+    ['terminal-exit', 'task-a', scopeA.environmentId, termA.id, 7],
+    ['terminal', 'task-b', scopeB.environmentId, termB.id, 'B-only'],
+    ['terminal-exit', 'task-b', scopeB.environmentId, termB.id, 0],
+  ])
+  assert.deepEqual(sharedFeedEvents, [])
+  rooms['task-a'].sessionId = 'relay-a-next'
+  assert.deepEqual(taskScope(await environment('task-a')), scopeA)
+  const [replayA] = await rt.terminalEndpoint('list', { ...scopeA, positions: { [termA.id]: 0, [termB.id]: 0 } })
+  assert.deepEqual(taskScope(replayA), scopeA)
+  assert.equal(replayA.parts.map(part => part.text).join(''), 'A-late')
+  assert.equal((await rt.terminalEndpoint('list', scopeA)).length, 1)
+  assert.equal((await rt.terminalEndpoint('read', { ...scopeB, id: termB.id })).chunk, 'B-only')
+  assert.equal((await rt.terminalEndpoint('read', { ...scopeA, id: termA.id, after: replayA.end })).chunk, '')
+  const legacy = await rt.terminalEndpoint('open', { sessionId: 'relay-ordinary' })
+  assert.equal(legacy.cwd, rootB)
+  assert.deepEqual((await rt.terminalEndpoint('list')).map(term => term.id), [legacy.id])
+  assert.equal(await rt.terminalEndpoint('close', { ...scopeA, id: termA.id }), true)
+  assert.equal((await rt.terminalEndpoint('list', scopeA)).length, 0)
+})
+
+test('task environments invalidate on path, permission, connection, deletion and profile changes', async (t) => {
+  const { rooms, rootA, rootB, dshHome, temp, git } = await workbenchFixture(t)
+  const handles = []
+  let saved
+  let hostReadOnly
+  let delayedSpawn
+  let started
+  const spawnStarted = new Promise(resolve => { started = resolve })
+  const { rt, localFeedEvents } = createRuntime(rootA, {
+    rooms, dshHome,
+    extraRt: {
+      onSaved: callback => { saved = callback; return () => {} },
+      readOnly: () => hostReadOnly,
+    },
+    subprocess: { spawnTerminal: async spec => {
+      const handle = workbenchPty(spec)
+      handles.push(handle)
+      if (spec.cols === 102) { started(); await delayedSpawn.promise }
+      return handle
+    } },
+  })
+  t.after(() => { delayedSpawn?.resolve(); return rt.terminalDispose() })
+  const environment = (taskId = 'task-a') => rt.workspaceEndpoint('environment', { taskId })
+  const scopeA = taskScope(await environment())
+  const scopeB = taskScope(await environment('task-b'))
+  const termA = await rt.terminalEndpoint('open', scopeA)
+  const termB = await rt.terminalEndpoint('open', scopeB)
+  const watchA = await rt.workspaceEndpoint('watch', scopeA)
+  await assert.rejects(rt.workspaceEndpoint('unwatch', { ...scopeB, watchId: watchA.watchId }), { code: 'bot/not-found' })
+  await assert.rejects(rt.workspaceEndpoint('watch', { ...scopeB, watchId: watchA.watchId }), { code: 'bot/not-found' })
+  await assert.rejects(rt.workspaceEndpoint('unwatch', { watchId: watchA.watchId }), { code: 'bot/not-found' })
+  await rt.workspaceEndpoint('unwatch', { ...scopeA, watchId: watchA.watchId })
+  delayedSpawn = Promise.withResolvers()
+  const staleSpawn = rt.terminalEndpoint('open', { ...scopeA, cols: 102 })
+  const checkedStaleSpawn = assert.rejects(staleSpawn, { code: 'bot/stale' })
+  await spawnStarted
+  const nonGit = join(temp, 'plain')
+  mkdirSync(nonGit)
+  rooms['task-a'].workDir = nonGit
+  saved()
+  handles[0].output.write('retired')
+  delayedSpawn.resolve()
+  await checkedStaleSpawn
+  assert.equal(handles[0].state.ended, true)
+  assert.equal(handles[2].state.ended, true)
+  assert.equal(localFeedEvents.length, 0)
+  await assert.rejects(rt.terminalEndpoint('input', { ...scopeA, id: termA.id, data: 'old' }), { code: 'bot/stale' })
+  assert.equal((await rt.terminalEndpoint('list', scopeB))[0].id, termB.id)
+  const plain = await environment()
+  assert.deepEqual(plain.git, { status: 'not-git' })
+  assert.equal(plain.root, nonGit)
+  assert.deepEqual(await rt.terminalEndpoint('list', taskScope(plain)), [])
+  writeFileSync(join(nonGit, '.git'), 'gitdir: missing-git-metadata\n')
+  assert.deepEqual((await environment()).git, { status: 'unavailable' })
+  await fsp.unlink(join(nonGit, '.git'))
+  await fsp.rename(nonGit, join(temp, 'moved'))
+  await assert.rejects(rt.workspaceEndpoint('list', taskScope(plain)), { code: 'bot/not-found' })
+  await assert.rejects(environment(), { code: 'bot/not-found' })
+  if (process.platform !== 'win32') {
+    symlinkSync(rootB, nonGit)
+    await assert.rejects(environment(), { code: 'bot/refused' })
+    await fsp.unlink(nonGit)
+  }
+  mkdirSync(nonGit)
+  assert.notEqual((await environment()).environmentId, plain.environmentId)
+  const beforeReplacement = await environment()
+  await fsp.rename(nonGit, join(temp, 'replaced'))
+  mkdirSync(nonGit)
+  await assert.rejects(rt.workspaceEndpoint('list', taskScope(beforeReplacement)), { code: 'bot/stale' })
+
+  git('checkout', '--detach')
+  rooms['task-a'].workDir = rootA
+  rooms['task-a'].permission = 'read-only'
+  const readOnly = await environment()
+  assert.equal(readOnly.git.detached, true)
+  assert.equal(readOnly.git.branch, null)
+  assert.equal(readOnly.terminalAllowed, false)
+  assert.equal((await rt.workspaceEndpoint('read', { ...taskScope(readOnly), path: 'marker.txt' })).text, 'A')
+  await assert.rejects(rt.terminalEndpoint('open', taskScope(readOnly)), { code: 'bot/refused' })
+  hostReadOnly = 'Other window owns this profile'
+  assert.equal((await environment('task-b')).terminalAllowed, false)
+  await assert.rejects(rt.terminalEndpoint('open', {}), { code: 'bot/read-only' })
+  hostReadOnly = undefined
+
+  rooms['task-a'].workDir = '/remote/worktree'
+  rooms['task-a'].workbenchConnection = 'ssh-fixture'
+  saved()
+  await assert.rejects(environment(), { code: 'bot/refused' })
+  await assert.rejects(rt.workspaceEndpoint('list', taskScope(readOnly)), { code: 'bot/stale' })
+  await assert.rejects(rt.workspaceEndpoint('list', { sessionId: 'relay-a' }), { code: 'bot/refused' })
+  await assert.rejects(rt.resolveWorkspaceTarget({ taskId: 'task-a', environmentId: 'remote-id' }), { code: 'bot/refused' })
+  rt.remoteWorkbenchEndpoint = ({ family, name, body, connection }) => ({ family, name, taskId: body.taskId, connection })
+  assert.deepEqual(await environment(), { family: 'workspace', name: 'environment', taskId: 'task-a', connection: 'ssh-fixture' })
+  await assert.rejects(rt.workspaceEndpoint('environment', { taskId: 'task-a', connection: 'local' }), { code: 'bot/refused' })
+  delete rooms['task-a']
+  saved()
+  await assert.rejects(environment(), { code: 'bot/not-found' })
+  await assert.rejects(rt.terminalEndpoint('list', taskScope(readOnly)), { code: 'bot/not-found' })
+
+  const currentB = taskScope(await environment('task-b'))
+  const { rt: otherProfile } = createRuntime(rootA, { rooms: structuredClone(rooms), dshHome: join(temp, 'profile B') })
+  t.after(() => otherProfile.terminalDispose())
+  const otherB = await otherProfile.workspaceEndpoint('environment', { taskId: 'task-b' })
+  assert.notEqual(otherB.environmentId, currentB.environmentId)
+  await assert.rejects(otherProfile.workspaceEndpoint('list', currentB), { code: 'bot/stale' })
+  assert.deepEqual(await otherProfile.terminalEndpoint('list', taskScope(otherB)), [])
+  await rt.terminalDispose()
+  await assert.rejects(rt.terminalEndpoint('list', currentB), { code: 'bot/refused' })
+  const { rt: restarted } = createRuntime(rootA, { rooms, dshHome })
+  t.after(() => restarted.terminalDispose())
+  const newB = taskScope(await restarted.workspaceEndpoint('environment', { taskId: 'task-b' }))
+  assert.equal(newB.environmentId, currentB.environmentId)
+  await assert.rejects(restarted.terminalEndpoint('input', { ...newB, id: termB.id, data: 'old' }), { code: 'bot/not-found' })
+  assert.deepEqual(await restarted.terminalEndpoint('list', newB), [])
+  assert.equal((await restarted.workspaceEndpoint('list', newB)).root, rootB)
+  delete rooms['task-b'].workDir
+  assert.equal((await restarted.workspaceEndpoint('environment', { taskId: 'task-b' })).root, rootA)
+  restarted.state.workspaceId = 'missing-workspace'
+  await assert.rejects(restarted.workspaceEndpoint('environment', { taskId: 'task-b' }), { code: 'bot/not-found' })
+})
 
 test('workspace-list and workspace-read enforce containment, skip symlink cycles & escapes, preserve whitespace paths, and classify formats', async (t) => {
   const workDir = mkdtempSync(join(tmpdir(), 'dsb-wp-work-'))

@@ -2,7 +2,7 @@ import { createElement as h, Fragment, useEffect, useState } from 'react'
 import { FishLogo } from './dsh-primitives.js'
 import { isMainOf } from './sources.js'
 import { currentPart, stripHeader } from './text.js'
-import { PlusIcon, SearchIcon, PeopleIcon, CloseIcon, GearIcon, FolderIcon, GlobeIcon, KeyboardIcon, SwitchIcon, UnreadIcon } from './icons.js'
+import { PlusIcon, SearchIcon, CloseIcon, GearIcon, FolderIcon, GlobeIcon, KeyboardIcon, SwitchIcon, UnreadIcon, PeopleIcon } from './icons.js'
 import { BotAvatar, RoomAvatar } from './mark.js'
 import { sessionEventMessageId } from './message-jump.js'
 import { useEscape } from './overlay-hooks.js'
@@ -15,7 +15,7 @@ import { KeyCaps, useShortcutOverrides } from './shortcuts-page.js'
 // rows (24px avatar, title, subtitle). Bots and groups match on name and role; past
 // messages match on their text.
 const PALETTE_EXIT_MS = 160
-export function CommandPalette({ start, token, roster, actions, useSessions }) {
+export function CommandPalette({ start, token, newConversation = false, roster, actions, useSessions }) {
   const [query, setQuery] = useState(start ?? '')
   const [cursor, setCursor] = useState(0)
   const [leaving, setLeaving] = useState(false)
@@ -69,7 +69,9 @@ export function CommandPalette({ start, token, roster, actions, useSessions }) {
     })),
   ]
   if (people.length) sections.push([t('Bots'), people])
-  const agents = (roster.agents ?? []).filter(() => matchesName('DSH Agent')).map(agent => ({
+  const agents = (roster.agents ?? []).filter(agent => (
+    matchesName('DSH Agent') && (agent.sessions.length > 0 || typeof actions.openNewConversation === 'function')
+  )).map(agent => ({
     key: agent.id, avatar: h('span', { className: 'bt-palette-agent' }, h(FishLogo, { size: 18 })), title: 'DSH Agent',
     subtitle: t('Plain dsh session'),
     run: () => actions.openAgent(agent.id),
@@ -92,6 +94,7 @@ export function CommandPalette({ start, token, roster, actions, useSessions }) {
   const showLocalCaps = typeof actions.openShortcuts === 'function'
   const capsFor = (id) => (showLocalCaps ? formatBindingCaps(effectiveBinding(id, overrides), mac) : [])
   const inAgentMode = typeof actions.surfaceMode === 'function' && actions.surfaceMode() === 'agent'
+  const pluginHost = typeof actions.openNewConversation === 'function'
   const activeSessionId = useSessions((list) => {
     for (const [sid, info] of Object.entries(list.byId ?? {})) {
       if ((info?.retainedBy?.mainView ?? 0) > 0) return sid
@@ -101,17 +104,20 @@ export function CommandPalette({ start, token, roster, actions, useSessions }) {
   const activeBotId = (activeSessionId && roster.byId?.[activeSessionId]?.id) || roster.mainBotId || roster.bots?.[0]?.id || null
   const canToggleBrowser = roster.browser !== false && (typeof actions.toggleBrowser === 'function' || typeof actions.openBrowser === 'function')
   const commands = [
-    {
+    !roster.readOnly && !newConversation ? {
       key: 'cmd:new',
       icon: h(PlusIcon),
-      title: t('New chat'),
+      title: t(inAgentMode ? 'New session' : pluginHost ? 'New conversation' : 'New task'),
+      keywords: inAgentMode || pluginHost ? 'new session new chat' : `new task collaboration task 新建任务 协作任务 ${t('Create task')}`,
       shortcut: 'new-chat',
-      run: () => (inAgentMode && typeof actions.createClassicSession === 'function'
-        ? actions.createClassicSession()
-        : actions.openNewChat('new')),
-    },
-    { key: 'cmd:bot', icon: h(PlusIcon), title: t('Create Bot'), run: () => actions.openNewChat('create') },
-    { key: 'cmd:group', icon: h(PeopleIcon), title: t('Create group chat'), run: () => actions.openNewChat('group') },
+      run: () => (inAgentMode ? actions.createClassicSession?.() : pluginHost ? actions.openNewConversation() : actions.openNewTask()),
+    } : null,
+    pluginHost && !roster.readOnly ? { key: 'cmd:group', icon: h(PeopleIcon), title: t('Create group chat'), run: () => actions.openNewGroup() } : null,
+    pluginHost && !roster.readOnly ? { key: 'cmd:collaboration', icon: h(PeopleIcon), title: t('Collaboration mode'), run: () => actions.openNewTask() } : null,
+    pluginHost && !roster.readOnly && (roster.agents ?? []).length === 0
+      ? { key: 'cmd:agent', icon: h(FishLogo, { size: 16 }), title: t('Add DSH Agent'), run: () => actions.addAgent() }
+      : null,
+    !roster.readOnly ? { key: 'cmd:bot', icon: h(PlusIcon), title: t('Create Bot'), keywords: 'create bot new bot 新建 Bot 创建 Bot', run: () => actions.openSettings('bots', 'new') } : null,
     !inAgentMode && typeof actions.openInbox === 'function'
       ? { key: 'cmd:inbox', icon: h(UnreadIcon), title: t('Open Inbox'), shortcut: 'inbox', run: () => actions.openInbox() }
       : null,
@@ -140,7 +146,7 @@ export function CommandPalette({ start, token, roster, actions, useSessions }) {
     typeof actions.openShortcuts === 'function'
       ? { key: 'cmd:shortcuts', icon: h(KeyboardIcon), title: t('Keyboard shortcuts'), shortcut: 'shortcuts', run: () => actions.openShortcuts() }
       : null,
-  ].filter(command => command && matchesName(command.title))
+  ].filter(command => command && matchesName(command.title, command.keywords))
   if (commands.length) sections.push([t('Commands'), commands])
   const rows = sections.flatMap(([, items]) => items)
   const active = Math.min(cursor, Math.max(rows.length - 1, 0))
@@ -159,7 +165,7 @@ export function CommandPalette({ start, token, roster, actions, useSessions }) {
   let index = -1
   return h('div', { className: 'bt-palette-layer', 'data-leaving': leaving || undefined },
     h('div', { className: 'bt-backdrop', onMouseDown: close }),
-    h('div', { className: 'bt-palette', role: 'dialog', 'aria-label': t('Search'), 'aria-modal': true },
+    h('div', { className: 'bt-palette', role: 'dialog', 'aria-label': t(newConversation ? 'New conversation' : 'Search'), 'aria-modal': true },
       h('div', { className: 'bt-palette-head' },
         h('span', { className: 'bt-palette-glyph', 'aria-hidden': true }, h(SearchIcon)),
         h('input', {

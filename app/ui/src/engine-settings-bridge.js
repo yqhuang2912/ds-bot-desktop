@@ -3,6 +3,9 @@
 // registers the built-in Engine settings pages and Language control through the plugin runtime.
 import { Suspense, createElement as h, useEffect, useMemo, useState } from 'react'
 import { t } from '../../../ds-bot/src/client/i18n.js'
+import { FolderIcon, TerminalIcon } from '../../../ds-bot/src/client/icons.js'
+import { NotificationsRow } from '../../../ds-bot/src/client/notifications.js'
+import { workbenchText } from './task-workbench-text.js'
 import { SelectMenu } from '../../../ds-bot/src/client/select-menu.js'
 import { bustImportUrl } from './import-url.js'
 import { LANGUAGE_OPTIONS, getAppLocale } from './locale.js'
@@ -134,6 +137,21 @@ export function registerEngineSettingsPlugin(runtime, { pages, loadEngineSetting
     ctx.slot({ name: SETTINGS_SECTION_SLOT, id: 'agent-presets', priority: 30, meta: { labelKey: 'Agent presets' } }, LazyAgentPresetsSection)
     ctx.slot({ name: SETTINGS_SECTION_SLOT, id: 'archived-sessions', priority: 40, meta: { labelKey: 'Archived sessions', surface: 'agent' } }, LazyArchivedSessionsSection)
     ctx.slot({ name: SETTINGS_GENERAL_ITEM_SLOT, id: 'language', priority: 1, meta: { sync: true } }, LanguageGeneralItem)
+    ctx.slot({ name: SETTINGS_GENERAL_ITEM_SLOT, id: 'notifications', priority: 5, meta: { sync: true } }, NotificationsRow)
+  })
+}
+
+export function registerWorkspaceSettings(runtime) {
+  runtime.use({ id: 'ds-bot.workspace-settings', name: 'Workspace settings', pages: ['settings'] }, ctx => {
+    const load = () => import('./workspace-settings.js')
+    for (const [id, label, component, icon] of [
+      ['workspace', 'Workspace', 'WorkspaceRootsPage', FolderIcon],
+      ['ssh-connections', 'SSH connections', 'SshConnectionsPage', TerminalIcon],
+    ]) {
+      ctx.slot({ name: SETTINGS_SECTION_SLOT, id, meta: { surface: 'bot', afterGroup: 'team', label: () => workbenchText(label) } },
+        createRetryableLazy(load, mod => mod[component]))
+      ctx.slot({ name: SETTINGS_SECTION_ICON_SLOT, id, meta: { sync: true } }, icon)
+    }
   })
 }
 
@@ -152,6 +170,7 @@ export function useDshSettingsBridge(registry = defaultSlots, extraProps = {}) {
   const readOnly = Boolean(extraProps.readOnly)
   const surfaceMode = extraProps.surfaceMode ?? 'bot'
   const localeVersion = extraProps.localeVersion ?? 0
+  const onWorkspaceSettingsSaved = extraProps.onWorkspaceSettingsSaved
   const onRestoredSession = extraProps.onRestoredSession
   const onStartPresetCreator = extraProps.onStartPresetCreator
 
@@ -163,6 +182,7 @@ export function useDshSettingsBridge(registry = defaultSlots, extraProps = {}) {
     const sections = visibleSectionEntries.map(entry => ({
       id: entry.id,
       label: sectionLabel(entry),
+      ...(entry.meta?.afterGroup ? { afterGroup: entry.meta.afterGroup } : {}),
     }))
     if (failedEnginePlugin && !sections.some(s => s.id === 'plugins')) {
       sections.push({ id: 'plugins', label: t('Plugins') })
@@ -201,7 +221,7 @@ export function useDshSettingsBridge(registry = defaultSlots, extraProps = {}) {
             }
             return fallback
           }
-          const merged = { ...props, readOnly, surfaceMode, runtime, onRestoredSession, onStartPresetCreator }
+          const merged = { ...props, onWorkspaceSettingsSaved, readOnly, surfaceMode, runtime, onRestoredSession, onStartPresetCreator }
           return renderSlotComponent(match, merged, `${name}:${only}`, match.meta?.sync !== true)
         }
         if (list.length === 0) return fallback
@@ -209,5 +229,5 @@ export function useDshSettingsBridge(registry = defaultSlots, extraProps = {}) {
           renderSlotComponent(entry, { ...props, readOnly, surfaceMode, runtime, onRestoredSession, onStartPresetCreator }, `${name}:${entry.id ?? idx}`, entry.meta?.sync !== true)))
       },
     }
-  }, [sectionEntries, iconEntries, itemEntries, actionEntries, plugins, runtime, readOnly, surfaceMode, localeVersion, onRestoredSession, onStartPresetCreator])
+  }, [sectionEntries, iconEntries, itemEntries, actionEntries, plugins, runtime, readOnly, surfaceMode, localeVersion, onRestoredSession, onStartPresetCreator, onWorkspaceSettingsSaved])
 }

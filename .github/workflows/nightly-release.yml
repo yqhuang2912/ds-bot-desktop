@@ -23,6 +23,7 @@ concurrency:
 
 jobs:
   check:
+    if: github.repository == 'Fei-Craft/DS-Bot'
     name: Check dev changes & release readiness
     runs-on: ubuntu-latest
     timeout-minutes: 10
@@ -399,13 +400,12 @@ jobs:
     name: Publish rolling nightly pre-release
     needs: [check, verify, package-windows, package-macos-arm64, package-linux]
     if: >-
-      ${{ !cancelled() &&
+      ${{ !cancelled() && github.repository == 'Fei-Craft/DS-Bot' &&
           needs.check.outputs.should_run == 'true' &&
           needs.verify.result == 'success' &&
           needs.package-windows.result == 'success' &&
           needs.package-macos-arm64.result == 'success' &&
-          needs.package-linux.result == 'success' &&
-          (github.event_name == 'workflow_dispatch' || github.repository == 'Fei-Craft/DS-Bot') }}
+          needs.package-linux.result == 'success' }}
     runs-on: ubuntu-latest
     timeout-minutes: 15
     permissions:

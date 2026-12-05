@@ -10,7 +10,7 @@ import { clockLabel, newDividerIn, openingTurn, unseenSince } from './cells.js'
 import { GoalIsland, goalView } from './goal.js'
 import { ApprovalIslandPod, roomApprovals } from './member-status.js'
 import { TaskIslandPod, isActiveTask, taskCountsOf, tasksForChat } from './bot-tasks.js'
-import { viewBottom } from './motion.js'
+import { reducedMotion, viewBottom } from './motion.js'
 import { t } from './i18n.js'
 
 // -------------------------------------------------------------------------
@@ -394,11 +394,11 @@ function NewMessagePills({ sessionId, headRef, useSessions, useUi, useTurnClock 
     const scope = scroller?.closest?.('[data-bt-center]') ?? scroller?.parentElement ?? document
     const back = scope?.querySelector?.('[data-bt-to-bottom]')
     if (back) back.click()
-    else scroller?.scrollTo({ top: scroller.scrollHeight, behavior: 'smooth' })
+    else scroller?.scrollTo({ top: scroller.scrollHeight, behavior: reducedMotion() ? 'instant' : 'smooth' })
   }
   const toDivider = () => {
     const scroller = document.querySelector('[data-bt-scroll]')
-    if (scroller) newDividerIn(scroller)?.scrollIntoView({ block: 'center', behavior: 'smooth' })
+    if (scroller) newDividerIn(scroller)?.scrollIntoView({ block: 'center', behavior: reducedMotion() ? 'instant' : 'smooth' })
   }
   return createPortal(h(Fragment, null,
     showUp ? pill('up', unread, { left: view.center, top: view.top }, toDivider, () => setAbove(state => ({ ...state, dismissed: true }))) : null,

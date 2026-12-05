@@ -38,10 +38,11 @@ import { TURN_ERROR_CSS } from '../../../ds-bot/src/client/turn-error.js'
 import { USER_MESSAGE_CSS } from '../../../ds-bot/src/client/user-message.js'
 import { WIDGET_CSS } from '../../../ds-bot/src/client/widget-cell.js'
 import { createLocale, setAppLocaleService } from './locale.js'
+import { installWorkbenchLocales } from './task-workbench-text.js'
 import { App } from './app.js'
 import { registerBuiltinToolViews } from './builtin-tool-views.js'
 import { registerClassicPlanView } from './classic-plan-view.js'
-import { registerEngineSettingsPlugin } from './engine-settings-bridge.js'
+import { registerEngineSettingsPlugin, registerWorkspaceSettings } from './engine-settings-bridge.js'
 import { registerMathStyleLoader } from './math-render.js'
 import { paintMode } from './mode.js'
 import { pluginRuntime } from './plugin-runtime.js'
@@ -72,6 +73,7 @@ globalThis.dsBotApp?.onSystemLanguage?.((tag) => {
   appLocale.syncSystemTag(tag)
 })
 setAppLocaleService(appLocale)
+installWorkbenchLocales(appLocale)
 installLocale(appLocale, {
   onError: (_lang, err) => { noteClientError('i18n-load', err) },
 })
@@ -81,6 +83,7 @@ pluginRuntime.provide('react', Object.freeze({ createElement: h, Fragment, useSt
 pluginRuntime.use({ id: 'ds-bot.builtin-tool-views', name: 'Built-in tool views', pages: ['chat'] }, () => registerBuiltinToolViews(slots))
 pluginRuntime.use({ id: 'ds-bot.classic-plan-view', name: 'Classic plan card', pages: ['chat'] }, () => registerClassicPlanView(slots))
 registerEngineSettingsPlugin(pluginRuntime, { pages: ['settings'] })
+registerWorkspaceSettings(pluginRuntime)
 void loadExternalUiPlugins(pluginRuntime)
 globalThis.dsBotPlugins = pluginRuntime
 document.documentElement.lang = appLocale.getLocale().active

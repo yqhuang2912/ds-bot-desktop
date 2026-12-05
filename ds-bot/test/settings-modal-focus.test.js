@@ -443,6 +443,7 @@ test('ShortcutsDialog traps Tab/Shift+Tab, blocks SettingsTour ArrowRight/ArrowL
   const root = createRoot(container)
 
   let settingsPage = 'overview'
+  let settingsLeaving = false
   let shortcutsOpen = false
   const openedPages = []
 
@@ -452,7 +453,7 @@ test('ShortcutsDialog traps Tab/Shift+Tab, blocks SettingsTour ArrowRight/ArrowL
       settingsPage = nextPage ?? 'overview'
       shortcutsOpen = false
     },
-    closeSettings() {},
+    closeSettings() { settingsLeaving = true },
     providers: () => Promise.resolve({ available: true, providers: [], revision: 1 }),
     folders: () => Promise.resolve({ team: '/work' }),
     setPrefs: () => Promise.resolve(),
@@ -463,6 +464,7 @@ test('ShortcutsDialog traps Tab/Shift+Tab, blocks SettingsTour ArrowRight/ArrowL
       React.createElement(SettingsDialog, {
         page: settingsPage,
         id: null,
+        leaving: settingsLeaving,
         roster: baseRoster,
         actions,
         useUpdate: sel => sel({}),
@@ -540,12 +542,18 @@ test('ShortcutsDialog traps Tab/Shift+Tab, blocks SettingsTour ArrowRight/ArrowL
     const nextStep = dom.window.document.querySelector('.bt-tour-count')?.textContent?.trim()
     assert.ok(nextStep && nextStep.startsWith('2 /'), `ArrowRight advances SettingsTour once ShortcutsDialog is closed (got ${nextStep})`)
 
-    // 6. Dismiss SettingsTour -> background inert clears completely (zero leaked ref-counted inert locks).
     const tourCloseBtn = dom.window.document.querySelector('.bt-tour-close')
     assert.ok(tourCloseBtn)
     act(() => { tourCloseBtn.click() })
     await act(async () => { await new Promise(resolve => setTimeout(resolve, 30)) })
-    assert.equal(Boolean(bgShell.inert), false, 'dismissing tour releases all ref-counted inert locks')
+    assert.equal(dom.window.document.querySelector('.bt-tour-close'), null)
+    assert.equal(Boolean(bgShell.inert), true, 'Settings retains background isolation after the tour closes')
+    act(() => {
+      dom.window.dispatchEvent(new dom.window.KeyboardEvent('keydown', { key: 'Escape', bubbles: true, cancelable: true }))
+    })
+    assert.equal(settingsLeaving, true)
+    renderAll()
+    assert.equal(Boolean(bgShell.inert), false, 'closing Settings releases all ref-counted inert locks')
   } finally {
     act(() => { root.unmount() })
     dom.window.close()

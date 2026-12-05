@@ -40,6 +40,7 @@ concurrency:
 
 jobs:
   cut-release:
+    if: github.repository == 'Fei-Craft/DS-Bot'
     name: Cut release v${{ inputs.version }} (${{ inputs.mode }})
     runs-on: ubuntu-latest
     timeout-minutes: 45

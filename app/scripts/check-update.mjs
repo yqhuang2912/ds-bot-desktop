@@ -12,6 +12,7 @@ import { basename, join, resolve } from 'node:path'
 import { setTimeout as sleep } from 'node:timers/promises'
 import { mockKeychainArgs } from '../src/legacy.mjs'
 import { resolveMacAppBundle } from '../src/mac-updater.mjs'
+import { RELEASE_REPO } from '../src/updates.mjs'
 
 const [executable, source, mode] = process.argv.slice(2)
 const mac = process.platform === 'darwin'
@@ -80,7 +81,7 @@ const server = createServer((request, response) => {
     served.push(pathname)
     response.writeHead(200, { 'content-type': 'application/json' }).end(JSON.stringify([{
       tag_name: `v${version}`,
-      html_url: `https://github.com/Fei-Craft/DS-Bot/releases/tag/v${version}`,
+      html_url: `https://github.com/${RELEASE_REPO}/releases/tag/v${version}`,
       draft: false,
       prerelease: false,
       assets: [{ name: debAsset(version) }],
@@ -93,7 +94,7 @@ const server = createServer((request, response) => {
       served.push('/')
       response.writeHead(200, { 'content-type': 'application/json' }).end(JSON.stringify([{
         tag_name: `v${version}`,
-        html_url: `https://github.com/Fei-Craft/DS-Bot/releases/tag/v${version}`,
+        html_url: `https://github.com/${RELEASE_REPO}/releases/tag/v${version}`,
         draft: false,
         prerelease: false,
         assets: [
@@ -159,7 +160,7 @@ async function quitApp(port, waitForReady = false) {
         id: 1,
         method: 'Runtime.evaluate',
         params: {
-          expression: "new Promise(resolve => { const end = Date.now() + 120000; const check = () => { if (document.querySelector('.bt-tile, .bt-row')) resolve(true); else if (Date.now() >= end) resolve(false); else setTimeout(check, 250) }; check() })",
+          expression: "new Promise(resolve => { const end = Date.now() + 120000; const check = () => { if (document.querySelector('.bt-tile, .bt-row, .dsb-bot-empty')) resolve(true); else if (Date.now() >= end) resolve(false); else setTimeout(check, 250) }; check() })",
           returnByValue: true,
           awaitPromise: true,
         },

@@ -340,7 +340,7 @@ test('send and voice buttons tint background-color on hover, matching their tran
     assert.doesNotMatch(body, /opacity/)
   }
   // The transition lists the property the hover changes, so the tint animates.
-  assert.match(dshCss, /_primary"\]\{[^}]*transition:background-color \.15s ease/)
+  assert.match(dshCss, /_primary"\]\{[^}]*transition:background-color var\(--bt-motion-feedback\)/)
   assert.match(css, /\.bt-voice\{[^}]*;transition:background-color \.15s ease|\.bt-mic,\.bt-voice\{[^}]*transition:background-color \.15s ease/)
 })
 

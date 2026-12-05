@@ -14,6 +14,114 @@ function bench() {
   return { actions, sent, ui, pulls: () => pulls }
 }
 
+test('task creation shares in-flight writes and reuses the request until a form opens the room', async () => {
+  const sent = []
+  const delayed = Promise.withResolvers()
+  const room = { id: 'created' }
+  const actions = teamActions({
+    after: promise => promise,
+    call(endpoint, payload) {
+      sent.push([endpoint, payload])
+      return sent.length === 1 ? delayed.promise : Promise.resolve(room)
+    },
+  })
+  const members = ['chief', 'writer', 'coder']
+  const options = { admin: 'chief', sectionId: 'ops' }
+  const leftForm = () => false
+  const openRoom = value => { assert.equal(value, room); return true }
+  const first = actions.createTaskRoom(members, options, leftForm)
+  const reopened = actions.createTaskRoom(['chief', 'coder', 'writer'], options, leftForm)
+  assert.equal(sent.length, 1)
+  delayed.reject(new Error('Lost response'))
+  await assert.rejects(first, /Lost response/)
+  await assert.rejects(reopened, /Lost response/)
+  await actions.createTaskRoom(members, options, leftForm)
+  await actions.createTaskRoom(members, options, openRoom)
+  await actions.createTaskRoom(members, options, openRoom)
+  const [endpoint, payload] = sent[0]
+  assert.equal(endpoint, 'create-room')
+  assert.match(payload.requestId, /^[0-9a-f]{32}$/u)
+  assert.deepEqual(payload, { members, ...options, name: undefined, greet: true, taskGroup: true, requestId: payload.requestId })
+  assert.equal(sent[1][1].requestId, payload.requestId)
+  assert.equal(sent[2][1].requestId, payload.requestId)
+  assert.notEqual(sent[3][1].requestId, payload.requestId)
+})
+
+test('a lost task response restores the original payload after reload and a refusal releases it', async () => {
+  const persisted = new Map()
+  const storage = {
+    getItem: key => persisted.get(key),
+    setItem: (key, value) => persisted.set(key, value),
+    removeItem: key => persisted.delete(key),
+  }
+  const sent = []
+  const errors = [new Error('Lost response'), Object.assign(new Error('Choose another name'), { code: 'bot/refused' })]
+  const setup = () => teamActions({
+    storage,
+    after: promise => promise,
+    async call(_endpoint, payload) {
+      sent.push(payload)
+      if (errors.length > 0) throw errors.shift()
+      return { id: 'room' }
+    },
+  })
+  await assert.rejects(setup().createTaskRoom(['chief', 'writer'], { admin: 'chief', name: 'Draft' }, () => false), /Lost response/)
+  const restarted = setup()
+  assert.equal(restarted.pendingTaskCreation().name, 'Draft')
+  await assert.rejects(restarted.createTaskRoom(['chief', 'coder'], { admin: 'chief', name: 'Other' }, () => false), /Choose another name/)
+  assert.deepEqual(JSON.parse(JSON.stringify(sent[0])), sent[1])
+  assert.equal(restarted.pendingTaskCreation(), undefined)
+  await restarted.createTaskRoom(['chief', 'coder'], { admin: 'chief', name: 'Corrected' }, () => true)
+  assert.notEqual(sent[2].requestId, sent[1].requestId)
+  assert.equal(sent[2].name, 'Corrected')
+  assert.equal(setup().pendingTaskCreation(), undefined)
+})
+
+test('a deleted task response releases only its pending creation and waits for explicit submission', async () => {
+  let saved
+  const storage = {
+    getItem: () => saved,
+    setItem: (_key, value) => { saved = value },
+    removeItem: () => { saved = undefined },
+  }
+  const sent = []
+  const deleted = Object.assign(new Error('This task has been deleted.'), { code: 'bot/task-deleted' })
+  const setup = (call, ui) => teamActions({ storage, ui, after: promise => promise, call })
+  const original = setup(async (_endpoint, payload) => {
+    sent.push(payload)
+    throw new Error('Lost response')
+  })
+  const originalMembers = ['chief', 'coder']
+  const originalOptions = { admin: 'chief', name: 'Draft', sectionId: 'ops' }
+  const unexpected = () => assert.fail('deleted task should not navigate')
+  await assert.rejects(original.createTaskRoom(originalMembers, originalOptions, unexpected), /Lost response/)
+  const delayed = Promise.withResolvers()
+  const anotherForm = createSource({ settings: { page: 'groups', id: 'new:task-group', sectionId: 'ops' } })
+  const before = anotherForm.getSnapshot()
+  const early = setup((_endpoint, payload) => { sent.push(payload); return delayed.promise }, anotherForm)
+  const oldReply = early.createTaskRoom(originalMembers, originalOptions, unexpected)
+  const current = setup(async (_endpoint, payload) => {
+    sent.push(payload)
+    if (payload.requestId === sent[0].requestId) throw deleted
+    throw new Error('Another lost response')
+  })
+  await assert.rejects(current.createTaskRoom(originalMembers, originalOptions, unexpected), { code: 'bot/task-deleted' })
+  assert.equal(saved, undefined)
+  assert.equal(current.pendingTaskCreation(), undefined)
+  assert.equal(sent.length, 3)
+  assert.ok(sent.every(payload => payload.requestId === sent[0].requestId))
+  await assert.rejects(current.createTaskRoom(['chief', 'writer'], { ...originalOptions, name: 'Changed' }, unexpected), /Another lost response/)
+  assert.notEqual(sent[3].requestId, sent[0].requestId)
+  assert.equal(sent[3].name, 'Changed')
+  delayed.reject(deleted)
+  await assert.rejects(oldReply, { code: 'bot/task-deleted' })
+  assert.equal(early.pendingTaskCreation(), undefined)
+  assert.deepEqual(JSON.parse(saved), current.pendingTaskCreation())
+  assert.notEqual(anotherForm.getSnapshot(), before)
+  assert.equal(anotherForm.getSnapshot().settings, before.settings)
+  assert.equal(sent.length, 4)
+})
+
 test('rapid section folds save in order, keeping the latest intent visible until it settles', async () => {
   const roster = createSource({ sections: [{ id: 'one', name: 'One' }, { id: 'two', name: 'Two' }], revision: 1 })
   const ui = createSource({})

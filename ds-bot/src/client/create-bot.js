@@ -1,9 +1,8 @@
-import { createElement as h, useRef, useState } from 'react'
+import { createElement as h, useLayoutEffect, useRef, useState } from 'react'
 import { BotMark } from './mark.js'
 import { CharacterGrid } from './bot-settings.js'
 import { AvatarLibraryPanel, avatarImage } from './avatar-library.js'
 import { DEFAULT_SHAPES, DEFAULT_COLORS } from './characters.js'
-import { ChevronLeftIcon, CloseIcon } from './icons.js'
 import { useEscape } from './overlay-hooks.js'
 import { createPayload, freshBotName, startModel } from './bot-draft.js'
 import { AgentPresetMenu, useAgentPresets } from './agent-preset-menu.js'
@@ -22,12 +21,11 @@ const randomLook = (avoid = {}) => {
 }
 
 // The new-Bot form: what it runs on, then look, name and model. Nothing exists until Create.
-// `inline` drops the pane's header for a form shown inside Settings.
-export function CreateBot({ roster, actions, start, brief = '', onBack, canGoBack, onCreated, inline = false }) {
+export function CreateBot({ roster, actions, sectionId, onBack, onCreated }) {
   const [look, setLook] = useState(() => randomLook())
   const [image, setImage] = useState(null)
   const [library, setLibrary] = useState(false)
-  const [name, setName] = useState(start?.name ?? '')
+  const [name, setName] = useState('')
   const [mode, setMode] = useState('model')
   const [model, setModel] = useState(() => startModel(roster))
   const [agentModel, setAgentModel] = useState('')
@@ -38,6 +36,11 @@ export function CreateBot({ roster, actions, start, brief = '', onBack, canGoBac
   const { presets, error: presetError, refresh: refreshPresets } = useAgentPresets(actions)
   const [busy, setBusy] = useState(false)
   const [error, setError] = useState('')
+  const active = useRef(true)
+  useLayoutEffect(() => {
+    active.current = true
+    return () => { active.current = false }
+  }, [])
   const fileRef = useRef(null)
   const localAgents = useLocalAgents(mode === 'local')
   const [reading, readModels] = useAgentModels(actions)
@@ -49,15 +52,16 @@ export function CreateBot({ roster, actions, start, brief = '', onBack, canGoBac
   const finalName = name.trim() || fallbackName
   const clash = roster.bots.some(bot => bot.name.toLowerCase() === finalName.toLowerCase())
   const problem = nameProblem(finalName)
-  const blocked = busy || clash || Boolean(problem) || (local && chosen === '')
+  const blocked = Boolean(roster.readOnly) || busy || clash || Boolean(problem) || (local && chosen === '')
   const create = async () => {
-    if (blocked) return
+    if (blocked || !active.current) return
     setError('')
     setBusy(true)
     try {
-      const bot = await actions.createBot(createPayload({ name: finalName, look, image, model: chosen, effort: chosenEffort, brief, agentPreset: local ? undefined : agentPreset, ownLook, sectionId: start?.sectionId }))
-      onCreated(bot)
+      const bot = await actions.createBot(createPayload({ name: finalName, look, image, model: chosen, effort: chosenEffort, agentPreset: local ? undefined : agentPreset, ownLook, sectionId }))
+      if (active.current) onCreated(bot)
     } catch (failure) {
+      if (!active.current) return
       setError(failure?.message ?? String(failure))
       setBusy(false)
     }
@@ -102,7 +106,7 @@ export function CreateBot({ roster, actions, start, brief = '', onBack, canGoBac
     h('label', { className: 'bt-field' },
       h('span', { className: 'bt-field-label' }, t('Name')),
       h('input', {
-        className: 'bt-input', autoFocus: !inline, value: name, placeholder: fallbackName, maxLength: 40, 'aria-label': t('Name'),
+        className: 'bt-input', value: name, placeholder: fallbackName, maxLength: 40, 'aria-label': t('Name'),
         onChange: event => setName(event.target.value),
         onKeyDown: (event) => { if (event.key === 'Enter' && !event.nativeEvent.isComposing) { event.preventDefault(); void create() } },
       }),
@@ -115,7 +119,7 @@ export function CreateBot({ roster, actions, start, brief = '', onBack, canGoBac
       h('span', { className: 'bt-field-label' }, t('Model'), local && reading ? h(ReadingModels) : null),
       h(ModelMenu, { bot: { id: 'new-bot', name: finalName, model: chosen || undefined, effort: chosenEffort }, roster, actions, wide: true, onPick: (ref) => { if (local) { if (ref !== agentModel) { setAgentModel(ref); setAgentEffort(undefined) } return } if (ref !== model) { setModel(ref); setEffort(undefined) } }, onPickEffort: picked => (local ? setAgentEffort(picked ?? null) : setEffort(picked ?? null)) }),
       h('span', { className: 'bt-note' }, chosen
-        ? t('The Bot runs on this model. You can change it later in its details.')
+        ? t('The Bot runs on this model. You can change it later in Settings → Team → Bots.')
         : modelsFor(roster.models).length > 0
           ? t('Pick a model here, or the Bot asks for one in its chat.')
           : t('Add a provider and a model in DeepSeek Harness first, or pick one in the Bot\'s chat later.'))) : null,
@@ -129,13 +133,7 @@ export function CreateBot({ roster, actions, start, brief = '', onBack, canGoBac
           : t('The Bot runs on the default agent preset.'))) : null,
     error ? h('div', { className: 'bt-error', role: 'alert', style: { padding: 0 } }, error) : null,
     h('div', { className: 'bt-create-foot' },
-      h('button', { type: 'button', className: 'bt-soft', onClick: onBack }, canGoBack ? t('Back') : t('Cancel')),
+      h('button', { type: 'button', className: 'bt-soft', onClick: onBack }, t('Cancel')),
       h('button', { type: 'button', className: 'bt-send bt-create-go', disabled: blocked, onClick: () => void create() }, busy ? t('Creating…') : t('Create'))))
-  if (inline) return h('div', { className: 'bt-create-inline', role: 'group', 'aria-label': t('Create Bot') }, card)
-  return h('div', { className: 'bt-create', role: 'dialog', 'aria-label': t('Create Bot') },
-    h('div', { className: 'bt-create-head' },
-      canGoBack ? h('button', { type: 'button', className: 'bt-icon-btn', 'aria-label': t('Back to new chat'), onClick: onBack }, h(ChevronLeftIcon)) : h('span', { className: 'bt-create-gap' }),
-      h('span', { className: 'bt-create-title' }, t('Create Bot')),
-      h('button', { type: 'button', className: 'bt-icon-btn', 'aria-label': t('Close'), onClick: () => actions.closeOverlay() }, h(CloseIcon))),
-    h('div', { className: 'bt-create-body' }, card))
+  return h('div', { className: 'bt-create-inline', role: 'group', 'aria-label': t('Create Bot') }, card)
 }

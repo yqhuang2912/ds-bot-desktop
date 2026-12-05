@@ -2,6 +2,7 @@
 // draft cleanup shared by both hosts.
 import { pruneDrafts } from '../draft-keep.js'
 import { registerReloadGuard } from '../reload-action.js'
+import { STORAGE } from '../storage.js'
 
 // Failed sends held per chat when a send rejects while the user is already typing
 // or after switching away to another chat. Keeps their preview URLs alive until
@@ -9,6 +10,49 @@ import { registerReloadGuard } from '../reload-action.js'
 export const pendingFailedByChat = new Map()
 export const heldFailedUrls = new Set()
 export const inFlightUrls = new Set()
+
+function readFailedSendDrafts() {
+  try {
+    const value = JSON.parse(globalThis.localStorage?.getItem(STORAGE.failedSendDrafts) ?? '{}')
+    if (value && typeof value === 'object' && !Array.isArray(value)) return value
+  } catch {}
+  return {}
+}
+
+function saveFailedSendDrafts(drafts) {
+  try {
+    globalThis.localStorage?.setItem(STORAGE.failedSendDrafts, JSON.stringify(drafts))
+  } catch {}
+}
+
+export function readFailedSends(chatId) {
+  const live = pendingFailedByChat.get(chatId)
+  if (live) return live
+  const saved = readFailedSendDrafts()[chatId]
+  if (!Array.isArray(saved)) return []
+  const recovered = saved.filter(text => typeof text === 'string' && text.trim() !== '').map((text, index) => ({
+    id: `recovered-${index}`,
+    text,
+    items: [],
+    restoreOnly: true,
+    recovered: true,
+  }))
+  if (recovered.length > 0) pendingFailedByChat.set(chatId, recovered)
+  return recovered
+}
+
+export function keepFailedSends(chatId, items) {
+  if (items.length > 0) pendingFailedByChat.set(chatId, items)
+  else pendingFailedByChat.delete(chatId)
+  const drafts = readFailedSendDrafts()
+  const text = items.filter(entry => entry.items.length === 0 && entry.text.trim() !== '').map(entry => entry.text)
+  if (text.length > 0) {
+    saveFailedSendDrafts({ ...drafts, [chatId]: text })
+  } else if (Object.hasOwn(drafts, chatId)) {
+    delete drafts[chatId]
+    saveFailedSendDrafts(drafts)
+  }
+}
 
 /**
  * Whether any chat's failed-send recovery bar currently holds unsent attachments
@@ -51,8 +95,8 @@ export function trackInFlightUrls(items, hold) {
 export function pruneFailedSends(chatIds) {
   for (const chatId of chatIds ?? []) {
     const list = pendingFailedByChat.get(chatId)
+    keepFailedSends(chatId, [])
     if (!list) continue
-    pendingFailedByChat.delete(chatId)
     for (const entry of list) {
       for (const item of entry.items ?? []) {
         if (!item?.previewUrl) continue
@@ -75,6 +119,7 @@ export function clearFailedSends() {
     }
   }
   pendingFailedByChat.clear()
+  saveFailedSendDrafts({})
   heldFailedUrls.clear()
   inFlightUrls.clear()
 }

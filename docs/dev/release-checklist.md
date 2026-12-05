@@ -10,7 +10,7 @@ CI 按改动范围运行单元测试、浏览器测试、桌面打包与更新�
 - 官方的 DSH Desktop，版本和 README 里写的一致（现在是 `0.2.2-rc.5`）。只从 DeepSeek Harness 官方渠道下载。
 - 要发的包：在 `ds-bot/` 里运行 `npm pack`，得到 `ds-bot-<版本>.tgz`。
 - 桌面应用的安装包：在 `app/` 里运行 `npm run dist`，得到 `app/dist-pack/DS-Bot-<版本>-win-x64.exe`。`app/package.json` 和 `ds-bot/package.json` 的版本号要一样。
-- 也可以用发版工作流的试运行：在 GitHub 的 Actions 里选 Release → Run workflow，勾着 dry run 运行。跑完后在这次运行的页面下载 Windows 安装包和两个 Mac 的 zip（保留 7 天）。它们和 Release 里的文件在同样的 runner 上、用同样的方法打包，不发布任何东西。
+- 在本仓GitHub Actions运行`Build Release Assets`，选择`main`分支并输入已审的`main`顶端完整提交SHA，完成后从该次运行的`Artifacts`下载本次要发布的安装包。
 - 一个能用的模型（DeepSeek API key 或账号）。测试里要填的密钥都用**假值**。
 - 想保留现有数据，先备份数据目录：Windows 是 `C:\Users\<用户名>\.dsh\`，macOS 是 `~/.dsh/`。最好用一台没有自己团队数据的机器或账户来测。
 
@@ -28,8 +28,8 @@ CI 按改动范围运行单元测试、浏览器测试、桌面打包与更新�
 |---|---|---|---|---|
 | 2.1 | `.tgz` | 插件 → 添加插件 → 填 `.tgz` 的完整路径（去掉引号）→ 安装 → 立即启用 | 装好；需要时提示重启 | |
 | 2.2 | `.tgz` 的路径 | 用系统「复制为路径 / 拷贝路径名」得到的路径直接填；路径里有空格、中文时也试一次 | 能装 | |
-| 2.3 | npm（发布后） | 填 `ds-bot`；再用「中国大陆镜像源」装一次 | 两种安装源都能装，版本是新版 | |
-| 2.4 | GitHub（发布后，需要 Git） | 填 `github:Fei-Craft/DS-Bot#v<版本>&path:/ds-bot` | 能装；没装 Git 时记下错误信息 | |
+| 2.3 | GitHub Release（发布后） | 从 `yqhuang2912/ds-bot-desktop` 下载 `ds-bot-<版本>.tgz`，在插件页填写文件路径 | 能安装本次发行的版本 | |
+| 2.4 | GitHub 标签（发布后，需要 Git） | 填 `github:yqhuang2912/ds-bot-desktop#v<版本>&path:/ds-bot` | 能装；没装 Git 时记下错误信息 | |
 | 2.5 | 命令行 | 应用菜单 → 管理 dsh 命令 → 安装；退出 Desktop；新开终端运行 `dsh --version`、`dsh plugin --profile desktop add <tgz 路径>` | 能装；重启 Desktop 后生效 | |
 | 2.6 | 重启 | 完全退出（Windows：托盘图标 → 退出；macOS：⌘Q）再打开 | 团队界面出现 | |
 | 2.7 | 恢复（可选） | 故意装坏一次，看恢复对话框里的「禁用第三方插件」 | 能回到普通 DSH | |
@@ -142,9 +142,11 @@ DSH Desktop 和桌面应用各做一遍。
 
 ## 12. 桌面应用（Windows）
 
-发布 Release 时不勾「Set as the latest release」。工作流的最后一个任务「Download table, checksums and Latest」等所有安装包都传完，最后一步才把它标为 Latest。工作流跑完后确认：Release 里有 `SHA256SUMS.txt` 和不带版本号的文件（如 `DS-Bot-win-x64.exe`），说明开头是「下载 / Download」表，Release 标着「Latest」。有任务失败时，在这次运行里重跑失败的任务（Re-run failed jobs）；不要手动标为 Latest，那样 Release 就没有校验和和下载表。
+在 `yqhuang2912/ds-bot-desktop` 的 `main` 上手动运行「Build Release Assets」，输入独立审查通过的完整提交 SHA。工作流提供安装包和插件包供下载。也可以用审查过的同一提交在目标平台运行 `npm --prefix app run dist` 构建所需平台。
 
-12.7 和 12.8 要等整个 Release 工作流跑完、Release 页上显示「Latest」之后再做：Windows 的自动更新只看标为 Latest 的 Release，在那之前它会一直说没有新版本。Release 里还要有安装包、它的 `.blockmap` 和 `latest.yml`。上一个发布版本没有安装包时，跳过这两项。
+把 `v<版本>` 标签指向该提交。在本仓库创建未公开的 Release，上传已实测的平台安装包、相应更新清单和 `SHA256SUMS.txt`，并在说明中列出实际提供的平台。若有插件包，一并上传。核对产物与 SHA-256 后公开稳定版并设为 Latest。
+
+12.7 和 12.8 均在 Release 页显示「Latest」后进行。Windows 更新需要该版本的安装包、`.blockmap` 和 `latest.yml`，也需要一个已经使用本仓库更新源的旧版安装包。首发可先使用隔离的本地更新源测试。
 
 | # | 步骤 | 期望 | 结果 |
 |---|---|---|---|
@@ -163,7 +165,7 @@ DSH Desktop 和桌面应用各做一遍。
 
 | # | 步骤 | 期望 | 结果 |
 |---|---|---|---|
-| 13.1 | 发布 Release，等工作流传完文件 | Release 里有 arm64 和 x64 两个 zip | |
+| 13.1 | 在yqhuang2912/ds-bot-desktop创建未公开的Release，上传已验证平台的安装包和SHA256SUMS.txt，核对标签对应提交与校验值后发布 | 发布页已公开该版本且标签指向目标提交，可下载安装包和SHA256SUMS.txt，文件校验值与清单相符 | |
 | 13.2 | 用 Safari 从 Release 页下载这台 Mac 的 zip（Safari 会自动解压），把 DS Bot 拖到「应用程序」，第一次打开 | Gatekeeper 拦下，不说「已损坏」；到「系统设置 → 隐私与安全性」点「仍要打开」后能打开 | |
 | 13.3 | 第一次打开：启动窗口出现（盘够时没有位置行）；有 DSH 团队时选复制；给一个 Bot 发消息 | 团队、对话、模型设置都在；收到回复；关于页写「随 DS Bot 应用一起更新。」 | |
 | 13.4 | 设置 → 通用 →「位置」：把总工作区换到另一个文件夹，给 Bot 发消息；再把数据位置换到一个空文件夹 | 总工作区换完，Bot 的下一轮在新文件夹里；数据复制完 App 自己重启，团队和对话都在，「位置」里是新的数据位置，旧文件夹还在 | |

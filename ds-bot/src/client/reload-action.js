@@ -7,6 +7,12 @@ import { t } from './i18n.js'
 
 const hostListeners = new Set()
 const reloadGuards = new Set()
+let sendsInFlight = 0
+
+export function holdReloadForSend() {
+  sendsInFlight += 1
+  return () => { sendsInFlight -= 1 }
+}
 
 export function registerReloadConfirmHost(listener) {
   if (typeof listener !== 'function') return () => {}
@@ -63,22 +69,29 @@ function performReload(reloadFn) {
  * @returns {'reloaded' | 'confirming' | 'cancelled' | 'blocked'}
  */
 export function requestWindowReload({ reload, onBlocked } = {}) {
-  if (!hasUnsentReloadRisk()) {
+  const complete = () => {
+    if (sendsInFlight > 0) {
+      onBlocked?.(t('Sending…'))
+      return 'blocked'
+    }
     performReload(reload)
     return 'reloaded'
+  }
+  if (sendsInFlight > 0) return complete()
+  if (!hasUnsentReloadRisk()) {
+    return complete()
   }
   const activeHost = Array.from(hostListeners).at(-1)
   if (activeHost) {
     activeHost({
-      confirm: () => performReload(reload),
+      confirm: complete,
     })
     return 'confirming'
   }
   const warning = t('Unsent attachments will be removed.')
   if (typeof globalThis.confirm === 'function') {
     if (globalThis.confirm(warning)) {
-      performReload(reload)
-      return 'reloaded'
+      return complete()
     }
     return 'cancelled'
   }

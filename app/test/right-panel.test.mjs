@@ -69,6 +69,7 @@ const entryCode = `
   export { createPluginRuntime } from './ui/src/plugin-runtime.js'
   export { createSlotRegistry, RIGHT_PANE_TAB_SLOT } from './ui/src/slots.js'
   export { createTeam } from './ui/src/team.js'
+  export { createTaskScope, isReadyEnvironment } from './ui/src/task-environment.js'
 `
 
 const { outputFiles } = await build({
@@ -248,6 +249,8 @@ const {
   createSlotRegistry,
   RIGHT_PANE_TAB_SLOT,
   createTeam,
+  createTaskScope,
+  isReadyEnvironment,
 } = mod.exports
 
 const makeHostEl = (tag) => {
@@ -368,6 +371,331 @@ test('parseDelimitedTable handles quoted commas, escaped quotes, empty records, 
   assert.equal(capped.truncatedRows, true)
 })
 
+test('task workspace calls pin task, connection, environment, and root and reject unavailable operations', async () => {
+  const calls = []
+  const scope = createTaskScope({
+    taskId: 'task-a', environmentId: 'environment-a', connection: 'staging', root: '/srv/project',
+    capabilities: { workspaceList: true, workspaceChanges: true, terminal: true }, terminalAllowed: false,
+  }, { request: async (endpoint, payload) => { calls.push([endpoint, payload]); return true } })
+  await scope.request('workspace-list', {
+    path: 'src', taskId: 'wrong', environmentId: 'wrong', connection: 'local',
+    sessionId: 'member-part', expectedRoot: '/tmp',
+  })
+  await scope.request('workspace-changes', { seq: 2, sessionId: 'member-part' })
+  await assert.rejects(scope.request('terminal-input', { id: 'id', data: 'input' }), { code: 'bot/refused' })
+  await assert.rejects(scope.request('workspace-open', { path: 'src' }), { code: 'bot/refused' })
+  assert.deepEqual(JSON.parse(JSON.stringify(calls)), [
+    ['workspace-list', { path: 'src', taskId: 'task-a', environmentId: 'environment-a', connection: 'staging', expectedRoot: '/srv/project' }],
+    ['workspace-changes', { seq: 2, sessionId: 'member-part', taskId: 'task-a', environmentId: 'environment-a', connection: 'staging', expectedRoot: '/srv/project' }],
+  ])
+})
+
+test('terminal and file readiness requires a confirmed, available workspace', () => {
+  const binding = { taskId: 'task-a', environmentId: 'restricted-version', connection: 'ssh-staging', root: '/srv/project' }
+  assert.equal(isReadyEnvironment({ taskId: binding.taskId, status: 'uninitialized' }), false)
+  assert.equal(isReadyEnvironment({ ...binding, status: 'planned', planId: 'candidate-plan' }), false)
+  assert.equal(isReadyEnvironment({ ...binding, status: 'offline', offlineReason: 'Connection unavailable' }), false)
+  assert.equal(isReadyEnvironment({ ...binding, status: 'ready' }), true)
+})
+
+test('an empty task terminal shows one creation control and opens a compact tab without a path row', async () => {
+  const root = '/projects/workspaces/product/release'
+  const environment = {
+    taskId: 'task-a', environmentId: 'env-a', connection: 'local', root,
+    capabilities: { terminal: true }, terminalAllowed: true,
+  }
+  const opened = []
+  const taskScope = createTaskScope(environment, {
+    request: async (endpoint, payload) => {
+      if (endpoint === 'terminal-list') return []
+      if (endpoint === 'terminal-shells') return { shells: [{ id: 'zsh', name: 'zsh' }] }
+      if (endpoint === 'terminal-open') {
+        opened.push(payload)
+        return { taskId: 'task-a', environmentId: 'env-a', id: 'term-a', cwd: root, title: 'release', pty: true }
+      }
+      return true
+    },
+  })
+  const view = mount(WorkspaceTerminal, { sessionId: 'task-a', taskScope, feed: createTeam().chat })
+  try {
+    view.render()
+    await tick()
+    const empty = view.render()
+    const createGroup = all(empty, node => node.props?.className === 'dsb-term-create')[0]
+    const actions = all(createGroup, node => node.type === 'button')
+    assert.deepEqual(actions.map(node => node.props['aria-label']), ['New terminal', 'Select shell'])
+    assert.equal(all(empty, node => node.props?.['aria-label'] === 'New terminal').length, 1)
+    assert.equal(textOf(actions[0]).trim(), 'New terminal')
+    assert.doesNotMatch(textOf(empty), /release/)
+    assert.equal(opened.length, 0)
+
+    actions[0].props.onClick()
+    await tick()
+    const running = view.render()
+    assert.equal(opened.length, 1)
+    assert.equal(opened[0].expectedRoot, root)
+    assert.equal(all(running, node => node.props?.className === 'dsb-term-cwd-bar').length, 0)
+    const [tab] = all(running, node => node.props?.role === 'tab')
+    assert.equal(tab.props['aria-selected'], true)
+    assert.equal(textOf(tab).trim(), 'Terminal')
+    assert.equal(tab.props.title, 'Terminal — Double-click to rename')
+  } finally {
+    view.unmount()
+  }
+})
+
+test('task terminal names never include generated or chosen directory names by default', async () => {
+  const projectName = 'Same task and directory name'
+  const root = `/projects/${projectName}`
+  for (const [connection, managed] of [
+    ['local', true], ['local', false], ['local', undefined],
+    ['ssh-staging', true], ['ssh-staging', false], ['ssh-staging', undefined],
+  ]) {
+    const owner = { taskId: 'task-a', environmentId: 'env-a' }
+    const shell = connection === 'local' ? 'zsh' : 'SSH'
+    const nestedTitle = connection === 'local' ? 'Terminal' : 'SSH'
+    const taskScope = { ...createTaskScope({
+      ...owner, connection, root, capabilities: { terminal: true }, terminalAllowed: true,
+    }, {
+      request: async endpoint => endpoint === 'terminal-list' ? [
+        { ...owner, id: 'first', cwd: root, title: projectName, shell },
+        { ...owner, id: 'second', cwd: root, title: projectName, shell, customTitle: false, exited: true, exitCode: 7 },
+        { ...owner, id: 'named', cwd: root, title: 'My existing title', customTitle: true },
+        { ...owner, id: 'nested', cwd: `${root}/nested`, title: 'nested', customTitle: false },
+      ] : { shells: [] },
+    }), managed, projectName, root }
+    const view = mount(WorkspaceTerminal, { sessionId: 'task-a', taskScope, feed: createTeam().chat })
+    const byClass = (tree, className) => all(tree, node => node.props?.className === className)
+    try {
+      view.render()
+      await tick()
+      const initial = view.render()
+      const tabs = all(initial, node => node.props?.role === 'tab')
+      const parts = (tab, name) => all(tab, node => node.props?.className === `dsb-term-tab-${name}`).map(textOf)
+      assert.deepEqual(tabs.map(tab => parts(tab, 'label')), [[shell], [shell], ['My existing title'], [nestedTitle]])
+      assert.deepEqual(tabs.map(tab => parts(tab, 'number')), [['#1'], ['#2'], [], connection === 'local' ? [] : ['#4']])
+      assert.equal(tabs[1].props.title, `${shell} #2 — Double-click to rename`)
+      assert.equal(tabs[2].props.title, 'My existing title — Double-click to rename')
+      assert.ok(tabs.every(tab => !tab.props.title.includes(projectName) && !textOf(tab).includes(projectName)))
+      assert.equal(byClass(initial, 'dsb-term-cwd-bar').length, 0)
+      for (const [index, value] of [[0, shell], [2, 'My existing title']]) {
+        tabs[index].props.onDoubleClick()
+        const [input] = byClass(view.render(), 'dsb-term-tab-edit')
+        assert.equal(input.props.value, value)
+        assert.equal(input.props['aria-label'], 'Rename terminal')
+        input.props.onKeyDown({ key: 'Escape', preventDefault() {} })
+        view.render()
+      }
+      tabs[1].props.onClick()
+      const exited = view.render()
+      assert.equal(byClass(exited, 'dsb-term-cwd').length, 0)
+      assert.equal(textOf(byClass(exited, 'dsb-term-exited-note')[0]), 'Process exited (7)')
+      tabs[3].props.onClick()
+      assert.equal(byClass(view.render(), 'dsb-term-cwd-bar').length, 0)
+    } finally {
+      view.unmount()
+    }
+  }
+})
+
+test('task PTYs acknowledge input in order while other terminals can receive input and close', async () => {
+  const owner = { taskId: 'input-test', environmentId: 'input-test-local', connection: 'local', root: '/project' }
+  const terminal = id => ({ ...owner, id, cwd: owner.root, title: id, pty: true })
+  const fixture = ['input-first', 'input-second'].map(terminal)
+  const pending = []
+  const taskScope = createTaskScope({ ...owner, capabilities: { terminal: true }, terminalAllowed: true }, {
+    request: async (endpoint, payload) => {
+      if (endpoint === 'terminal-list') return fixture
+      if (endpoint === 'terminal-open') {
+        const created = terminal('input-third')
+        fixture.push(created)
+        return created
+      }
+      if (endpoint === 'terminal-input') return new Promise((resolve, reject) => pending.push({ payload, resolve, reject }))
+      return true
+    },
+  })
+  const feed = createTeam().chat
+  const view = mount(WorkspaceTerminal, { sessionId: owner.taskId, taskScope, feed })
+  const rendered = async () => {
+    view.render()
+    await tick()
+    return view.render()
+  }
+  const tabs = tree => all(tree, node => node.props?.role === 'tab')
+  const received = () => pending.map(({ payload }) => [payload.id, payload.data])
+  sandbox.__xterms.length = 0
+  try {
+    tabs(await rendered())[0].props.onClick()
+    view.render()
+    const [first, second] = sandbox.__xterms
+    first.emitData('p')
+    first.emitData('rintf ')
+    first.emitData('fixed')
+    first.emitData('\r')
+    first.emitData('\x03')
+    assert.deepEqual(received(), [['input-first', 'p']])
+
+    tabs(view.render())[1].props.onClick()
+    view.render()
+    second.emitData('other terminal')
+    assert.deepEqual(received().at(-1), ['input-second', 'other terminal'])
+    const open = all(view.render(), node => node.props?.['aria-label'] === 'New terminal')[0]
+    open.props.onClick()
+    await rendered()
+    const third = sandbox.__xterms[2]
+    third.emitData('new terminal')
+    third.emitData('discard on close')
+    assert.deepEqual(received().at(-1), ['input-third', 'new terminal'])
+    const close = all(view.render(), node => node.props?.className === 'dsb-term-tab-x')[2]
+    close.props.onClick({ stopPropagation() {} })
+    pending[2].resolve(true)
+
+    pending[0].resolve(true)
+    pending[1].resolve(true)
+    await tick()
+    assert.deepEqual(received(), [
+      ['input-first', 'p'], ['input-second', 'other terminal'], ['input-third', 'new terminal'],
+      ['input-first', 'rintf fixed\r\x03'],
+    ])
+    assert.equal(pending[3].payload.environmentId, owner.environmentId)
+    assert.equal(pending[3].payload.expectedRoot, owner.root)
+    tabs(view.render())[0].props.onClick()
+    view.render()
+    first.emitData('discard after failure')
+    pending[3].reject(Object.assign(new Error('Disconnected'), { code: 'NETWORK' }))
+    await tick()
+    assert.equal(pending.length, 4)
+    first.emitData('fresh')
+    first.emitData('discard after exit')
+    feed.emit('terminal-exit', { ...owner, id: 'input-first', code: 0 })
+    first.emitData('ignore after exit')
+    pending[4].resolve(true)
+    await tick()
+    assert.deepEqual(received().slice(4), [['input-first', 'fresh']])
+  } finally {
+    for (const call of pending) call.resolve(true)
+    view.unmount()
+  }
+})
+
+test('returning to a task waits for its sent input and discards its unsent input', async () => {
+  const firstOwner = { taskId: 'return-first', environmentId: 'first-environment', connection: 'local', root: '/first' }
+  const otherOwner = { taskId: 'return-other', environmentId: 'other-environment', connection: 'staging', root: '/other' }
+  const id = 'input-return'
+  const pending = []
+  const mountTask = async owner => {
+    const taskScope = createTaskScope({ ...owner, capabilities: { terminal: true }, terminalAllowed: true }, {
+      request: async (endpoint, payload) => {
+        if (endpoint === 'terminal-list') return [{ ...owner, id, title: 'PTY', pty: true }]
+        if (endpoint === 'terminal-input') return new Promise(resolve => pending.push({ payload, resolve }))
+        return true
+      },
+    })
+    const view = mount(WorkspaceTerminal, { sessionId: owner.taskId, taskScope, feed: createTeam().chat })
+    view.render()
+    await tick()
+    view.render()
+    return { view, xterm: sandbox.__xterms.at(-1) }
+  }
+  const large = `${'x'.repeat(65535)}🙃z`
+  const first = await mountTask(firstOwner)
+  first.xterm.emitData('already sent')
+  first.xterm.emitData('discard on switch')
+  first.view.unmount()
+  const other = await mountTask(otherOwner)
+  other.xterm.emitData('other task')
+  other.view.unmount()
+  const back = await mountTask(firstOwner)
+  try {
+    back.xterm.emitData(large)
+    back.xterm.emitData('\x04')
+    assert.deepEqual(pending.map(value => value.payload.data), ['already sent', 'other task'])
+    pending[0].resolve(true)
+    await tick()
+    assert.equal(pending[2].payload.data, 'x'.repeat(65535))
+    pending[2].resolve(true)
+    await tick()
+    const replay = pending.slice(2).map(value => value.payload)
+    assert.deepEqual(replay.map(value => value.taskId), [firstOwner.taskId, firstOwner.taskId])
+    assert.equal(replay.map(value => value.data).join(''), `${large}\x04`)
+  } finally {
+    back.view.unmount()
+    for (const call of pending) call.resolve(true)
+  }
+})
+
+test('task terminal drops old open and foreign output, suppresses hidden input and relists the original task', async () => {
+  const requestLog = []
+  const terms = { alpha: [], beta: [] }
+  const pending = {}
+  const team = createTeam()
+  const env = taskId => ({
+    taskId, environmentId: `${taskId}-environment`, connection: taskId === 'alpha' ? 'local' : 'ssh-staging',
+    root: `/projects/${taskId}`, capabilities: { terminal: true }, terminalAllowed: true,
+  })
+  const item = (taskId, title) => ({ ...env(taskId), id: 'same-id', cwd: env(taskId).root, pty: true, title,
+    parts: [{ seq: 1, text: `${title} output` }], end: 1 })
+  const request = async (endpoint, payload) => {
+    requestLog.push([endpoint, payload])
+    if (endpoint === 'terminal-list') return terms[payload.taskId]
+    if (endpoint === 'terminal-open') return new Promise(resolve => { pending[payload.taskId] = resolve })
+    return { shells: [] }
+  }
+  const scopeA = createTaskScope(env('alpha'), { request })
+  const scopeB = createTaskScope(env('beta'), { request })
+  const alpha = mount(WorkspaceTerminal, { sessionId: 'alpha', taskScope: scopeA, feed: team.chat, autoOpenNonce: 1 })
+  let beta
+  let returnedAlpha
+  sandbox.__xterms.length = 0
+  try {
+    alpha.render()
+    await tick()
+    assert.equal(requestLog.filter(([endpoint]) => endpoint === 'terminal-open').length, 1)
+    alpha.unmount()
+
+    terms.beta = [item('alpha', 'foreign'), item('beta', 'Remote shell')]
+    beta = mount(WorkspaceTerminal, { sessionId: 'beta', taskScope: scopeB, feed: team.chat })
+    beta.render()
+    await tick()
+    const remote = beta.render()
+    assert.match(textOf(remote), /SSH/)
+    assert.doesNotMatch(textOf(remote), /Remote shell|foreign/)
+    assert.equal(sandbox.__xterms.length, 1)
+    const remoteTerminal = sandbox.__xterms[0]
+    const localTerm = item('alpha', 'Local shell')
+    terms.alpha = [localTerm]
+    pending.alpha(localTerm)
+    team.chat.emit('terminal', { ...localTerm, chunk: 'wrong task' })
+    team.chat.emit('terminal', { ...item('beta', 'Remote shell'), environmentId: 'old-env', chunk: 'wrong environment' })
+    await tick()
+    assert.equal(sandbox.__xterms.length, 1)
+    assert.equal(remoteTerminal.focused, 0)
+    assert.doesNotMatch(remoteTerminal.written.join(''), /wrong|Local shell/)
+    remoteTerminal.emitData('paste to beta')
+    beta.render({ ...beta.props, active: false })
+    remoteTerminal.emitData('hidden paste')
+    assert.deepEqual(JSON.parse(JSON.stringify(requestLog.filter(([endpoint]) => endpoint === 'terminal-input'))), [
+      ['terminal-input', { id: 'same-id', data: 'paste to beta', taskId: 'beta', environmentId: 'beta-environment',
+        connection: 'ssh-staging', expectedRoot: '/projects/beta' }],
+    ])
+    assert.equal(remoteTerminal.disposed, false)
+    beta.unmount()
+    beta = null
+
+    returnedAlpha = mount(WorkspaceTerminal, { sessionId: 'alpha', taskScope: scopeA, feed: team.chat })
+    returnedAlpha.render()
+    await tick()
+    const local = returnedAlpha.render()
+    assert.match(textOf(local), /Terminal/)
+    assert.doesNotMatch(textOf(local), /Local shell/)
+    assert.match(sandbox.__xterms[1].written.join(''), /Local shell output/)
+  } finally {
+    beta?.unmount()
+    returnedAlpha?.unmount()
+  }
+})
+
 test('parseAnsiSpans converts ANSI SGR colors, skips 256/RGB params, handles cursor edits/backspaces/erase sequences, and strips OSC sequences cleanly', () => {
   const raw = '\u001b]0;title\u0007\u001b[1;32mPASS\u001b[0m \u001b[38;5;31mplain\u001b[0m \u001b[38;2;1;2;31mrgb\u001b[0m \u001b[31mFAIL\u001b[39m\r\n%\r50%\r100%'
   const spans = plain(parseAnsiSpans(raw))
@@ -392,6 +720,31 @@ test('parseAnsiSpans converts ANSI SGR colors, skips 256/RGB params, handles cur
   // CSI CHA (G), DCH (P), and ICH (@) edit inside a line cleanly.
   assert.equal(text('abcdef\u001b[3G\u001b[2P'), 'abef')
   assert.equal(text('abef\u001b[3G\u001b[2@cd'), 'abcdef')
+})
+
+test('a task preview keeps document details and live refresh behind a disclosure', () => {
+  let toggles = 0
+  const preview = mount(FilePreview, {
+    tabbed: true, file: { kind: 'markdown', name: 'notes.md', path: 'team/notes.md', size: 24, text: '# Notes' },
+    autoRefresh: false, onToggleAutoRefresh: () => { toggles += 1 },
+  })
+  try {
+    const findButton = (tree, label) => all(tree, node => node.type === 'button' && node.props?.['aria-label'] === label)[0]
+    let tree = preview.render()
+    assert.equal(findButton(tree, 'File details').props['aria-expanded'], false)
+    assert.equal(findButton(tree, 'Auto-refresh'), undefined)
+    assert.doesNotMatch(textOf(tree), /team\/notes\.md/)
+    findButton(tree, 'File details').props.onClick()
+    tree = preview.render()
+    assert.equal(findButton(tree, 'File details').props['aria-expanded'], true)
+    assert.match(textOf(tree), /team\/notes\.md/)
+    findButton(tree, 'Auto-refresh').props.onClick()
+    assert.equal(toggles, 1)
+    findButton(tree, 'File details').props.onClick()
+    assert.equal(findButton(preview.render(), 'Auto-refresh'), undefined)
+  } finally {
+    preview.unmount()
+  }
 })
 
 test('FilePreview renders Markdown, CSV table, strictly sandboxed HTML, PDF (Office), and revokes Blob URLs', () => {
@@ -1178,6 +1531,19 @@ test('WorkspaceTerminal closes sub-tabs reliably on rapid/concurrent clicks, pre
     assert.equal(wheelPrevented, true)
     assert.equal(tabsEl.scrollLeft, 42)
 
+    tabsEl.getBoundingClientRect = () => ({ left: 0, right: tabsEl.clientWidth })
+    tabsEl.querySelector = () => ({
+      getBoundingClientRect: () => ({ left: 210 - tabsEl.scrollLeft, right: 300 - tabsEl.scrollLeft }),
+    })
+    const tabResize = resizeObservers.find(observer => observer.targets.includes(tabsEl))
+    assert.ok(tabResize)
+    tabResize.cb()
+    assert.equal(tabsEl.scrollLeft, 42)
+    tabsEl.clientWidth = 160
+    tabResize.cb()
+    assert.equal(tabsEl.scrollLeft, 140)
+    delete tabsEl.querySelector
+
     // `.dsb-term-tab-x` prevents mousedown focus/scroll-shift and reliably handles rapid back-to-back closes without stale closures.
     const closeBtns = all(tree, n => n.type === 'button' && n.props?.className === 'dsb-term-tab-x')
     assert.equal(closeBtns.length, 3)
@@ -1405,6 +1771,163 @@ test('FileTree watches workspace changes, refreshes without losing expansion/sel
     panel.unmount()
   }
   assert.equal(calls.some(([ep]) => ep === 'workspace-unwatch'), true, 'unmount cleans up workspace-unwatch')
+})
+
+test('file and folder action buttons use the same scoped menu as right-click', async () => {
+  const entries = [
+    { name: 'notes.txt', path: 'notes.txt', kind: 'file' },
+    { name: 'drafts', path: 'drafts', kind: 'dir' },
+  ]
+  for (const { connection, readOnly, workspaceRead, expected } of [
+    { connection: 'local', readOnly: false, workspaceRead: true, expected: ['Open', 'Show in folder', 'Open in default app', 'Copy path', 'Copy relative path'] },
+    { connection: 'local', readOnly: true, workspaceRead: true, expected: ['Open', 'Copy path', 'Copy relative path'] },
+    { connection: 'fixture-ssh', readOnly: false, workspaceRead: true, expected: ['Open', 'Copy path', 'Copy relative path'] },
+    { connection: 'fixture-ssh', readOnly: false, workspaceRead: false, expected: ['Copy path', 'Copy relative path'] },
+  ]) {
+    const calls = []
+    const scope = createTaskScope({
+      taskId: 'task-a', environmentId: 'env-a', root: '/repo', connection,
+      capabilities: { workspaceList: true, workspaceRead, workspaceOpen: true },
+    }, { request: async (endpoint, body) => {
+      calls.push([endpoint, body.path])
+      return { root: '/repo', entries }
+    } })
+    const team = createTeam()
+    const opened = []
+    team.actions.openFile = target => opened.push(target)
+    const panel = mount(WorkspacePaneBody, {
+      sessionId: 'task-a', panel: { tabs: ['files'], tab: 'files' }, team, taskScope: scope, readOnly,
+    })
+    try {
+      panel.render()
+      await tick()
+      let tree = panel.render()
+      const row = path => all(tree, node => node.props?.['data-tree-path'] === path)[0]
+      const more = name => all(tree, node => node.props?.['aria-label'] === `Actions: ${name}`)[0]
+      const labels = () => all(tree, node => node.props?.role === 'menu' && node.props['data-leaving'] === undefined)
+        .flatMap(menu => all(menu, node => node.props?.role === 'menuitem').map(node => textOf(node).trim()))
+      const at = { currentTarget: { getBoundingClientRect: () => ({ left: 20, bottom: 40 }) } }
+      more('notes.txt').props.onClick(at)
+      tree = panel.render()
+      assert.deepEqual(labels(), expected)
+      assert.equal(more('notes.txt').props['aria-expanded'], true)
+      assert.deepEqual(opened, [])
+      more('notes.txt').props.onClick(at)
+      tree = panel.render()
+      assert.deepEqual(labels(), [])
+      row('notes.txt').props.onContextMenu({ ...at, clientX: 20, clientY: 40, preventDefault() {}, stopPropagation() {} })
+      tree = panel.render()
+      assert.deepEqual(labels(), expected)
+      more('drafts').props.onClick(at)
+      tree = panel.render()
+      assert.equal(row('drafts').props['aria-expanded'], false)
+      assert.equal(labels()[0], 'Expand')
+      assert.deepEqual(calls, [['workspace-list', '']])
+      row('notes.txt').props.onClick?.()
+      assert.equal(opened.length, workspaceRead ? 1 : 0)
+    } finally {
+      panel.unmount()
+    }
+  }
+})
+
+test('retrying a failed task directory keeps its sibling and only lists that branch', async () => {
+  const calls = []
+  let failed = true
+  const scope = createTaskScope({
+    taskId: 'task-a', environmentId: 'env-a', root: '/repo', connection: 'fixture-ssh',
+    capabilities: { workspaceList: true, workspaceRead: true },
+  }, { request: async (endpoint, body) => {
+    calls.push([endpoint, body.path])
+    if (body.path === 'drafts' && failed) throw Object.assign(new Error('Fixture folder unavailable'), { code: 'bot/not-found' })
+    return { root: '/repo', entries: body.path === 'drafts'
+      ? [{ name: 'notes.md', path: 'drafts/notes.md', kind: 'file' }]
+      : [{ name: 'drafts', path: 'drafts', kind: 'dir' }, { name: 'sibling.txt', path: 'sibling.txt', kind: 'file' }] }
+  } })
+  const panel = mount(WorkspacePaneBody, {
+    sessionId: 'task-a', panel: { tabs: ['files'], tab: 'files' }, team: createTeam(), taskScope: scope,
+  })
+  try {
+    panel.render()
+    await tick()
+    let tree = panel.render()
+    const row = path => all(tree, node => node.props?.['data-tree-path'] === path)[0]
+    const branchError = () => all(tree, node => node.props?.['data-tree-error'] === 'drafts')[0]
+    row('drafts').props.onClick()
+    await tick()
+    tree = panel.render()
+    assert.match(textOf(branchError()), /Fixture folder unavailable/)
+    assert.equal(row('drafts').props['aria-expanded'], true)
+    assert.ok(row('sibling.txt'))
+    failed = false
+    all(branchError(), node => node.type === 'button')[0].props.onClick()
+    await tick()
+    tree = panel.render()
+    assert.equal(branchError(), undefined)
+    assert.equal(row('drafts').props['aria-expanded'], true)
+    assert.ok(row('drafts/notes.md'))
+    assert.ok(row('sibling.txt'))
+    assert.deepEqual(calls, [['workspace-list', ''], ['workspace-list', 'drafts'], ['workspace-list', 'drafts']])
+  } finally {
+    panel.unmount()
+  }
+})
+
+test('task file controls share the tree with the standard workspace and own filter, hidden files and refresh', async () => {
+  const calls = []
+  sandbox.__testCall = async (endpoint, body) => {
+    calls.push([endpoint, body])
+    if (endpoint === 'workspace-list') {
+      return { root: '/repo', rootName: 'repo', entries: [
+        { name: 'README.md', path: 'README.md', kind: 'file' },
+        ...(body.includeHidden ? [{ name: '.notes', path: '.notes', kind: 'file' }] : []),
+      ] }
+    }
+    if (endpoint === 'workspace-search') return { done: true, entries: [{ name: 'README.md', path: 'README.md', kind: 'file' }] }
+    if (endpoint === 'workspace-read') return { kind: 'text', name: 'README.md', path: body.path, text: '# Workspace' }
+    return {}
+  }
+  const team = createTeam()
+  const props = { sessionId: 'task-a', panel: { tabs: ['files'], tab: 'files' }, team }
+  const filters = []
+  let closed = 0
+  const fileControls = { includeHidden: false, filter: null, setFilter: value => filters.push(value), closeFilter: () => { closed += 1 } }
+  const view = mount(WorkspacePaneBody, { ...props, fileControls })
+  const searchFields = tree => all(tree, node => node.type === 'input' && node.props.type === 'search')
+  try {
+    view.render()
+    await tick()
+    let tree = view.render()
+    assert.match(textOf(tree), /README\.md/)
+    assert.doesNotMatch(textOf(tree), /\.notes|Show hidden/)
+    assert.equal(searchFields(tree).length, 0)
+
+    tree = view.render({ ...props, fileControls: { ...fileControls, includeHidden: true, filter: '' } })
+    searchFields(tree)[0].props.onChange({ target: { value: 'README' } })
+    assert.deepEqual(filters, ['README'])
+    await tick()
+    assert.match(textOf(view.render()), /\.notes/)
+
+    view.render({ ...props, fileControls: { ...fileControls, includeHidden: true, filter: 'README' } })
+    await tick()
+    assert.ok(calls.some(([endpoint, body]) => endpoint === 'workspace-search' && body.query === 'README' && body.includeHidden))
+    const callCount = calls.length
+    tree = view.render({ ...props, fileControls: { ...fileControls, includeHidden: true, filter: 'README', refreshNonce: 1 } })
+    assert.ok(calls.slice(callCount).some(([endpoint]) => endpoint === 'workspace-list'))
+    assert.ok(calls.slice(callCount).some(([endpoint]) => endpoint === 'workspace-search'))
+    assert.equal(searchFields(tree)[0].props.value, 'README')
+    all(tree, node => node.type === 'button' && node.props['aria-label'] === 'Close file filter')[0].props.onClick()
+    assert.equal(closed, 1)
+
+    const preview = { ...props, panel: { tabs: ['files', 'preview'], tab: 'preview', file: 'README.md' } }
+    view.render({ ...preview, fileControls: { ...fileControls, refreshNonce: 1 } })
+    await tick()
+    const previewCalls = calls.length
+    view.render({ ...preview, fileControls: { ...fileControls, refreshNonce: 2 } })
+    assert.deepEqual(calls.slice(previewCalls).filter(([endpoint]) => endpoint === 'workspace-read').map(([, body]) => body.path), ['README.md'])
+  } finally {
+    view.unmount()
+  }
 })
 
 test('FilePreview renders SpreadsheetPreview with sheet tabs, merges, formula bar, numeric cells, and truncation notices', () => {

@@ -28,6 +28,8 @@ import { useDshSettingsBridge } from './engine-settings-bridge.js'
 import { getAppLocale } from './locale.js'
 import { pluginRuntime, usePluginPage } from './plugin-runtime.js'
 import { WorkspacePaneBody, buildWorkspacePluginMenuItems, buildWorkspaceTabs } from './right-panel.js'
+import { useTaskEnvironment } from './task-environment.js'
+import { TaskWorkbench } from './task-workbench.js'
 import { ShortcutsDialog, matchGlobalShortcut, resolveActiveModal, setLiveShortcutContext } from './shortcuts.js'
 import { SidebarFooterActions, SidebarMainPanel, SidebarSlotRows, useSidebarPanel } from './sidebar-slots.js'
 import { SHORTCUT_BY_ID, isCommandAvailable, isShortcutRecording, shortcutsStore, visibleClassicSessions, visibleSidebarTargets } from '../../../ds-bot/src/client/shortcuts-model.js'
@@ -293,12 +295,17 @@ export function App() {
       void actions.refreshLocale?.()
     })
   }, [actions])
+  const taskWorkbench = useRef(null)
+  const onWorkspaceSettingsSaved = useCallback((requestKey, profile) => {
+    taskWorkbench.current?.settingsSaved(requestKey, profile)
+  }, [])
   const dshBridge = useDshSettingsBridge(slots, {
+    onWorkspaceSettingsSaved,
     readOnly,
     surfaceMode,
     localeVersion,
     onRestoredSession: () => actions.refreshClassicSessions?.(),
-    onStartPresetCreator: () => actions.startPresetCreator?.(),
+    onStartPresetCreator: surfaceMode === 'agent' ? actions.startPresetCreator : undefined,
   })
   const isNarrow = useNarrowViewport()
   const [drawerOpen, setDrawerOpen] = useState(false)
@@ -314,9 +321,12 @@ export function App() {
   const drawerOpenRef = useRef(drawerOpen)
   drawerOpenRef.current = drawerOpen
   const mobileMenuRef = useRef(null)
+  const classicSidebarRef = useRef(null)
+  const keepDrawerFocusRef = useRef(false)
   const restoreMobileMenuFocusRef = useRef(false)
-  const openDrawer = useCallback(() => {
+  const openDrawer = useCallback(({ keepFocus = false } = {}) => {
     drawerOpenRef.current = true
+    keepDrawerFocusRef.current = keepFocus
     restoreMobileMenuFocusRef.current = false
     setDrawerOpen(true)
   }, [])
@@ -326,7 +336,7 @@ export function App() {
       return
     }
     drawerOpenRef.current = false
-    restoreMobileMenuFocusRef.current = restoreFocus
+    restoreMobileMenuFocusRef.current = restoreFocus || Boolean(document.activeElement?.closest?.('.dsb-side,.bt-leftcol'))
     setDrawerOpen(false)
   }, [])
   const renderPluginRows = wide => h(SidebarSlotRows, {
@@ -341,11 +351,22 @@ export function App() {
   useEffect(() => { closeDrawer() }, [shown, surfaceMode, closeDrawer])
   useEffect(() => { if (!isNarrow) closeDrawer() }, [isNarrow, closeDrawer])
   useLayoutEffect(() => {
-    if (!isNarrow || drawerOpen || !restoreMobileMenuFocusRef.current) return
+    if (!isNarrow) return
+    if (drawerOpen) {
+      if (keepDrawerFocusRef.current) return
+      const sidebar = classicSidebarRef.current ?? document.querySelector('.bt-leftcol[data-left=drawer]')
+      if (!sidebar || sidebar.contains(document.activeElement)) return
+      const buttons = Array.from(sidebar.querySelectorAll('button:not(:disabled)'))
+      const target = buttons.find(button => button.matches('.bt-side-collapse,.dsb-classic-collapse') && button.getClientRects().length)
+        ?? buttons.find(button => button.getClientRects().length)
+      target?.focus({ preventScroll: true })
+      return
+    }
+    if (!restoreMobileMenuFocusRef.current) return
     restoreMobileMenuFocusRef.current = false
     const active = typeof document !== 'undefined' ? document.activeElement : null
     if (!active || active === document.body || active === document.documentElement || active.closest?.('.dsb-side,.bt-leftcol')) {
-      mobileMenuRef.current?.focus?.()
+      mobileMenuRef.current?.focus({ preventScroll: true })
     }
   }, [isNarrow, drawerOpen])
   useEscape(() => closeDrawer({ restoreFocus: true }), drawerOpen, { priority: ESCAPE_PRIORITY.DRAWER })
@@ -374,11 +395,11 @@ export function App() {
     openSession: (...args) => { closeSidebarPanel(); closeDrawer(); return actions.openSession?.(...args) },
     openAgent: (...args) => { closeSidebarPanel(); closeDrawer(); return actions.openAgent?.(...args) },
     openAgentSession: (...args) => { closeSidebarPanel(); closeDrawer(); return actions.openAgentSession?.(...args) },
-    newAgentSession: (...args) => { closeSidebarPanel(); closeDrawer(); return actions.newAgentSession?.(...args) },
+    newAgentSession: undefined,
     openInbox: (...args) => { closeDrawer(); return actions.openInbox?.(...args) },
     openSettings: (...args) => { closeDrawer(); return actions.openSettings(...args) },
     selectPanel: (...args) => { closeDrawer(); return actions.selectPanel(...args) },
-    openNewChat: (...args) => { closeDrawer(); return actions.openNewChat(...args) },
+    openNewTask: (...args) => { closeDrawer(); return actions.openNewTask(...args) },
     openPalette: (...args) => { closeDrawer(); return actions.openPalette(...args) },
   }), [actions, isNarrow, openDrawer, closeDrawer, closeSidebarPanel])
   const classicSidebarActions = useMemo(() => ({
@@ -530,18 +551,19 @@ export function App() {
       return
     }
     if (hit === 'new-chat') {
-      if (isSettingsOpen) actions.closeSettings()
       if (mode === 'agent') {
+        if (isSettingsOpen) actions.closeSettings()
         void Promise.resolve(actions.createClassicSession?.()).catch(error => actions.reportError?.(error, 'agent-session'))
-      } else {
-        actions.openNewChat('new')
+      } else if (!rosterSnap.readOnly) {
+        closeDrawer()
+        actions.openNewTask()
       }
       return
     }
     if (hit === 'sidebar') {
       if (isNarrowRef.current) {
         if (drawerOpenRef.current) closeDrawer({ restoreFocus: true })
-        else openDrawer()
+        else openDrawer({ keepFocus: Boolean(document.activeElement?.closest?.('[data-bt-composer-input]')) })
       } else actions.toggleSidebar()
       return
     }
@@ -578,11 +600,18 @@ export function App() {
       return
     }
     if (hit === 'right-panel') {
+      const room = mode === 'bot' ? rosterSnap.roomsById?.[shownId] : null
       if (uiSnap.details) actions.closePanel()
+      else if (room?.taskGroup === true) taskWorkbench.current?.toggleRightPane()
       else actions.toggleRightPanel?.()
       return
     }
     if (hit === 'terminal') {
+      const room = mode === 'bot' ? rosterSnap.roomsById?.[shownId] : null
+      if (room?.taskGroup === true) {
+        taskWorkbench.current?.toggleTerminal()
+        return
+      }
       if (uiSnap.details && uiSnap.view === 'workspace' && uiSnap.rightPanel?.tab === 'terminal') {
         setTerminalFocusNonce(0)
         actions.closePanel()
@@ -676,7 +705,7 @@ export function App() {
         focusComposerSoon()
       }
     }
-  }, [team, actions, closeSidebarPanel])
+  }, [team, actions, closeDrawer, closeSidebarPanel])
 
   // Priority follows actual modal z-index stacking (75 shortcuts > 70 palette/groupSearch > 66 releaseNotes > 61 memory > 60 settings > dialogs > inbox).
   const activeModalOf = useCallback(resolveActiveModal, [])
@@ -743,6 +772,15 @@ export function App() {
   const bots = hooks.useRoster(value => value.bots)
   // The open chat's own background, over the team's.
   const chat = hooks.useRoster(value => (shown ? value.byId?.[shown] ?? value.roomsById?.[shown] : undefined))
+  const taskRoom = !inClassicMode && chat?.taskGroup === true ? chat : null
+  const taskPanel = hooks.useUi(value => taskRoom ? value.taskPanels?.[taskRoom.id] : undefined)
+  const connectionStatus = hooks.useConnection(value => value.status)
+  const taskEnvironment = useTaskEnvironment(taskRoom, team.chat, connectionStatus)
+  const terminalSelections = useRef(new Map())
+  useLayoutEffect(() => {
+    actions.setTaskWorkspaceScope(taskRoom?.id, taskEnvironment.scope)
+    return () => actions.setTaskWorkspaceScope(null, null)
+  }, [actions, taskRoom?.id, taskEnvironment.scope])
   const shownAgent = hooks.useRoster((value) => {
     if (!shown || value.byId?.[shown] || value.roomsById?.[shown]) return undefined
     const agentId = value.agentOf?.[shown]
@@ -831,6 +869,31 @@ export function App() {
   useLayoutEffect(() => {
     chatKeyRef.current = nextChatKeyState
   }, [nextChatKeyState.shown, nextChatKeyState.chatId, nextChatKeyState.key])
+  const conversation = shown ? h(Fragment, { key: chatKey },
+    h('div', { className: shownAgent ? 'dsb-head dsb-head-classic' : 'dsb-head' },
+      shownAgent
+        ? h(ClassicHeader, {
+          sessionId: shown,
+          agent: shownAgent,
+          useSessions: hooks.useSessions,
+          useSessionStatus: hooks.useSessionStatus,
+          useUi: hooks.useUi,
+          actions,
+          readOnly,
+          sidebarWide: isNarrow ? drawerOpen : !classicHidden,
+        })
+        : h(HeaderPill, { ...views, sessionId: shown, useSession: team.sessionHook(shown), PendingLearning, taskGroupCollaboration: true, dockOwnsForegroundApprovals: !viewingSubagent })),
+    h(Chat, {
+      key: chatKey, sessionId: shown, team, classic: Boolean(shownAgent),
+      workspaceUnavailable: Boolean(taskRoom && !taskEnvironment.scope),
+      workspaceUninitialized: taskEnvironment.environment?.status === 'uninitialized', onViewingSubagentChange: setViewingSubagent,
+    }))
+    : (inClassicMode
+      ? h('div', { className: 'dsb-classic-none' }, h(AgentEmptyHero, { actions, readOnly, noSession: true }))
+      : (rosterReady ? h('div', { className: 'bt-empty' },
+          h('div', { className: 'dsb-bot-empty' },
+            t('Choose a task'),
+            readOnly ? null : h('button', { type: 'button', className: 'bt-soft', 'aria-haspopup': 'dialog', onClick: () => actions.openNewTask() }, t('New task')))) : null))
   return h('div', {
     className: 'dsb-frame',
     style: { '--dsb-side-w': sideWidthCss },
@@ -838,13 +901,13 @@ export function App() {
     'data-drawer-open': drawerOpen ? '' : undefined,
     'data-surface': surfaceMode,
   },
-  drawerOpen ? h('div', { className: 'dsb-drawer-scrim', 'aria-hidden': true, onClick: () => closeDrawer({ restoreFocus: true }) }) : null,
+  isNarrow ? h('div', { className: 'dsb-drawer-scrim', 'aria-hidden': true, 'data-leaving': !drawerOpen || undefined, onClick: () => closeDrawer({ restoreFocus: true }) }) : null,
   inClassicMode
     ? h(Fragment, null,
       isNarrow ? null : h(ClassicTitleToggle, { hidden: classicHidden, onToggle: () => actions.toggleLeftHidden() }),
       classicHidden
         ? null
-        : h('aside', { className: 'dsb-side' },
+        : h('aside', { ref: classicSidebarRef, className: 'dsb-side', inert: isNarrow && !drawerOpen },
           h('div', { className: 'dsb-band' }),
           h('div', { className: 'dsb-side-list' },
             h(ClassicSidebar, { ...views, actions: classicSidebarActions, wide: true, pluginRows: renderPluginRows(true) })),
@@ -861,6 +924,8 @@ export function App() {
     : h(TeamSidebar, {
       ...views,
       autoSelect: false,
+      taskRoomsOnly: true,
+      selectedRoomId: chat?.taskGroup === true ? chat.id : null,
       useUi: useTeamUi,
       actions: teamSidebarActions,
       useFrame: useOwnFrame,
@@ -874,33 +939,21 @@ export function App() {
   h('main', { className: 'dsb-main', 'data-bt-center': '', 'data-classic': shownAgent ? '' : undefined },
     h('div', { className: 'dsb-band' }),
     h(ConnectionBanner, { useConnection: hooks.useConnection, onReconnect: actions.reconnectFeed }),
-    isNarrow && !drawerOpen ? h('button', {
+    isNarrow ? h('button', {
       ref: mobileMenuRef,
-      type: 'button', className: 'dsb-mobile-menu', 'aria-label': t('Expand sidebar'), 'aria-expanded': false,
+      type: 'button', className: 'dsb-mobile-menu', 'aria-label': t('Expand sidebar'), 'aria-expanded': drawerOpen, inert: drawerOpen,
       onClick: openDrawer,
     }, h(SidebarIcon)) : null,
     sidebarPanel ? h(SidebarMainPanel, { entry: sidebarPanel, onClose: closeSidebarPanel }) : null,
     h('div', { className: 'dsb-conversation-seat', hidden: sidebarPanelOpen },
-    shown ? h(Fragment, { key: chatKey },
-      h('div', { className: shownAgent ? 'dsb-head dsb-head-classic' : 'dsb-head' },
-        shownAgent
-          ? h(ClassicHeader, {
-            sessionId: shown,
-            agent: shownAgent,
-            useSessions: hooks.useSessions,
-            useSessionStatus: hooks.useSessionStatus,
-            useUi: hooks.useUi,
-            actions,
-            readOnly,
-            sidebarWide: isNarrow ? drawerOpen : !classicHidden,
-          })
-          : h(HeaderPill, { ...views, sessionId: shown, useSession: team.sessionHook(shown), PendingLearning, taskGroupCollaboration: true, dockOwnsForegroundApprovals: !viewingSubagent })),
-      h(Chat, { key: chatKey, sessionId: shown, team, classic: Boolean(shownAgent), onViewingSubagentChange: setViewingSubagent }))
-      : (inClassicMode
-        ? h('div', { className: 'dsb-classic-none' }, h(AgentEmptyHero, { actions, readOnly, noSession: true }))
-        : (rosterReady ? h('div', { className: 'bt-empty' }, t('Choose a Bot or a group')) : null)))),
+      taskRoom ? h(TaskWorkbench, {
+        ref: taskWorkbench, key: taskRoom.id, taskId: taskRoom.id,
+        managedWorkspacePaths: taskRoom.managedWorkspacePaths,
+        panel: taskPanel, target: taskEnvironment, team, readOnly,
+        online: connectionStatus === 'connected', terminalSelections,
+      }, conversation) : conversation)),
   h(Contain, { onError: closeOverlays },
-    h(Overlays, { ...views, useFrame: useOwnFrame, useSidebarPref: useOwnSidebarPref, workspace, dsh: dshBridge }),
+    h(Overlays, { ...views, actions: teamSidebarActions, useFrame: useOwnFrame, useSidebarPref: useOwnSidebarPref, workspace, dsh: dshBridge }),
     h(DeepSeekSignIn, views),
     h(ShortcutsDialog, {
       open: shortcutsOpen,

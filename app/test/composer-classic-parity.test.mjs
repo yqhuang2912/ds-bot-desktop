@@ -83,6 +83,8 @@ const entryCode = `
   export { activeComposerTrigger, applyTriggerText, formatClassicFileMention, buildComposerMenuItems, ComposerMenu } from './ui/src/composer-menus.js'
   export { createSlotRegistry, TOOL_VIEW_SLOT } from './ui/src/slots.js'
   export { forgetKeptFiles } from '../ds-bot/src/client/draft-keep.js'
+  export { requestWindowReload } from '../ds-bot/src/client/reload-action.js'
+  export { TASK_SEND_CHANGED } from '../ds-bot/src/shared/task-send.js'
   export { STORAGE } from '../ds-bot/src/client/storage.js'
 `
 
@@ -1035,6 +1037,14 @@ test('DesktopQueueDock uses shared presenter defaults, supports cross-chat Withd
     head.props.onClick()
     tree = inst.render()
 
+    all(tree, n => n.type === 'button' && n.props?.['aria-label'] === 'Delete queued message')[0].props.onClick()
+    tree = inst.render()
+    assert.equal(queueCalls.length, 0, 'arming delete keeps the queued message intact')
+    assert.equal(all(tree, n => n.type === 'button' && n.props?.['aria-label'] === 'Click again to delete').length, 1)
+    all(tree, n => n.type === 'button' && n.props?.['aria-label'] === 'Cancel')[0].props.onClick()
+    tree = inst.render()
+    assert.equal(all(tree, n => n.type === 'button' && n.props?.['aria-label'] === 'Click again to delete').length, 0)
+
     // Start typing in composer, then click Withdraw on q1 -> merges withdrawn text without clobbering typed draft.
     ta().props.onChange({ target: { value: 'already typing', selectionStart: 14 } })
     tree = inst.render()
@@ -1074,7 +1084,9 @@ test('DesktopQueueDock uses shared presenter defaults, supports cross-chat Withd
     all(tree, n => n.type === 'button' && n.props?.className === 'dsb-send')[0].props.onClick()
     tree = inst.render()
     assert.equal(all(tree, n => n.props?.className === 'dsb-pending').length, 0, 'running send does not flash in transcript PendingUserRows')
-    assert.equal(all(tree, n => String(n.props?.className ?? '').includes('bt-queue-pending')).length, 1, 'running send renders as pending row inside QueueDock')
+    const optimisticRows = all(tree, n => String(n.props?.className ?? '').includes('bt-queue-pending'))
+    assert.equal(optimisticRows.length, 1, 'running send renders as pending row inside QueueDock')
+    assert.equal(all(optimisticRows[0], n => n.type === 'button').length, 0)
 
     // Sending a second identical message (`queued second`) while `q2` (`queued second`) is ALREADY in `queues`
     // must keep the second `Sending…` pending row across unrelated queue updates until a brand-new row ID arrives!
@@ -1124,6 +1136,144 @@ test('DesktopQueueDock uses shared presenter defaults, supports cross-chat Withd
     assert.ok(ta().props.value.includes('queued second'), 'withdrawn text merged into originating b1 draft')
   } finally {
     inst.unmount()
+  }
+})
+
+test('a rejected task draft reopens once after the product reload action', async () => {
+  storageMap.clear()
+  const freshBundle = () => {
+    const fresh = { ...sandbox, module: { exports: {} } }
+    fresh.globalThis = fresh
+    runInNewContext(outputFiles[0].text, fresh)
+    return fresh.module.exports
+  }
+  const original = '  Unsent text-only task draft\n'
+  const attempts = []
+  let finish
+  const room = { id: 'reload-task', name: 'Reload task', taskGroup: true, members: ['b1'], admin: 'b1' }
+  const team = makeTeam({
+    roster: { roomsById: { [room.id]: room } },
+    actions: {
+      captureTaskSend: () => ({ taskId: room.id, environmentId: 'local' }),
+      send: async (sessionId, text) => {
+        attempts.push({ sessionId, text })
+        return new Promise((resolve, reject) => { finish = { resolve, reject } })
+      },
+    },
+  })
+  const props = { sessionId: room.id, team }
+  const unavailable = { ...props, workspaceUnavailable: true }
+  const input = tree => all(tree, node => node.type === 'textarea' && node.props?.['data-bt-composer-input'] === '')[0]
+  const button = (tree, label) => all(tree, node => node.type === 'button' && node.props?.['aria-label'] === label)[0]
+  let exports = freshBundle()
+  let inst = mount(exports.Chat, props)
+  const fill = (value, view = props) => {
+    input(inst.render(view)).props.onChange({ target: { value, selectionStart: value.length } })
+    return inst.render(view)
+  }
+  const reopen = (view) => {
+    let reloaded = false
+    assert.equal(exports.requestWindowReload({ reload: () => { reloaded = true } }), 'reloaded')
+    assert.equal(reloaded, true)
+    inst.unmount()
+    exports = freshBundle()
+    inst = mount(exports.Chat, view)
+    inst.render()
+    return inst.render()
+  }
+  try {
+    button(fill(original), 'Send message').props.onClick()
+    await tick()
+    finish.reject(Object.assign(new Error('Environment changed'), { code: mod.TASK_SEND_CHANGED }))
+    await tick()
+    assert.ok(button(inst.render(unavailable), 'Restore failed message to input'))
+    let tree = reopen(unavailable)
+    assert.equal(input(tree).props.value, original)
+    assert.equal(button(tree, 'Restore failed message to input'), undefined)
+    assert.ok(button(tree, 'Send message').props.disabled)
+    assert.deepEqual(attempts, [{ sessionId: room.id, text: original.trim() }])
+    assert.equal(input(reopen(unavailable)).props.value, original)
+
+    button(inst.render(props), 'Send message').props.onClick()
+    await tick()
+    assert.equal(exports.requestWindowReload({ reload: () => assert.fail('a send is still in flight') }), 'blocked')
+    finish.resolve()
+    await tick()
+    assert.equal(input(reopen(props)).props.value, '')
+
+    button(fill('Rejected after leaving the task'), 'Send message').props.onClick()
+    await tick()
+    const elsewhere = { sessionId: 'b2', team }
+    fill('Other room draft', elsewhere)
+    fill('Newer task draft')
+    finish.reject(Object.assign(new Error('Environment changed again'), { code: mod.TASK_SEND_CHANGED }))
+    await tick()
+    tree = reopen(unavailable)
+    assert.equal(input(tree).props.value, 'Newer task draft')
+    assert.equal(button(tree, 'Retry send'), undefined)
+    assert.equal(button(tree, 'Restore failed message to input').props.disabled, false)
+    inst.render(elsewhere)
+    assert.equal(input(inst.render(elsewhere)).props.value, 'Other room draft')
+    inst.render(unavailable)
+    tree = inst.render(unavailable)
+    button(tree, 'Discard').props.onClick()
+    tree = inst.render(unavailable)
+    all(tree, node => node.type === 'button' && textOf(node) === 'Discard')[0].props.onClick()
+    tree = reopen(unavailable)
+    assert.equal(input(tree).props.value, 'Newer task draft')
+    assert.equal(button(tree, 'Restore failed message to input'), undefined)
+    assert.equal(attempts.length, 3)
+  } finally {
+    inst.unmount()
+    exports.clearFailedSends()
+    storageMap.clear()
+  }
+})
+
+test('a queued retry checks the original task environment before dispatch', async () => {
+  storageMap.clear()
+  mod.clearFailedSends()
+  let owner = { taskId: 'task-id', environmentId: 'local' }
+  let rejectSend
+  const sent = []
+  const team = makeTeam({
+    actions: {
+      captureTaskSend: () => owner,
+      send: async (_sessionId, text) => {
+        sent.push(text)
+        return new Promise((_resolve, reject) => { rejectSend = reject })
+      },
+    },
+  })
+  const inst = mount(mod.Chat, { sessionId: 'b1', team })
+  let tree
+  const input = () => all(tree, node => node.type === 'textarea' && node.props?.['data-bt-composer-input'] === '')[0]
+  const button = label => all(tree, node => node.type === 'button' && node.props?.['aria-label'] === label)[0]
+  const fill = value => {
+    input().props.onChange({ target: { value, selectionStart: value.length } })
+    tree = inst.render()
+  }
+  try {
+    tree = inst.render()
+    fill('Original task message')
+    button('Send message').props.onClick()
+    await tick()
+    tree = inst.render()
+    fill('New draft')
+    rejectSend(new Error('Temporary send failure'))
+    await tick()
+    tree = inst.render()
+    owner = { ...owner, environmentId: 'remote' }
+    button('Retry send').props.onClick()
+    await tick()
+    tree = inst.render()
+    assert.deepEqual(sent, ['Original task message'])
+    assert.equal(input().props.value, 'New draft')
+    assert.equal(button('Retry send'), undefined)
+    assert.ok(button('Restore failed message to input'))
+  } finally {
+    inst.unmount()
+    mod.clearFailedSends()
   }
 })
 

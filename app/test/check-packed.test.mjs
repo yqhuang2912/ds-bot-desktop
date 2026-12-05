@@ -14,13 +14,19 @@ const chatSource = source.slice(source.indexOf('async function chat(cdp)'), sour
 //   composing an IME owns the key, so the press sends nothing
 //   busy      the first press disables the send button while sending
 // mode: 'contenteditable' (DSH legacy) or 'textarea' (DS Bot own-frontend composer).
-async function runChat(delivery, mode = 'textarea') {
+async function runChat(delivery, mode = 'textarea', profile = 'bound') {
   let now = 0
   let reply = ''
   let presses = 0
   let clicks = 0
   let focused = delivery !== 'unfocused'
   const keys = []
+  const creations = []
+  const selections = []
+  let route = 'empty'
+  const mockRef = 'deepseek-official/mock'
+  let model = profile === 'bound' ? mockRef : null
+  const bots = profile === 'empty' ? [] : [{ id: 'chief', model }]
   const timers = []
   const listeners = new Map()
   const button = { disabled: true, getAttribute: () => 'Send message' }
@@ -40,16 +46,48 @@ async function runChat(delivery, mode = 'textarea') {
       parentElement: { querySelector: () => button },
     }
   const control = { click() {} }
+  const controls = [
+    ['.dsb-bot-empty button', 'empty', 'need-team'],
+    ['.bt-task-foot button:last-child', 'need-team', 'team'],
+    ['[data-tour="new-bot"]', 'team', 'create'],
+    ['.bt-create-inline .bt-model-trigger', 'create', 'model'],
+    [`.bt-model-menu [aria-description="${mockRef}"]`, 'model', 'create', () => selections.push(mockRef)],
+    ['.bt-create-inline .bt-create-go', 'create', 'edit', () => {
+      assert.deepEqual(selections, [mockRef])
+      const bot = { id: 'smoke', model: selections[0] }
+      bots.push(bot)
+      creations.push(bot)
+    }],
+    ['.bt-settings-close', 'edit', 'empty'],
+    ['.bt-side-actions button:last-child', 'empty', 'search'],
+    [`.bt-palette [role=option][data-flip="${profile === 'empty' ? 'smoke' : 'chief'}"]`, 'search', 'chat'],
+    [`.bt-model-chip[aria-label][data-model-ref="${mockRef}"]`, 'chat', 'chat', () => {
+      model = mockRef
+      selections.push(model)
+    }],
+  ]
   const document = {
     activeElement: field, visibilityState: 'visible', hasFocus: () => focused,
     elementFromPoint: () => field,
-    body: { get innerText() { return '先让团队帮你做哪块 ' + (mode === 'textarea' ? '' : field.innerText) + ' ' + reply } },
-    querySelector: selector => selector === '[role=listbox]' ? null : control,
+    body: { get innerText() { return (profile === 'empty' ? 'Where should I start?' : model ? '先让团队帮你做哪块' : '') + ' ' + (mode === 'textarea' ? '' : field.innerText) + ' ' + reply } },
+    querySelector(selector) {
+      const step = controls.find(([target]) => target === selector)
+      if (!step) return selector === '[role=listbox]' ? null : control
+      const [, from, to, action] = step
+      return route === from ? { click() { route = to; action?.() } } : null
+    },
     querySelectorAll: selector => selector === '[role=dialog] button' ? [] : [field],
   }
   const page = createContext({
     document, performance: { now: () => now }, setTimeout: callback => timers.push(callback),
-    fetch: async () => ({ json: async () => ({ value: { mainBotId: 'chief' } }) }),
+    fetch: async (_url, { body }) => {
+      assert.equal(JSON.parse(body).endpoint, 'state')
+      return { json: async () => ({ value: {
+        bots,
+        mainBotId: profile === 'empty' ? null : 'chief',
+        models: [{ ref: 'other/real', provider: 'other', needsKey: false }, { ref: mockRef, provider: 'deepseek-official', needsKey: false }],
+      } }) }
+    },
     addEventListener: (type, listener) => listeners.set(type, listener),
     innerWidth: 1280, innerHeight: 800, outerWidth: 1280, outerHeight: 800,
     screen: { width: 1280, height: 800 }, devicePixelRatio: 1,
@@ -97,14 +135,30 @@ async function runChat(delivery, mode = 'textarea') {
     for (const callback of timers.splice(0)) callback()
     return {}
   } }).then(() => undefined, error => error)
-  return { error, keys, presses, clicks, trace: page.__packedEnter }
+  return { error, keys, presses, clicks, creations, selections, trace: page.__packedEnter }
 }
 
 test('even when bare JS focus already reports true, chat clicks the composer once through the input pipeline and sends on Enter', async () => {
-  const { error, keys, presses, clicks } = await runChat('sent')
+  const { error, keys, presses, clicks, creations } = await runChat('sent')
   assert.equal(error, undefined)
   assert.equal(clicks, 1)
   assert.deepEqual(keys.map(key => key.type), ['keyDown', 'keyUp'])
+  assert.equal(presses, 1)
+  assert.deepEqual(creations, [])
+})
+
+test('an empty team creates one smoke Bot with the mock model before sending', async () => {
+  const { error, presses, creations } = await runChat('sent', 'textarea', 'empty')
+  assert.equal(error, undefined)
+  assert.deepEqual(creations, [{ id: 'smoke', model: 'deepseek-official/mock' }])
+  assert.equal(presses, 1)
+})
+
+test('an existing unbound Main Bot picks the mock model in its chat before sending', async () => {
+  const { error, presses, creations, selections } = await runChat('sent', 'textarea', 'unbound')
+  assert.equal(error, undefined)
+  assert.deepEqual(creations, [])
+  assert.deepEqual(selections, ['deepseek-official/mock'])
   assert.equal(presses, 1)
 })
 

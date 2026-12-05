@@ -213,7 +213,7 @@ export function install(rt) {
   const roomWaits = delegation => (delegation ? rt.existingCoordDb() : rt.coordDb) ?? state.roomBatches
   const delegationNotSaved = (room, target) => `Not sent: the delegation record in "${room.name}" could not be saved. ${target.name} did not receive the assignment.`
   const notDirectReport = (room, target) => `Not sent: ${target.name} is not your direct report in "${room.name}".`
-  const callInGroup = async (room, sender, target, message, follows, { worked = false, callerExchangeId, callerId, parentBatchKey, parentWorkId, returnAddress, delegation, checkDirectReport, request } = {}) => {
+  const callInGroup = async (room, sender, target, message, follows, { worked = false, callerExchangeId, callerId, parentBatchKey, parentWorkId, returnAddress, delegation, sshDelegation, checkDirectReport, request } = {}) => {
     if (waitsOnMember(roomWaits(delegation), room.id, sender.id, target.id, { callerWorkId: parentWorkId })) {
       refuse(`Not sent: ${target.name} is already waiting for your result. Write the result or blocking question in your reply, or use ask_back.`)
     }
@@ -227,6 +227,7 @@ export function install(rt) {
       ...(parentWorkId ? { parentWorkId } : {}),
       ...(returnAddress ? { returnAddress } : {}),
       ...(delegation ? { delegation } : {}),
+      ...(sshDelegation ? { sshDelegation } : {}),
       ...(checkDirectReport ? { conditionalDelegateTarget: target.id } : {}),
       route: { ...roomRequest([target.id]), expectsResult: true, ...(follows ? { follows } : {}) },
     })
@@ -673,9 +674,14 @@ export function install(rt) {
         refuse('Background tasks in a group chat cannot call delegate_work directly. Finish your work and mention @Name in your final reply so it goes to the group.')
       }
       const room = rt.roomOf(rt.groupOwners.get(exec.agent?.id)?.roomId)
+      const sessionId = exec.agent?.session?.id ?? exec.agent?.id
+      const sshDelegation = rt.isSshTaskSession?.(sessionId)
+        ? { environmentId: rt.sshDelegationEnvironment(exec), sessionId, signal: exec.signal }
+        : undefined
       const requestedCriteria = typeof args.acceptance_criteria === 'string' ? args.acceptance_criteria.trim() : ''
       if (requestedCriteria && rt.reportsToAnotherRoomMember(room, sender.id, target.id)) refuse(notDirectReport(room, target))
       const formalAssignment = rt.canDelegateRoomWork(room, sender.id, target.id)
+      if (sshDelegation && !formalAssignment) refuse('In an SSH task, delegate_work requires a direct report in the current task group.')
       const criteria = formalAssignment ? requestedCriteria : ''
       if (formalAssignment && criteria === '') refuse('Specify acceptance_criteria for this task-group assignment: what must the result meet?')
       const deliverTo = args.deliver_to === 'user' || args.reply_to === 'user' ? 'user' : 'me'
@@ -749,6 +755,7 @@ export function install(rt) {
           parentWorkId,
           returnAddress: retAddr,
           delegation,
+          sshDelegation,
           checkDirectReport: requestedCriteria !== '',
           request,
         })
@@ -1846,13 +1853,18 @@ export function install(rt) {
   const scopeKeyOf = (id) => {
     const s = scopeOf(id)
     const hideTaskTools = s.isTask && !s.preserveTaskPrefix
-    return `${s.main ? 1 : 0}:${s.hasRooms ? 1 : 0}:${s.inRoom ? 1 : 0}:${(s.isGroup || s.hasTaskRoom) ? 1 : 0}:${hideTaskTools ? 1 : 0}:${hideTaskTools && s.hasTaskRoom ? 1 : 0}:${s.hasPacks ? 1 : 0}:${taskGroupSession(id) ? 1 : 0}`
+    return `${s.main ? 1 : 0}:${s.hasRooms ? 1 : 0}:${s.inRoom ? 1 : 0}:${(s.isGroup || s.hasTaskRoom) ? 1 : 0}:${hideTaskTools ? 1 : 0}:${hideTaskTools && s.hasTaskRoom ? 1 : 0}:${s.hasPacks ? 1 : 0}:${taskGroupSession(id) ? 1 : 0}:${rt.isSshTaskSession?.(id) ? 1 : 0}`
   }
 
   const hiddenTeamToolsFor = (id) => {
     const hidden = new Set()
     if (!rt.isBotSession(id)) return hidden
     const s = scopeOf(id)
+    if (rt.isSshTaskSession?.(id)) {
+      for (const tool of [...rt.teamTools, ...(rt.localAgentTools ?? [])]) {
+        if (!rt.sshAllowsTool(tool.name)) hidden.add(tool.name)
+      }
+    }
     hidden.add(RELAY_ONLY_TOOL)
     if (!taskGroupSession(id)) {
       hidden.add('accept_delivery')
@@ -2374,6 +2386,9 @@ export function install(rt) {
   }
 
   const hideBotUnusedTools = (agent) => {
+    if (rt.isSshTaskSession?.(agent?.session?.id) && rt.isBotSession(agent?.session?.id)) {
+      try { rt.prepareSshAgent?.(agent) } catch (error) { rt.warn('ds-bot: SSH tool scope failed: %s', error) }
+    }
     try {
       rt.scopeCodeMode?.(agent)
     } catch (error) {

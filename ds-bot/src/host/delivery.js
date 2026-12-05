@@ -275,6 +275,8 @@ export function install(rt) {
     coordThroughSeq,
     coordExactSeq,
     canEnqueue,
+    taskEnvironmentId,
+    taskInputs,
     requireSaved = false,
   }) {
     const from = rt.botOf(fromId)
@@ -299,6 +301,8 @@ export function install(rt) {
       ...(resolvedWorkRef ? { workRef: resolvedWorkRef } : {}),
       ...(askWork ? { askWork } : {}),
       ...(taskId ? { taskId } : {}),
+      ...(taskEnvironmentId ? { taskEnvironmentId } : {}),
+      ...(taskInputs?.length ? { taskInputs } : {}),
       ...(imOrigin ? { imOrigin } : {}),
       ...(fromId ? { senderSessionId: fromId } : {}),
       ...(fromPart ? { senderPart: fromPart } : {}),

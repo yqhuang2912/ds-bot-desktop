@@ -3,9 +3,10 @@
 // main.mjs asks the questions, in the dialog.update.* copy of start/text.mjs.
 
 const CHECK_EVERY_MS = 4 * 60 * 60_000
-export const RELEASES_URL = 'https://api.github.com/repos/Fei-Craft/DS-Bot/releases?per_page=20'
+export const RELEASE_REPO = 'yqhuang2912/ds-bot-desktop'
+export const RELEASES_URL = `https://api.github.com/repos/${RELEASE_REPO}/releases?per_page=20`
 // Where a user downloads the newest version by hand.
-export const RELEASE_PAGE = 'https://github.com/Fei-Craft/DS-Bot/releases/latest'
+export const RELEASE_PAGE = `https://github.com/${RELEASE_REPO}/releases/latest`
 const MB = 1024 * 1024
 
 const NAMED_ENTITIES = {

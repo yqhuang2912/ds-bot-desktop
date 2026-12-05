@@ -90,7 +90,7 @@ describe('watchReleases', () => {
     t.after(updates.stop)
     assert.equal(await updates.latest(), null)
     assert.deepEqual(calls[0], {
-      url: 'https://api.github.com/repos/Fei-Craft/DS-Bot/releases?per_page=20',
+      url: 'https://api.github.com/repos/yqhuang2912/ds-bot-desktop/releases?per_page=20',
       options: { headers: { accept: 'application/vnd.github+json', 'user-agent': 'DS-Bot/0.1.7' } },
     })
 

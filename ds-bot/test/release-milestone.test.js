@@ -187,7 +187,7 @@ describe('release milestone gate', () => {
     assert.equal(okDev.activeMilestone, 'v0.4.2')
 
     const futureDev = evaluatePrMergeGuard({
-      baseRef: 'dev',
+      baseRef: 'develop',
       labels: ['agent/antigravity'],
       prMilestoneTitle: 'v0.4.3',
       currentVersion: '0.4.1',

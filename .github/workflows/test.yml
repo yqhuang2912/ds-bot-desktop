@@ -2,10 +2,10 @@ name: Test
 
 on:
   push:
-    branches: [main, dev]
+    branches: [main, develop]
   pull_request:
   schedule:
-    # Daily full cross-platform verification at 19:00 UTC (03:00 +08:00) targeting dev
+    # Daily full cross-platform verification at 19:00 UTC (03:00 +08:00) targeting develop
     # so Windows, Node 22, browser tests and Docker (:dev) stay verified. Caches remain
     # read-only on schedule so dev code never writes into main's release cache scope.
     - cron: '0 19 * * *'
@@ -30,7 +30,7 @@ concurrency:
         || (github.event_name == 'workflow_dispatch'
             && format('test-dispatch-{0}', github.event.inputs.ref || github.ref)
             || format('test-{0}', github.ref)) }}
-  cancel-in-progress: ${{ github.event_name == 'pull_request' || (github.event_name == 'push' && github.ref == 'refs/heads/dev') }}
+  cancel-in-progress: ${{ github.event_name == 'pull_request' || (github.event_name == 'push' && github.ref == 'refs/heads/develop') }}
 
 jobs:
   changes:
@@ -51,7 +51,7 @@ jobs:
     steps:
       - uses: actions/checkout@v4
         with:
-          ref: ${{ github.event_name == 'schedule' && 'dev' || (github.event_name == 'workflow_dispatch' && github.event.inputs.ref || '') }}
+          ref: ${{ github.event_name == 'schedule' && 'develop' || (github.event_name == 'workflow_dispatch' && github.event.inputs.ref || '') }}
           fetch-depth: 0
       - name: Classify changed paths
         id: filter

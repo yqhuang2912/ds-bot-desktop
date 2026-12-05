@@ -449,14 +449,16 @@ test('createTeam pauses catch-up polling while hidden, caches sessionHook, prune
   team.actions.openSession('r1')
   assert.equal(team.hooks.useSessionStatus(map => map.get('r1')?.completionUnread), false, 'opening the group clears its unread flag')
   assert.equal(team.hooks.useSessionStatus(map => map.get('b1')?.completionUnread), true, 'opening r1 from Inbox preserves b1 unread')
-  // Opening Inbox over r1, receiving a reply on r1, switching to New chat, then dismissing New chat clears r1 on reveal.
+  // Creating a task from Inbox keeps Inbox in place until the user opens a conversation.
   team.actions.openInbox()
   sandbox.__feedCb('notice', { kind: 'group', roomId: 'r1', botId: 'b2', text: 'ops update 2', time: 112 })
   assert.equal(team.hooks.useSessionStatus(map => map.get('r1')?.completionUnread), true)
-  team.actions.openNewChat('bot')
-  assert.equal(team.hooks.useSessionStatus(map => map.get('r1')?.completionUnread), true, 'replacing Inbox with New chat keeps covered chat unread')
-  team.actions.closeNewChat()
-  assert.equal(team.hooks.useSessionStatus(map => map.get('r1')?.completionUnread), false, 'dismissing New chat reveals r1 and clears its unread flag')
+  team.actions.openNewTask()
+  assert.equal(team.hooks.useSessionStatus(map => map.get('r1')?.completionUnread), true)
+  team.actions.closeSettings()
+  assert.equal(team.hooks.useSessionStatus(map => map.get('r1')?.completionUnread), true)
+  team.actions.closeInbox()
+  assert.equal(team.hooks.useSessionStatus(map => map.get('r1')?.completionUnread), false)
   team.actions.openSession('b1')
   assert.equal(team.hooks.useSessionStatus(map => map.get('b1')?.completionUnread), false)
 
@@ -617,6 +619,48 @@ test('createTeam pauses catch-up polling while hidden, caches sessionHook, prune
   assert.equal(team.snapshots.sessions().byId.r1?.replyCount ?? 0, r1Before + 2, 'newer group notice seq increments replyCount')
   void liveUpdates
   void unsubLive
+  await t.test('desktop restores a task by its room ID after a relay changes and keeps legacy chats reachable', async () => {
+    const task = { id: 'task-a', sessionId: 'task-relay-1', name: 'Task A', members: ['b1'], admin: 'b1', taskGroup: true }
+    const ordinary = { id: 'ordinary', sessionId: 'ordinary-relay', name: 'Group', members: ['b1', 'b2'] }
+    rosterValue = { ...rosterValue, revision: 7, rooms: [task, ordinary] }
+    intervalCb()
+    await tick()
+    const key = 'ds-bot:desktop-task-room'
+    team.actions.openSession(task.id)
+    assert.equal(team.snapshots.shown(), task.sessionId)
+    assert.equal(localStorage.getItem(key), task.id)
+    team.actions.openSession(ordinary.id)
+    assert.equal(team.snapshots.shown(), ordinary.sessionId)
+    team.actions.openSession('b1')
+    assert.equal(team.snapshots.shown(), 'b1')
+    assert.equal(localStorage.getItem(key), task.id)
+
+    const renewed = { ...task, sessionId: 'task-relay-2', ownParts: [task.sessionId] }
+    rosterValue = { ...rosterValue, revision: 8, rooms: [renewed, ordinary] }
+    const fresh = createTeam()
+    const stopFresh = fresh.start()
+    try {
+      await tick()
+      assert.equal(fresh.snapshots.shown(), renewed.sessionId)
+      await fresh.actions.setSurface('agent')
+      assert.equal(fresh.snapshots.shown(), null)
+      await fresh.actions.setSurface('bot')
+      assert.equal(fresh.snapshots.shown(), renewed.sessionId)
+      const next = { ...renewed, sessionId: 'task-relay-3', ownParts: [task.sessionId, renewed.sessionId] }
+      rosterValue = { ...rosterValue, revision: 9, rooms: [next, ordinary] }
+      intervalCb()
+      await tick()
+      assert.equal(fresh.snapshots.shown(), next.sessionId)
+      assert.equal(localStorage.getItem(key), task.id)
+      rosterValue = { ...rosterValue, revision: 10, rooms: [ordinary] }
+      intervalCb()
+      await tick()
+      assert.equal(fresh.snapshots.shown(), null)
+      assert.equal(localStorage.getItem(key), null)
+    } finally {
+      stopFresh()
+    }
+  })
   stop()
   assert.equal(sandbox.__feedClosed, true)
 })

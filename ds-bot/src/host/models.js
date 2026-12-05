@@ -825,7 +825,7 @@ export function install(rt) {
   // their model cannot be applied again this run, and they do not set `bot.sessionMissing`.
   const goneParts = new Set()
   async function selectRoomSession(sessionId, room = rt.roomOf?.(sessionId), { force = false } = {}) {
-    if (readOnly()) return
+    if (readOnly() || room?.taskWorkspacePending) return
     if (missingRoomSessions.has(sessionId)) {
       if (!force) {
         roomRetry.delete(sessionId)

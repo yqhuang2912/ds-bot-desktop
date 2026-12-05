@@ -2,7 +2,7 @@
 // Loaded only by the DSH plugin entry (`ds-bot/src/client/index.js`);
 // never imported by the desktop app (`app/ui/src/main.js`).
 import { DSH_NARROW } from './frame-layout.js'
-import { SPRING_POP, SPRING_SLIDE, SPRING_TAP, spring } from './motion.js'
+import { SPRING_POP, SPRING_SLIDE } from './motion.js'
 import { REPLY_FAMILY } from '../shared/reply-fonts.js'
 import { SERIF_REPLIES } from './themes.js'
 
@@ -128,9 +128,12 @@ body[data-bt-goal="2"] [class*="_scroll"]:has(> [class*="_column"]){padding-top:
 [data-composer-card] [class*="_activity"]:not(:has([data-slot] > *)){display:none!important}
 [data-composer-card] [class*="_trailing"]{gap:8px!important}
 [data-composer-card] [class*="_standardControls"]{align-items:center!important;gap:8px!important}
-[data-composer-card] button[class*="_primary"]{width:28px!important;height:28px!important;background:var(--bt-accent)!important;color:var(--bt-accent-ink)!important;border-radius:50%!important;transition:background-color .15s ease,${spring(SPRING_TAP, 'scale')};animation:bt-icon-swap ${SPRING_POP.duration}ms ${SPRING_POP.easing}}
+[data-composer-card] button[class*="_primary"]{width:28px!important;height:28px!important;background:var(--bt-accent)!important;color:var(--bt-accent-ink)!important;border-radius:50%!important;transition:background-color var(--bt-motion-feedback),scale var(--bt-motion-tap);animation:bt-icon-swap ${SPRING_POP.duration}ms ${SPRING_POP.easing}}
 [data-composer-card] button[class*="_primary"]:hover:not(:disabled){background-color:color-mix(in srgb,var(--bt-accent) 90%,transparent)!important}
-[data-composer-card] button[class*="_primary"]:active:not(:disabled){scale:.9}
+@media (prefers-reduced-motion:no-preference){
+  body:not([data-bt-effects=off]) [data-composer-card] button[class*="_primary"]:active:not(:disabled),
+  body:not([data-bt-effects=off]) [class*="_toBottomSlot"]>button:active{scale:.94}
+}
 [data-composer-card] button[class*="_primary"] svg{width:14px;height:14px}
 [data-composer-card] button[class*="_primary"]:disabled{display:none!important}
 [data-composer-dock]{display:none!important}
@@ -159,19 +162,18 @@ div:has(> nav [class*="_marks"]){display:none!important}
 }
 [class*="_toBottomSlot"]{justify-content:center!important;padding-right:0!important}
 [data-conversation-scroll] [class*="_toBottomSlot"]{bottom:calc(var(--dsh-composer-height,152px) + 8px)!important}
-[class*="_toBottomSlot"]>button{width:36px!important;height:36px!important;margin-top:-36px!important;background:var(--bt-glass-bg)!important;-webkit-backdrop-filter:blur(16px) saturate(180%)!important;backdrop-filter:blur(16px) saturate(180%)!important;color:var(--bt-ink)!important;box-shadow:var(--bt-glass-shadow)!important;animation:bt-tobottom-in ${SPRING_TAP.duration}ms ${SPRING_TAP.easing},bt-veil-in .16s ease-out;transition:background-color .12s ease,${spring(SPRING_TAP, 'scale')}}
-[class*="_toBottomSlot"]>button:active{scale:.9}
+[class*="_toBottomSlot"]>button{width:36px!important;height:36px!important;margin-top:-36px!important;background:var(--bt-glass-bg)!important;-webkit-backdrop-filter:blur(16px) saturate(180%)!important;backdrop-filter:blur(16px) saturate(180%)!important;color:var(--bt-ink)!important;box-shadow:var(--bt-glass-shadow)!important;animation:bt-tobottom-in var(--bt-motion-tap),bt-veil-in var(--bt-motion-fade);transition:background-color var(--bt-motion-feedback),scale var(--bt-motion-tap)}
 [class*="_toBottomSlot"]>button:hover{background:color-mix(in srgb,var(--bt-ink) 4%,var(--bt-main))!important}
 [class*="_toBottomSlot"]>button svg{display:none}
 [class*="_toBottomSlot"]>button::before{content:"";width:20px;height:20px;background:currentColor;-webkit-mask:url("data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 20 20' fill='none' stroke='black' stroke-width='1.6' stroke-linecap='round' stroke-linejoin='round'%3E%3Cpath d='M10 4v12M5 11l5 5 5-5'/%3E%3C/svg%3E") center/contain no-repeat;mask:url("data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 20 20' fill='none' stroke='black' stroke-width='1.6' stroke-linecap='round' stroke-linejoin='round'%3E%3Cpath d='M10 4v12M5 11l5 5 5-5'/%3E%3C/svg%3E") center/contain no-repeat}
 [data-bt-news] [class*="_toBottomSlot"]>button{visibility:hidden!important;pointer-events:none!important}
-@media (prefers-reduced-motion:reduce){[class*="_toBottomSlot"]>button{animation:none}}
+@media (prefers-reduced-motion:reduce){[class*="_toBottomSlot"]>button,[data-composer-card] button[class*="_primary"]{animation:none}}
 .bt-ububble [class*="_markdown"]{color:inherit!important}
 [data-composer-dock]:has(.bt-btw){display:flex!important;flex-direction:column;align-items:center;width:100%;max-width:var(--dsh-composer-card-max-width,748px)}
 [data-composer-dock]:has(.bt-btw)>:not([data-slot="conversation.composer.dock"]){display:none!important}
 body:is([data-bt-effects=reduced],[data-bt-effects=off]) :is([data-composer-card],[class*="_toBottomSlot"]>button){-webkit-backdrop-filter:none!important;backdrop-filter:none!important}
 body[data-bt-effects=off] :is([data-composer-card],[data-chat-flow-kind=user] [class*="_actions"],[class*="_toBottomSlot"]>button){transition:none!important}
-body[data-bt-effects=off] [class*="_toBottomSlot"]>button{animation:none!important}
+body[data-bt-effects=off] :is([class*="_toBottomSlot"]>button,[data-composer-card] button[class*="_primary"]){animation:none!important}
 `
 
 // Plugin-only theme supplement for DSH's hashed `_markdown` class inside Bot bubbles.

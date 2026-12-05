@@ -168,6 +168,7 @@ const BotRow = memo(function BotRow({ bot, roster, actions, useSessions, useBotC
 
 const sameRoomRow = (a, b) => a.room === b.room
   && a.wide === b.wide
+  && a.selected === b.selected
   && a.marked === b.marked
   && a.actions === b.actions
   && a.onDragStart === b.onDragStart
@@ -178,13 +179,14 @@ const sameRoomRow = (a, b) => a.room === b.room
   && a.roster.byId === b.roster.byId
   && a.roster.inbox === b.roster.inbox
 
-const RoomRow = memo(function RoomRow({ room, roster, actions, useSessions, useSessionStatus, useSessionRetainInfo, useWork, wide, marked, onDragStart }) {
+const RoomRow = memo(function RoomRow({ room, roster, actions, useSessions, useSessionStatus, useSessionRetainInfo, useWork, wide, marked, selected, onDragStart }) {
   const id = room.id
   // The group's own Session is a chain of parts; the row shows the current one.
   const sessionId = room.sessionId ?? id
   const fallback = useSessions(list => previewOf(list, sessionId))
   const preview = room.preview?.replace(/\s+/g, ' ').trim() || fallback
-  const active = useSessionRetainInfo(sessionId, info => (info?.retainedBy?.mainView ?? 0) > 0)
+  const retained = useSessionRetainInfo(sessionId, info => (info?.retainedBy?.mainView ?? 0) > 0)
+  const active = selected ?? retained
   const unread = useSessionStatus(map => map.get(sessionId)?.completionUnread === true) || (marked && !active)
   useMarkedUnread(id, active, marked, actions)
   // Anything a member asked here, the group's goal, a relay pause.
@@ -298,13 +300,15 @@ function AgentRow({ agent, actions, useSessions, useSessionStatus, useUi, wide, 
   const running = sessions.some(session => session.running)
   const unread = sessions.some(session => session.unread) || (marked && !active)
   useMarkedUnread(agent.id, active, marked, actions)
-  const preview = sessions[0] === undefined ? t('New session') : agentSessionTitle(sessions[0])
+  const canCreate = typeof actions.newAgentSession === 'function'
+  const preview = sessions[0] === undefined ? (canCreate ? t('New session') : '') : agentSessionTitle(sessions[0])
   const label = ['DSH Agent', running ? t('Working') : '', unread ? t('Unread activity') : ''].filter(Boolean).join(', ')
   const open = active && wide
   return h('div', { className: 'bt-agent' },
     h('button', {
       type: 'button', className: 'bt-row', 'aria-label': label, 'aria-current': active ? 'page' : undefined,
       'data-agent-id': agent.id, title: wide ? undefined : 'DSH Agent',
+      disabled: !canCreate && sessions.length === 0,
       draggable: wide && onDragStart ? true : undefined,
       onDragStart: wide && onDragStart ? event => onDragStart(event, agent.id) : undefined,
       onClick: () => actions.openAgent(agent.id),
@@ -320,8 +324,8 @@ function AgentRow({ agent, actions, useSessions, useSessionStatus, useUi, wide, 
     // filled the rail and the 56px row sat at its left edge instead of the centre.
     wide ? h('div', { className: 'bt-agent-sub', 'data-open': open || undefined },
       h('div', { className: 'bt-agent-sub-in' },
-        h('button', { type: 'button', className: 'bt-agent-sub-row bt-agent-new', style: { '--i': 0 }, onClick: () => { void actions.newAgentSession(agent.id).catch(error => actions.reportError(error, 'agent-session')) } },
-          h(PlusIcon), h('span', { className: 'bt-agent-sub-title' }, t('New session'))),
+        canCreate ? h('button', { type: 'button', className: 'bt-agent-sub-row bt-agent-new', style: { '--i': 0 }, onClick: () => { void actions.newAgentSession(agent.id).catch(error => actions.reportError(error, 'agent-session')) } },
+          h(PlusIcon), h('span', { className: 'bt-agent-sub-title' }, t('New session'))) : null,
         sessions.map((session, index) => h(AgentSessionRow, {
           key: session.id, session, agent, actions, index: index + 1,
           renaming: renaming === session.id,
@@ -332,7 +336,7 @@ function renderSidebarEntry(entry, rowProps, markedUnread, onDragStart) {
   return entry.kind === 'bot'
     ? h(BotRow, { key: entry.item.id, ...rowProps, bot: entry.item, marked: markedUnread[entry.item.id] === true, onDragStart })
     : entry.kind === 'room'
-      ? h(RoomRow, { key: entry.item.id, ...rowProps, room: entry.item, marked: markedUnread[entry.item.id] === true, onDragStart })
+      ? h(RoomRow, { key: entry.item.id, ...rowProps, room: entry.item, marked: markedUnread[entry.item.id] === true, selected: rowProps.selectedRoomId === undefined ? undefined : rowProps.selectedRoomId === entry.item.id, onDragStart })
       : h(AgentRow, { key: entry.item.id, ...rowProps, agent: entry.item, marked: markedUnread[entry.item.id] === true, onDragStart })
 }
 
@@ -568,7 +572,7 @@ function BootFailed({ actions }) {
 }
 
 export function TeamSidebar(props) {
-  const { wide, useRoster, useUi, useSessions, actions } = props
+  const { wide, useRoster, useUi, useSessions, actions, taskRoomsOnly, selectedRoomId } = props
   const listRef = useRef(null)
   const roster = useRoster(value => value)
   const markedUnread = useUi(value => value.unread)
@@ -610,14 +614,14 @@ export function TeamSidebar(props) {
   })
   const order = useMemo(() => {
     const stamps = JSON.parse(updated)
-    const entries = [
-      ...roster.bots.map(bot => ({ kind: 'bot', item: bot, at: stamps[currentPart(bot)] ?? bot.createdAt })),
-      ...roster.rooms.map(room => ({ kind: 'room', item: room, at: stamps[currentPart(room)] ?? room.createdAt })),
-      // The Agent sorts by its most recent Session, falling back to when it was added.
-      ...(roster.agents ?? []).map(agent => ({ kind: 'agent', item: agent, at: Math.max(0, ...agent.sessions.map(id => stamps[id] ?? 0)) || agent.createdAt })),
-    ]
+    const entries = roster.rooms.filter(room => !taskRoomsOnly || room.taskGroup === true)
+      .map(room => ({ kind: 'room', item: room, at: stamps[currentPart(room)] ?? room.createdAt }))
+    if (!taskRoomsOnly) {
+      entries.unshift(...roster.bots.map(bot => ({ kind: 'bot', item: bot, at: stamps[currentPart(bot)] ?? bot.createdAt })))
+      entries.push(...(roster.agents ?? []).map(agent => ({ kind: 'agent', item: agent, at: Math.max(0, ...agent.sessions.map(id => stamps[id] ?? 0)) || agent.createdAt })))
+    }
     return entries.sort((a, b) => Number(Boolean(b.item.pinned)) - Number(Boolean(a.item.pinned)) || b.at - a.at)
-  }, [roster, updated])
+  }, [roster, taskRoomsOnly, updated])
   const sections = useMemo(() => {
     const sections = roster.sections ?? []
     return sectionFolds ? sections.map(section => {
@@ -1069,7 +1073,7 @@ export function TeamSidebar(props) {
       openSession: id => navigate(actions.openSession, id),
       openAgent: id => navigate(actions.openAgent, id),
       openAgentSession: id => navigate(actions.openAgentSession, id),
-      newAgentSession: id => navigate(actions.newAgentSession, id),
+      ...(actions.newAgentSession ? { newAgentSession: id => navigate(actions.newAgentSession, id) } : {}),
       openInbox: () => {
         const result = actions.openInbox?.()
         if (leftDrawerRef.current) actions.setLeftDrawer?.(false)
@@ -1077,7 +1081,7 @@ export function TeamSidebar(props) {
       },
     }
   }, [actions])
-  const rowProps = { roster, actions: rowActions, useSessions, useUi, useBotCompletions: props.useBotCompletions ?? useFalse, useSessionStatus: props.useSessionStatus, useSessionRetainInfo: props.useSessionRetainInfo, useActivity: props.useActivity, useWork: props.useWork, wide: wideContent }
+  const rowProps = { roster, actions: rowActions, useSessions, useUi, useBotCompletions: props.useBotCompletions ?? useFalse, useSessionStatus: props.useSessionStatus, useSessionRetainInfo: props.useSessionRetainInfo, useActivity: props.useActivity, useWork: props.useWork, wide: wideContent, selectedRoomId }
   // Typing while the sidebar has focus starts a search.
   const typeToSearch = (event) => {
     if (event.defaultPrevented || event.key.length !== 1 || event.key === ' ' || event.metaKey || event.ctrlKey || event.altKey || event.nativeEvent.isComposing) return
@@ -1105,7 +1109,8 @@ export function TeamSidebar(props) {
     document.addEventListener('keydown', onKey, true)
     return () => document.removeEventListener('keydown', onKey, true)
   }, [])
-  const newConversationLabel = t('New conversation')
+  const newConversation = actions.openNewConversation
+  const newTaskLabel = t(newConversation ? 'New conversation' : 'New task')
   const searchLabel = t('Search')
   const top = wideContent
     ? h('div', { className: 'bt-side-top' },
@@ -1119,26 +1124,27 @@ export function TeamSidebar(props) {
         h('span', { className: 'bt-rail-sep', 'aria-hidden': true }))
   // The foot stands in for the shell's hidden footer and also holds the rail inbox.
   const foot = wideContent
-    ? h('div', { className: 'bt-leftcol-foot' }, h(AccountLauncher, { seat: false, actions }), h(PluginsButton, { actions }), props.renderFooterActions?.(wideContent))
+    ? h('div', { className: 'bt-leftcol-foot' }, h(AccountLauncher, { seat: false, actions, showTeam: taskRoomsOnly }), h(PluginsButton, { actions }), props.renderFooterActions?.(wideContent))
     : h('div', { className: 'bt-leftcol-foot bt-leftcol-foot-rail' },
         h(InboxEntry, { roster, open: inboxOpen, rail: true, actions: rowActions }),
-        h(AccountLauncher, { seat: false, actions }),
+        h(AccountLauncher, { seat: false, actions, showTeam: taskRoomsOnly }),
         h(PluginsButton, { actions }),
         props.renderFooterActions?.(wideContent))
   const content = h('div', { className: wideContent ? 'bt-side' : 'bt-side bt-rail', onKeyDown: typeToSearch },
     top,
     wideContent && roster.readOnly ? h('div', { className: 'bt-hint bt-read-only', role: 'status' }, hostText(roster.readOnly)) : null,
     h('div', { className: 'bt-side-actions', inert: leaving || undefined },
-      h('button', { type: 'button', 'aria-label': newConversationLabel, 'aria-haspopup': 'dialog', title: wideContent ? undefined : newConversationLabel, onClick: () => actions.openNewChat('new') },
-        h(PlusIcon), wideContent && h('span', null, newConversationLabel)),
+      h('button', { type: 'button', 'aria-label': newTaskLabel, 'aria-haspopup': 'dialog', title: wideContent ? undefined : newTaskLabel, disabled: !newConversation && Boolean(roster.readOnly), onClick: () => (newConversation ?? actions.openNewTask)() },
+        h(PlusIcon), wideContent && h('span', null, newTaskLabel)),
       h('button', { type: 'button', 'aria-label': searchLabel, 'aria-haspopup': 'dialog', title: wideContent ? undefined : searchLabel, onClick: () => actions.openPalette() },
         h(SearchIcon), wideContent && h('span', null, searchLabel))),
+    taskRoomsOnly ? props.renderPluginRows?.(wideContent) : null,
     h('div', {
-      ref: listRef, className: 'bt-list', role: 'region', 'aria-label': t('Bot list'),
+      ref: listRef, className: 'bt-list', role: 'region', 'aria-label': t(taskRoomsOnly ? 'Tasks' : 'Bot list'),
       onDragEnd: () => { setDragId(null); setDropTarget(null) },
       onDragLeave: (event) => { if (!event.currentTarget.contains(event.relatedTarget)) setDropTarget(null) },
     },
-      props.renderPluginRows?.(wideContent),
+      taskRoomsOnly ? null : props.renderPluginRows?.(wideContent),
       roster.ready ? null : bootFailed ? h(BootFailed, { actions }) : h('div', { className: 'bt-hint' }, t('Setting up your Main Bot…')),
       sections.length > 0 && wideContent
         ? h('div', {
@@ -1291,7 +1297,7 @@ const NO_SNAPSHOT = () => null
 // `seat` is the shell's settings.launcher seat: at priority -10 the whale wins it
 // over a shell account plugin's own launcher (the Desktop's "··· More"), which comes
 // back in Agent mode; FooterAccount stands in while no seat exists at all.
-export function AccountLauncher({ seat = true, settingsOpen, actions }) {
+export function AccountLauncher({ seat = true, settingsOpen, actions, showTeam = false }) {
   const [open, setOpen] = useState(false)
   useLayoutEffect(() => {
     if (!seat) return undefined
@@ -1372,6 +1378,7 @@ export function AccountLauncher({ seat = true, settingsOpen, actions }) {
       openModels ? [t('Models and API keys'), SlidersIcon, () => openModels()] : null,
       [t('Connectors'), ConnectorIcon, () => actions.openConnectors()],
       [t('Scheduled tasks'), ClockIcon, () => (typeof actions.selectPanel === 'function' ? actions.selectPanel('schedules') : actions.openSettings('schedules'))],
+      showTeam ? [t('Manage team'), GearIcon, () => actions.openSettings('bots')] : null,
       [t('Settings'), GearIcon, () => actions.openSettings('overview')],
     ].filter(Boolean),
     typeof actions.setSurface === 'function' ? [[t('Classic Agent mode'), SwitchIcon, () => actions.setSurface('agent')]] : null,

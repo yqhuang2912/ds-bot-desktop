@@ -30,17 +30,20 @@ import {
 } from '../../../ds-bot/src/client/team-core/index.js'
 import { currentPart } from '../../../ds-bot/src/client/text.js'
 import { registry } from '../../../ds-bot/src/client/themes.js'
+import { TASK_SEND_CHANGED, TASK_SEND_MESSAGE } from '../../../ds-bot/src/shared/task-send.js'
 import { openFeed } from './api.js'
 import { createDesktopAccountBridge, publishDesktopAccountState, subscribeDesktopAccountState } from './deepseek-account.js'
 
 export { publishDesktopAccountState, subscribeDesktopAccountState }
 import { pruneFailedSends } from './failed-send-bar.js'
 import { slots } from './slots.js'
+import { taskBindingErrorText, workbenchText } from './task-workbench-text.js'
 
 // Memory news and connector states change without a notice on the feed.
 const CATCH_UP_MS = 15_000
 const RECONNECT_NOTICE_MS = 2_000
 export const CLASSIC_BROWSER_OWNER = 'classic'
+const LAST_TASK_ROOM = 'ds-bot:desktop-task-room'
 
 // A selection from a source. The value is kept per snapshot and selector, so React reads
 // one value until the source changes.
@@ -85,7 +88,24 @@ export function createTeam() {
   // Remember positions in both modes so switching Bot <-> Classic preserves each side.
   let lastTeamSession = null
   let lastAgentSession = null
+  let lastTaskRoom = null
+  let restoreTaskRoom = true
+  try { lastTaskRoom = globalThis.localStorage?.getItem(LAST_TASK_ROOM) ?? null } catch { /* storage unavailable */ }
+  const rememberTaskRoom = id => {
+    if (id === lastTaskRoom) return
+    lastTaskRoom = id
+    try {
+      if (id === null) globalThis.localStorage?.removeItem(LAST_TASK_ROOM)
+      else globalThis.localStorage?.setItem(LAST_TASK_ROOM, id)
+    } catch { /* storage unavailable */ }
+  }
   let terminalNonceSeq = 0
+  let workbenchScope = null
+  const pendingTaskSends = new Map()
+  const changedTaskSend = text => Object.assign(new Error(workbenchText(TASK_SEND_MESSAGE)), {
+    code: TASK_SEND_CHANGED,
+    ...(text === undefined ? {} : { draftText: text }),
+  })
   const agentNewInFlight = new Map()
   let classicSeq = 0
   const sessionHooks = new Map()
@@ -97,7 +117,12 @@ export function createTeam() {
     onNoteLive: (sid, kind, value) => actions.noteLive(sid, kind, value),
     onShow: (id, snap) => {
       if (snap.agentOf?.[id] !== undefined) lastAgentSession = id
-      else if (snap.byId?.[id] !== undefined || snap.roomsById?.[id] !== undefined) lastTeamSession = id
+      else {
+        const room = snap.roomsById?.[id]
+        const owner = room ?? snap.byId?.[id]
+        if (owner) lastTeamSession = owner.id
+        if (room?.taskGroup === true) rememberTaskRoom(room.id)
+      }
     },
     onPruneExtra: (keep) => {
       for (const id of [...sessionHooks.keys()]) if (!keep(id)) sessionHooks.delete(id)
@@ -237,21 +262,30 @@ export function createTeam() {
     onChatsRemoved: (gone) => {
       pruneRemovedChatDrafts(gone, questionDrafts)
     },
-    onHydrated: (indexed) => {
+    onHydrated: (indexed, previous) => {
       if ((indexed.agents ?? []).some(agent => (agent.sessions?.length ?? 0) > 0)) {
         void refreshClassicSessions()
       }
-      // Follow a Bot or group chat onto its new segment when context rolls over or moves to background.
+      if (lastTaskRoom !== null && indexed.roomsById[lastTaskRoom]?.taskGroup !== true) rememberTaskRoom(null)
       const open = shown.getSnapshot()
       if (open) {
-        const target = indexed.byId[open] ?? indexed.roomsById[open]
+        const task = previous.roomsById?.[open]
+        if (task?.taskGroup === true && indexed.roomsById[task.id] === undefined) {
+          lastTeamSession = null
+          clearShown()
+        }
+        // Follow a Bot or group chat onto its new segment when context rolls over or moves to background.
+        const target = indexed.byId[open] ?? indexed.roomsById[open] ?? indexed.roomsById[task?.id]
         const nextPart = target ? currentPart(target) : open
         if (nextPart && nextPart !== open) show(nextPart)
       } else if (surface.getSnapshot().mode === 'agent') {
         const firstAgent = (indexed.agents ?? [])[0]
         const latest = firstAgent ? (latestAgentSession(firstAgent.id) ?? firstAgent.sessions?.[0]) : undefined
         if (latest) show(latest)
+      } else if (restoreTaskRoom && lastTaskRoom !== null) {
+        actions.openSession(lastTaskRoom)
       }
+      restoreTaskRoom = false
       pruneSessions(indexed)
     },
   })
@@ -422,15 +456,63 @@ export function createTeam() {
       changes: null,
     }
   }
+  const taskFor = id => {
+    const room = id ? roster.getSnapshot().roomsById?.[id] : null
+    return room?.taskGroup === true ? room : null
+  }
+  const taskOwner = id => id ? taskFor(id) ?? roster.getSnapshot().rooms?.find(room => room.taskGroup === true && room.parts?.includes(id)) : null
+  const selectedTask = () => (surface.getSnapshot().mode === 'bot' ? taskFor(shown.getSnapshot()) : null)
+  const captureTaskSend = (id) => {
+    const task = taskOwner(id)
+    if (!task) return undefined
+    const owner = workbenchScope?.scope.owner
+    if (owner?.taskId !== task.id) throw changedTaskSend()
+    return owner
+  }
+  const isTaskSubject = (task, id) => !id || taskOwner(id)?.id === task.id
+  const activeTaskPanel = () => {
+    const task = selectedTask()
+    return task ? ui.getSnapshot().taskPanels?.[task.id] : ui.getSnapshot().rightPanel
+  }
+  const assertTaskBindingAvailable = (taskId) => {
+    if (!(work.getSnapshot().approvals ?? []).some(approval => approval.roomId === taskId)) return
+    const code = 'bot/busy'
+    throw Object.assign(new Error(taskBindingErrorText({ code })), { code })
+  }
+  const updateTaskPanel = (taskId, update) => {
+    if (!taskId || selectedTask()?.id !== taskId) return
+    ui.set(state => {
+      const prev = state.taskPanels?.[taskId] ?? { ...EMPTY_RIGHT_PANEL, tabs: ['files'], tab: 'files' }
+      const next = update(prev)
+      return next === prev ? state : { ...state, taskPanels: { ...state.taskPanels, [taskId]: next } }
+    })
+  }
   const openWorkspaceTab = (tabId, updateFn, fallbackSubject = null) => {
     if (typeof tabId !== 'string' || tabId === '') return
+    const task = selectedTask()
+    const isBuiltin = tabId === 'files' || tabId === 'changes' || tabId === 'terminal' || isPreviewTabId(tabId)
+    const nextPanelFrom = prev => {
+      const nextTabs = prev.tabs.includes(tabId) ? prev.tabs : [...prev.tabs, tabId]
+      const base = { ...prev, tabs: nextTabs, tab: tabId }
+      return typeof updateFn === 'function' ? updateFn(base) : base
+    }
+    if (isBuiltin && (task || taskOwner(fallbackSubject))) {
+      if (!task || !isTaskSubject(task, fallbackSubject)) return
+      if (tabId === 'terminal') {
+        updateTaskPanel(task.id, prev => ({
+          ...prev, workbenchOpen: true, terminalOpen: true,
+          ...(updateFn ? { terminalNonce: ++terminalNonceSeq } : { terminalFocusNonce: ++terminalNonceSeq }),
+        }))
+      } else {
+        updateTaskPanel(task.id, prev => ({ ...nextPanelFrom(prev), workbenchOpen: true }))
+      }
+      return
+    }
     const snap = roster.getSnapshot()
     const fallbackId = shown.getSnapshot() ?? fallbackSubject ?? snap.mainBotId ?? snap.bots?.[0]?.id ?? null
     ui.set((state) => {
       const prev = normalizeRightPanel(state.rightPanel)
-      const nextTabs = prev.tabs.includes(tabId) ? prev.tabs : [...prev.tabs, tabId]
-      const base = { ...prev, tabs: nextTabs, tab: tabId }
-      const nextPanel = typeof updateFn === 'function' ? updateFn(base) : base
+      const nextPanel = nextPanelFrom(prev)
       const details = state.details ?? fallbackId
       return {
         ...state,
@@ -446,10 +528,44 @@ export function createTeam() {
 
   const actions = {
     ...baseActions,
+    assertTaskBindingAvailable,
+    updateRoom: async (id, patch) => {
+      const changeTaskDirectory = Object.hasOwn(patch, 'workDir') && taskFor(id)
+      if (changeTaskDirectory) assertTaskBindingAvailable(id)
+      try {
+        return await baseActions.updateRoom(id, patch)
+      } catch (error) {
+        const message = changeTaskDirectory && taskBindingErrorText(error)
+        if (message) throw Object.assign(new Error(message, { cause: error }), { code: error.code })
+        throw error
+      }
+    },
     ...createStoreActions({ store }),
     ...nav.actions,
     ...updateCtrl.actions,
     ...browserCtrl.actions,
+    captureTaskSend,
+    send: async (sessionId, text, options = {}) => {
+      const taskSend = options.taskSend ?? captureTaskSend(sessionId)
+      if (taskSend === undefined) return baseActions.send(sessionId, text, options)
+      const requestId = crypto.randomUUID()
+      const deferred = Promise.withResolvers()
+      const entry = { taskId: taskSend.taskId, resolve: deferred.resolve, text }
+      pendingTaskSends.set(requestId, entry)
+      try {
+        await baseActions.send(sessionId, text, { ...options, taskSend, requestId })
+        const changed = await deferred.promise
+        if (changed) throw changedTaskSend(entry.text)
+      } catch (error) {
+        if (error?.code === TASK_SEND_CHANGED) {
+          if (workbenchScope?.scope.owner === taskSend) workbenchScope.scope.sendRefused(error)
+          throw changedTaskSend(entry.text)
+        }
+        throw error
+      } finally {
+        pendingTaskSends.delete(requestId)
+      }
+    },
     draftFiles: draftFilesCtrl.draftFiles,
     restoreDraftFiles: draftFilesCtrl.restoreDraftFiles,
     releaseDraftFiles: draftFilesCtrl.releaseDraftFiles,
@@ -458,7 +574,7 @@ export function createTeam() {
       ui.set(state => (state.rightPanel !== null || state.panelYield ? { ...state, rightPanel: null, panelYield: false } : state))
     },
     closeOverlay: () => {
-      const hadDialog = Boolean(ui.getSnapshot().newChat || ui.getSnapshot().exchange)
+      const hadDialog = Boolean(ui.getSnapshot().exchange)
       baseActions.closeOverlay()
       if (!hadDialog) {
         ui.set(state => (state.details === null && (state.rightPanel !== null || state.panelYield) ? { ...state, rightPanel: null, panelYield: false } : state))
@@ -493,9 +609,10 @@ export function createTeam() {
     setSurface: async (mode) => {
       const nextMode = mode === 'agent' ? 'agent' : 'bot'
       const prevShown = shown.getSnapshot()
+      const snap = roster.getSnapshot()
       if (prevShown) {
         if (isAgentSessionId(prevShown)) lastAgentSession = prevShown
-        else lastTeamSession = prevShown
+        else lastTeamSession = snap.roomsById?.[prevShown]?.id ?? snap.byId?.[prevShown]?.id ?? prevShown
       }
       if ((nextMode === 'agent' && prevShown && !isAgentSessionId(prevShown))
         || (nextMode === 'bot' && prevShown && isAgentSessionId(prevShown))) {
@@ -511,7 +628,6 @@ export function createTeam() {
         task: null,
         panelYield: false,
         rightPanel: null,
-        newChat: null,
         inbox: false,
         exchange: null,
         menu: null,
@@ -523,28 +639,20 @@ export function createTeam() {
       }))
       writeMode(nextMode)
       surface.set({ mode: nextMode })
-      const snap = roster.getSnapshot()
       if (nextMode === 'agent') {
         const agent = (snap.agents ?? [])[0]
         if (lastAgentSession && snap.agentOf?.[lastAgentSession] !== undefined) {
           actions.openAgentSession(lastAgentSession)
           return
         }
-        if (agent) {
-          const latest = latestAgentSession(agent.id)
-          if (latest) { actions.openAgentSession(latest); return }
-          if (!snap.readOnly) {
-            try { await actions.newAgentSession(agent.id) } catch (error) { actions.reportError?.(error, 'agent-session') }
-          }
-          return
-        }
-        if (!snap.readOnly) {
-          try { await actions.addAgent() } catch (error) { actions.reportError?.(error, 'agent-session') }
-        }
+        const latest = agent ? latestAgentSession(agent.id) : undefined
+        if (latest) actions.openAgentSession(latest)
         return
       }
       if (lastTeamSession && (snap.byId?.[lastTeamSession] !== undefined || snap.roomsById?.[lastTeamSession] !== undefined)) {
         actions.openSession(lastTeamSession)
+      } else if (lastTaskRoom !== null && snap.roomsById?.[lastTaskRoom]?.taskGroup === true) {
+        actions.openSession(lastTaskRoom)
       }
     },
     openSession: (id, message) => {
@@ -559,20 +667,28 @@ export function createTeam() {
       }
       lastTeamSession = id
       const next = partFor(id)
-      const switched = next !== shown.getSnapshot()
+      const previous = shown.getSnapshot()
+      const previousTask = taskFor(previous)
+      const nextTask = taskFor(next)
+      const switchedTask = previousTask?.id !== nextTask?.id
+      const switched = next !== previous
       const fromInbox = ui.getSnapshot().inbox === true
       show(next)
       ui.set((state) => {
         const messageJump = next === id ? messageJumpTarget(id, message) : null
-        const dropOverlay = Boolean(state.newChat || state.exchange || state.menu || state.palette || state.groupSearch || state.shortcuts || state.inbox || state.inboxTarget || state.pendingOpen)
-        const rp = switched ? pruneStaleWorkspace(state.rightPanel) : state.rightPanel
+        const dropOverlay = Boolean(state.exchange || state.menu || state.palette || state.groupSearch || state.shortcuts || state.inbox || state.inboxTarget || state.pendingOpen)
+        const rp = switchedTask ? null : switched ? pruneStaleWorkspace(state.rightPanel) : state.rightPanel
         const foldWorkspace = switched && state.view === 'workspace' && rp === null
-        if (!dropOverlay && rp === state.rightPanel && !foldWorkspace && !messageJump && !state.messageJump) return state
+        if (!switchedTask && !dropOverlay && rp === state.rightPanel && !foldWorkspace && !messageJump && !state.messageJump) return state
+        const prevPanel = previousTask && state.taskPanels?.[previousTask.id]
         return {
           ...state,
           messageJump,
-          ...(dropOverlay ? { newChat: null, exchange: null, menu: null, palette: null, groupSearch: null, shortcuts: false, inbox: false, inboxTarget: fromInbox ? next : null, pendingOpen: null } : {}),
+          ...(dropOverlay ? { exchange: null, menu: null, palette: null, groupSearch: null, shortcuts: false, inbox: false, inboxTarget: fromInbox ? next : null, pendingOpen: null } : {}),
           ...(foldWorkspace ? { view: 'details' } : {}),
+          ...(prevPanel && switchedTask ? { taskPanels: { ...state.taskPanels, [previousTask.id]: {
+            ...prevPanel, terminalNonce: 0, terminalFocusNonce: 0,
+          } } } : {}),
           rightPanel: rp,
         }
       })
@@ -607,7 +723,6 @@ export function createTeam() {
                 task: null,
               }
             : { details: null, view: 'details', renaming: false, tab: null, side: null, task: null, panelYield: false }),
-          newChat: null,
           exchange: null,
           menu: null,
           palette: null,
@@ -621,21 +736,23 @@ export function createTeam() {
       })
     },
     addAgent: async (options = {}) => {
+      if (surface.getSnapshot().mode !== 'agent' || roster.getSnapshot().readOnly) return undefined
       const agentPreset = typeof options?.agentPreset === 'string' && options.agentPreset.trim() !== '' ? options.agentPreset.trim() : undefined
       const agent = await after(call('add-agent', agentPreset ? { agentPreset } : {}))
       await refreshClassicSessions()
-      if (agent?.sessions?.[0] !== undefined) actions.openAgentSession(agent.sessions[0])
+      if (agent?.sessions?.[0] !== undefined && surface.getSnapshot().mode === 'agent') actions.openAgentSession(agent.sessions[0])
       return agent
     },
     openAgent: (agentId) => {
       const agent = roster.getSnapshot().agentsById?.[agentId]
       if (agent === undefined) return undefined
       const latest = latestAgentSession(agentId)
-      if (latest === undefined) return actions.newAgentSession(agentId)
+      if (latest === undefined) return undefined
       actions.openAgentSession(latest)
       return latest
     },
     newAgentSession: async (agentId, options = {}) => {
+      if (surface.getSnapshot().mode !== 'agent' || roster.getSnapshot().readOnly) return undefined
       const agent = roster.getSnapshot().agentsById?.[agentId]
       if (agent === undefined) return undefined
       const agentPreset = typeof options?.agentPreset === 'string' && options.agentPreset.trim() !== '' ? options.agentPreset.trim() : undefined
@@ -651,7 +768,7 @@ export function createTeam() {
           ...(agentPreset ? { agentPreset } : {}),
         }))
         editRow(sessionId, row => ({ ...row, id: sessionId, updatedAt: Date.now(), blank: true }))
-        actions.openAgentSession(sessionId)
+        if (surface.getSnapshot().mode === 'agent') actions.openAgentSession(sessionId)
         void refreshClassicSessions()
         return sessionId
       })().finally(() => { agentNewInFlight.delete(flightKey) })
@@ -721,22 +838,11 @@ export function createTeam() {
     })),
     createClassicSession: (options = {}) => {
       const snap = roster.getSnapshot()
-      if (snap.readOnly) return undefined
+      if (surface.getSnapshot().mode !== 'agent' || snap.readOnly) return undefined
       const agent = (snap.agents ?? [])[0]
       return agent ? actions.newAgentSession(agent.id, options) : actions.addAgent(options)
     },
-    startPresetCreator: async () => {
-      const snap = roster.getSnapshot()
-      if (snap.readOnly) return undefined
-      const prevShown = shown.getSnapshot()
-      if (prevShown && !isAgentSessionId(prevShown)) lastTeamSession = prevShown
-      if (surface.getSnapshot().mode !== 'agent') {
-        clearShown()
-        surface.set({ mode: 'agent' })
-        writeMode('agent')
-      }
-      return actions.createClassicSession({ agentPreset: 'cordis' })
-    },
+    startPresetCreator: () => (surface.getSnapshot().mode === 'agent' ? actions.createClassicSession({ agentPreset: 'cordis' }) : undefined),
     refreshLocale: () => pull().catch(() => {}),
     refreshClassicSessions: async () => {
       await pull().catch(() => {})
@@ -774,7 +880,12 @@ export function createTeam() {
     closeShortcuts: () => ui.set(state => (state.shortcuts ? { ...state, shortcuts: false } : state)),
     hasRightSidebar: () => true,
     canOpenFiles: () => true,
-    canOpenTerminal: () => !roster.getSnapshot().readOnly,
+    canOpenTerminal: () => {
+      if (roster.getSnapshot().readOnly) return false
+      const task = selectedTask()
+      return !task || (workbenchScope?.taskId === task.id && workbenchScope.scope?.can('terminal-open') === true)
+    },
+    setTaskWorkspaceScope: (taskId, scope) => { workbenchScope = taskId && scope ? { taskId, scope } : null },
     openFiles: () => openWorkspaceTab('files'),
     revealFolder: (input) => {
       const raw = typeof input === 'string' ? input : (typeof input?.path === 'string' ? input.path : '')
@@ -798,7 +909,7 @@ export function createTeam() {
       const fileRoot = typeof path?.root === 'string' && path.root !== '' ? path.root : null
       const fileLine = Number.isInteger(path?.line) && path.line > 0 ? path.line : null
       const fileFallback = typeof path?.onUnavailable === 'function' ? path.onUnavailable : null
-      const currentPanel = ui.getSnapshot().rightPanel
+      const currentPanel = activeTaskPanel()
       const existingEntries = Object.values(currentPanel?.previews ?? {})
       const inferredRoot = fileRoot ?? existingEntries.find(e => typeof e?.root === 'string' && e.root !== '')?.root ?? null
       const targetCanon = canonicalPreviewPath(target, inferredRoot)
@@ -828,11 +939,22 @@ export function createTeam() {
     },
     openChanges: async (changes) => {
       if (!changes || typeof changes !== 'object' || typeof changes.sessionId !== 'string' || !Number.isInteger(changes.seq)) return
+      if (selectedTask() || taskOwner(changes.sessionId)) {
+        openWorkspaceTab('changes', prev => ({ ...prev, changes }), changes.sessionId)
+        return
+      }
       let available = false
       try { available = (await call('changes-check', { sessionId: changes.sessionId, seq: changes.seq })) === true } catch { available = false }
+      if (selectedTask()) return
       if (!available) { actions.notice?.(t('These changes are no longer available')); return }
       openWorkspaceTab('changes', prev => ({ ...prev, changes }), changes.sessionId)
     },
+    updateTaskPanel,
+    toggleTaskTerminal: (taskId, { focus = true, forceOpen = false } = {}) => updateTaskPanel(taskId, prev => {
+      const terminalOpen = forceOpen || !prev.terminalOpen
+      return { ...prev, workbenchOpen: true, terminalOpen, terminalNonce: 0,
+        terminalFocusNonce: focus && terminalOpen && actions.canOpenTerminal() ? ++terminalNonceSeq : 0 }
+    }),
     newTerminal: () => openWorkspaceTab('terminal', prev => ({ ...prev, terminalNonce: ++terminalNonceSeq })),
     consumeTerminalNonce: (nonce) => {
       if (!nonce) return
@@ -927,6 +1049,16 @@ export function createTeam() {
         }
       })
     },
+    closeTaskWorkspaceTab: (taskId, tabId) => updateTaskPanel(taskId, (prev) => {
+      if (tabId === 'files' || !prev.tabs.includes(tabId)) return prev
+      const tabs = prev.tabs.filter(id => id !== tabId)
+      const previews = { ...prev.previews }
+      delete previews[tabId]
+      return syncActivePreviewFields({
+        ...prev, tabs, previews, tab: prev.tab === tabId ? tabs[tabs.length - 1] : prev.tab,
+        ...(tabId === 'changes' ? { changes: null } : {}),
+      })
+    }),
     closeRightPanel: () => actions.closePanel(),
     toggleRightPanel: () => {
       const state = ui.getSnapshot()
@@ -953,7 +1085,7 @@ export function createTeam() {
   // DSH's Session status and its own tool cells.
   roster.subscribe(followWork)
   work.subscribe(followWork)
-  const isCovered = snap => snap.inbox === true || Boolean(snap.newChat) || snap.chatCovered === true
+  const isCovered = snap => snap.inbox === true || snap.chatCovered === true
   let wasCovered = isCovered(ui.getSnapshot())
   ui.subscribe(() => {
     const covered = isCovered(ui.getSnapshot())
@@ -977,7 +1109,16 @@ export function createTeam() {
     const feed = createFeedController({
       store,
       sessionStore,
-      openFeed,
+      openFeed: onEvent => openFeed((event, data) => {
+        if (event === 'task-send-settled' || event === 'task-send-edited') {
+          const pending = pendingTaskSends.get(data?.requestId)
+          if (pending && pending.taskId === data?.taskId) {
+            if (event === 'task-send-settled') pending.resolve(data.changed === true)
+            else pending.text = data.text
+          }
+        }
+        onEvent(event, data)
+      }),
       read,
       onNoteLive: (sid, kind, value) => actions.noteLive(sid, kind, value),
       isCovered,

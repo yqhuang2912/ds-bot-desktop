@@ -11,6 +11,7 @@ import { isAbsolute, join, relative, resolve, sep } from 'node:path'
 import { serviceOf } from './services.js'
 import { splitRef } from './text.js'
 import { windowError } from './session-follow.js'
+import { currentTaskSend, settleTaskSend, taskSendError, taskSendSource } from './task-send.js'
 
 const SESSION_ID = /^[\w-]{1,128}$/
 const LIST_FILES_SKIP_DIRS = new Set(['.git', 'node_modules', '.next', 'dist', 'build', '.cache', '__pycache__'])
@@ -974,6 +975,9 @@ export function install(rt) {
     if (!action || typeof action !== 'object') throw invalid('A queue action is required')
     const controller = serviceOf(ctx, 'sessionController')
     if (typeof controller?.updateQueue !== 'function') throw refused('Queue actions are unavailable on this host')
+    const checkScope = (scope) => {
+      if (scope && !currentTaskSend(rt, scope, rt.roomOf(sessionId))) throw taskSendError()
+    }
 
     if (action.kind === 'steer-all') {
       const ids = Array.isArray(body?.itemIds) ? body.itemIds.filter(id => typeof id === 'string' && id !== '') : undefined
@@ -989,6 +993,7 @@ export function install(rt) {
       const wanted = ids ? userRows.filter(row => ids.includes(row.id)) : userRows
       let steered = 0
       for (const row of wanted) {
+        checkScope(taskSendSource(row.source))
         try {
           await controller.updateQueue({ sessionId, itemId: row.id, action: { kind: 'steer' } })
           steered += 1
@@ -1003,8 +1008,12 @@ export function install(rt) {
 
     const itemId = typeof body?.itemId === 'string' ? body.itemId.trim() : ''
     if (itemId === '') throw invalid('A queued item id is required')
+    const liveAgent = serviceOf(ctx, 'agents')?.get?.(sessionId)
+    const liveRow = liveAgent?.inbox?.nextTurn?.find?.(row => row?.id === itemId)
+    const liveScope = taskSendSource(liveRow?.source)
 
     if (action.kind === 'steer') {
+      checkScope(liveScope)
       if (isForegroundBotSession(sessionId) && typeof rt.steerQueued === 'function') {
         const outcome = rt.steerQueued(sessionId, [itemId], { kinds: OWN_QUEUE_KINDS })
         if (outcome?.fallback !== true) {
@@ -1035,6 +1044,7 @@ export function install(rt) {
     if (action.kind === 'remove') {
       try {
         await controller.updateQueue({ sessionId, itemId, action: { kind: 'remove' } })
+        if (liveScope) settleTaskSend(rt, liveScope)
         notify()
         return { accepted: true }
       } catch (error) {
@@ -1050,8 +1060,7 @@ export function install(rt) {
       const text = typeof action.text === 'string' ? action.text : ''
       if (text.trim() === '') throw invalid('Message text is required')
       // Defense in depth: reject editing queued rows that contain non-text blocks so attachments are never dropped.
-      const liveAgent = serviceOf(ctx, 'agents')?.get?.(sessionId)
-      const existingRow = liveAgent?.inbox?.nextTurn?.find?.(row => row?.id === itemId)
+      const existingRow = liveRow
         ?? (() => {
           const retained = serviceOf(ctx, 'sessions')?.list?.()?.find?.(item => item?.id === sessionId)
           const projections = serviceOf(ctx, 'sessionProjections')
@@ -1065,8 +1074,11 @@ export function install(rt) {
       if (Array.isArray(existingRow?.content) && existingRow.content.some(block => block?.type !== 'text')) {
         throw invalid('Queued messages with non-text content cannot be edited')
       }
+      const scope = taskSendSource(existingRow?.source)
+      checkScope(scope)
       try {
         await controller.updateQueue({ sessionId, itemId, action: { kind: 'edit', content: [{ type: 'text', text }] } })
+        if (scope) rt.publishLocalFeed?.('task-send-edited', { taskId: scope.taskId, requestId: scope.requestId, text })
         notify()
         return { accepted: true }
       } catch (error) {

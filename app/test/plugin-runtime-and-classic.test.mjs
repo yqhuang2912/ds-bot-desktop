@@ -538,7 +538,7 @@ test('Settings section labels resolve callbacks and fall back to IDs if there is
   assert.equal(renderTree(Probe).props.children[0], 'Updated label')
 })
 
-test('Engine settings plugin registers all sections + language item, and AppearancePage disables Window material when a background is set', () => {
+test('Engine settings plugin registers all sections and general items, and AppearancePage disables Window material when a background is set', () => {
   const { mod } = loadMod()
   const slots = mod.createSlotRegistry()
   const runtime = mod.createPluginRuntime({ slots })
@@ -546,7 +546,7 @@ test('Engine settings plugin registers all sections + language item, and Appeara
 
   const sectionIds = Array.from(slots.list(mod.SETTINGS_SECTION_SLOT), entry => entry.id)
   assert.deepEqual(sectionIds, ['account', 'web-search', 'plugins', 'engine-diagnostics', 'agent-presets', 'archived-sessions'])
-  assert.deepEqual(Array.from(slots.list(mod.SETTINGS_GENERAL_ITEM_SLOT), entry => entry.id), ['language'])
+  assert.deepEqual(Array.from(slots.list(mod.SETTINGS_GENERAL_ITEM_SLOT), entry => entry.id), ['language', 'notifications'])
 
   // Bot mode hides Archived sessions from the Settings bridge; Classic Agent mode exposes it.
   const Probe = ({ surfaceMode }) => {
@@ -555,7 +555,7 @@ test('Engine settings plugin registers all sections + language item, and Appeara
   }
   const botBridge = renderTree(Probe, { surfaceMode: 'bot' })
   assert.deepEqual(Array.from(botBridge.props.ids), ['account', 'web-search', 'plugins', 'engine-diagnostics', 'agent-presets'])
-  assert.deepEqual(Array.from(botBridge.props.items), ['language'])
+  assert.deepEqual(Array.from(botBridge.props.items), ['language', 'notifications'])
   const agentBridge = renderTree(Probe, { surfaceMode: 'agent' })
   assert.deepEqual(Array.from(agentBridge.props.ids), ['account', 'web-search', 'plugins', 'engine-diagnostics', 'agent-presets', 'archived-sessions'])
 

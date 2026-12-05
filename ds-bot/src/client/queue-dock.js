@@ -127,15 +127,18 @@ export function QueueDockPresenter({
 }) {
   const rowCount = queue.length + pendingQueue.length
   const [editing, setEditing] = useState(null)
+  const [deletingId, setDeletingId] = useState(null)
   const [busy, setBusy] = useState(null)
   const [collapsed, setCollapsed] = useState(true)
   const listId = useId()
+  useEscape(() => setDeletingId(null), deletingId !== null, { priority: 20 })
   useEffect(() => {
     if (rowCount === 0 && !collapsed) setCollapsed(true)
     if (editing !== null && (!queueMutable || !queue.some(row => row.id === editing.id))) setEditing(null)
-  }, [collapsed, editing, queue, queueMutable, rowCount])
+    if (deletingId !== null && (!queueMutable || !queue.some(row => row.id === deletingId))) setDeletingId(null)
+  }, [collapsed, deletingId, editing, queue, queueMutable, rowCount])
   if (rowCount === 0) return null
-  const interactionActive = queueMutable && (editing !== null || busy !== null)
+  const interactionActive = queueMutable && (editing !== null || deletingId !== null || busy !== null)
   const expanded = !collapsed || interactionActive
   const listVisible = rowCount === 1 || expanded
   const applyAction = async (itemId, action, failure) => {
@@ -181,7 +184,8 @@ export function QueueDockPresenter({
           const attachments = queueAttachments(row.content)
           const text = textOf(row.content)
           const plain = queueRowText(row.content)
-          const canWithdraw = plain.trim() !== '' && attachments.length === 0
+          const canWithdraw = text !== null && text.trim() !== '' && typeof onWithdraw === 'function'
+          const deleting = deletingId === row.id
           return h('li', { key: row.id, className: 'bt-queue-row', 'data-queue-id': row.id },
             rowCount === 1 && h('span', { className: 'bt-queue-lead', 'aria-hidden': true }, h(QueueIcon)),
             editing?.id === row.id
@@ -197,11 +201,17 @@ export function QueueDockPresenter({
                 ? h(Fragment, null,
                   h(RowButton, { label: t('Save queued message'), disabled: busy !== null || editing.text.trim() === '', onClick: saveEdit }, h(CheckIcon)),
                   h(RowButton, { label: t('Cancel editing'), disabled: busy !== null, onClick: () => setEditing(null) }, h(CloseIcon)))
+                : deleting ? h(Fragment, null,
+                  h(RowButton, { label: t('Cancel'), disabled: busy !== null, onClick: () => setDeletingId(null) }, h(CloseIcon)),
+                  h('button', { type: 'button', className: 'bt-mini bt-danger', 'aria-label': t('Click again to delete'), disabled: busy !== null, onClick: async () => {
+                    const outcome = await applyAction(row.id, { kind: 'remove' }, t('Couldn’t delete the queued message — it may have started already.'))
+                    if (outcome.settled) setDeletingId(null)
+                  } }, t('Delete')))
                 : h(Fragment, null,
-                  typeof onWithdraw === 'function' && h(RowButton, { label: t('Withdraw to input'), title: canWithdraw ? t('Withdraw to input') : t('Contains non-text content'), disabled: busy !== null || !canWithdraw, onClick: () => { void withdrawRow(row) } }, h(WithdrawIcon)),
-                  h(RowButton, { label: t('Edit queued message'), title: text === null ? t('Contains non-text content, so editing is not supported yet') : undefined, disabled: busy !== null || text === null, onClick: () => { if (text !== null) setEditing({ id: row.id, text }) } }, h(PencilIcon)),
-                  h(RowButton, { label: t('Delete queued message'), disabled: busy !== null, onClick: () => { void applyAction(row.id, { kind: 'remove' }, t('Couldn’t delete the queued message — it may have started already.')) } }, h(TrashIcon)),
-                  h(RowButton, { label: t('Steer queued message'), title: running ? undefined : t('Only while a turn is running'), disabled: busy !== null || !running, onClick: () => { void applyAction(row.id, { kind: 'steer' }, t('Couldn’t steer the queued message. Try again.')) } }, h(ArrowUpIcon)))))
+                  canWithdraw && h(RowButton, { label: t('Withdraw to input'), disabled: busy !== null || deletingId !== null, onClick: () => { void withdrawRow(row) } }, h(WithdrawIcon)),
+                  text !== null && h(RowButton, { label: t('Edit queued message'), disabled: busy !== null || deletingId !== null, onClick: () => setEditing({ id: row.id, text }) }, h(PencilIcon)),
+                  h(RowButton, { label: t('Delete queued message'), disabled: busy !== null || editing !== null || deletingId !== null, onClick: () => setDeletingId(row.id) }, h(TrashIcon)),
+                  running && h(RowButton, { label: t('Steer queued message'), disabled: busy !== null || deletingId !== null, onClick: () => { void applyAction(row.id, { kind: 'steer' }, t('Couldn’t steer the queued message. Try again.')) } }, h(ArrowUpIcon)))))
         }),
         listVisible && pendingQueue.map(submission => h('li', { key: submission.requestId, className: 'bt-queue-row bt-queue-pending' },
           rowCount === 1 && h('span', { className: 'bt-queue-lead', 'aria-hidden': true }, h(QueueIcon)),
@@ -210,17 +220,11 @@ export function QueueDockPresenter({
               ? h('img', { key: `${attachment.value.previewUrl}:${index}`, className: 'bt-queue-thumb', src: attachment.value.previewUrl, alt: t('Queued image') })
               : h(QueueFile, { key: `${attachment.value.attachmentId ?? attachment.value.name}:${attachment.value.name}:${index}`, attachment: attachment.value, label: t('Queued file {name}', { name: attachment.value.name }) }))),
           h(Preview, { text: submission.text, renderFactorySlot }),
-          h('span', { className: 'bt-queue-status', role: 'status' }, t('Sending…')),
-          queueMutable && h('div', { className: actionsClassName },
-            typeof onWithdraw === 'function' && h(RowButton, { label: t('Withdraw to input'), title: t('Sending…'), disabled: true }, h(WithdrawIcon)),
-            h(RowButton, { label: t('Edit queued message'), title: t('Sending…'), disabled: true }, h(PencilIcon)),
-            h(RowButton, { label: t('Delete queued message'), title: t('Sending…'), disabled: true }, h(TrashIcon)),
-            h(RowButton, { label: t('Steer queued message'), title: t('Sending…'), disabled: true }, h(ArrowUpIcon))))))))
+          h('span', { className: 'bt-queue-status', role: 'status' }, t('Sending…')))))))
 }
 
 // One item renders directly; several default to a collapsible count header; an
-// empty queue renders nothing. Rows still in flight show a sending state with
-// disabled actions until their queue rows arrive.
+// empty queue renders nothing. Rows still in flight show their sending state.
 export function QueueDock({ useSession, useProjection, updateQueue, loadImage, renderFactorySlot, actions }) {
   const inbox = useProjection?.('inbox')
   const pendingSubmissions = useSession?.((s) => s.pendingSubmissions) ?? EMPTY_QUEUE

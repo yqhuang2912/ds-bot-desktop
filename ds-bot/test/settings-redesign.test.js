@@ -446,24 +446,30 @@ test('Task group creation opens the room only while the submitting form is activ
       const result = Promise.withResolvers()
       const submitted = []
       const navigation = []
-      const taskForm = { page: 'groups', id: 'new:task-group' }
+      const taskForm = { page: 'groups', id: 'new:task-group', targetSectionId: 'ops' }
       let route = taskForm
       const actions = {
         openSettings(page, id) { route = { page, id } },
         closeSettings() { navigation.push('close') },
         openSession(id) { navigation.push(id) },
-        createRoom(members, options) { submitted.push({ members, ...options }); return result.promise },
+        async createTaskRoom(members, options, onCreated) {
+          submitted.push({ members, ...options })
+          onCreated(await result.promise)
+        },
         folders: async () => ({ team: '/work' }),
       }
       const render = () => harness.render(harness.React.createElement(SettingsDialog, { ...route, roster: baseRoster, actions }))
       const button = (tree, label) => findAll(tree, node => node.type === 'button' && textOf(node) === label)[0]
       try {
-        button(render(), 'Chief').props.onClick()
+        findAll(render(), node => node.props.role === 'checkbox' && textOf(node) === 'Chief')[0].props.onClick()
         findAll(render(), node => node.props.role === 'checkbox' && textOf(node) === 'Writer')[0].props.onClick()
+        findAll(render(), node => node.props.role === 'radio' && textOf(node) === 'Chief')[0].props.onClick()
         const named = findAll(render(), node => node.type === 'input' && node.props.placeholder === 'Name after members')[0]
         named.props.onChange({ target: { value: 'Delayed group' } })
-        button(render(), 'Create group chat').props.onClick()
-        assert.deepEqual(submitted, [{ members: ['chief', 'writer'], admin: 'chief', greet: true, taskGroup: true, name: 'Delayed group' }])
+        const create = button(render(), 'Create task')
+        create.props.onClick()
+        create.props.onClick()
+        assert.deepEqual(submitted, [{ members: ['chief', 'writer'], admin: 'chief', sectionId: 'ops', name: 'Delayed group' }])
 
         let botName
         if (scenario === 'cancels and drafts a Bot') {
@@ -495,6 +501,104 @@ test('Task group creation opens the room only while the submitting form is activ
       }
     }))
   }
+})
+
+test('New task filters private Bots, handles a small team and read-only mode, and retries a failed request', async () => {
+  const code = await loadBundle("export { SettingsDialog } from './src/client/settings.js'")
+  await withGlobals(async () => {
+    const harness = makeMountAwareReact()
+    const mod = { exports: {} }
+    new Function('module', 'exports', 'require', code)(mod, mod.exports, id => (
+      id === '@deepseek-ai/dsh-client-ui-primitives' ? primitivesStub : id === 'react-dom' ? { createPortal: el => el } : harness.React
+    ))
+    const calls = []
+    const actions = {
+      openSettings: (...args) => calls.push(args),
+      closeSettings: () => calls.push('close'),
+      openSession: id => calls.push(id),
+      async createTaskRoom(members, options, onCreated) {
+        calls.push({ members, ...options })
+        if (calls.filter(call => call.members).length === 1) throw new Error('Try again')
+        onCreated({ id: 'task-room' })
+      },
+    }
+    const bot = { id: 'private', name: 'Private', private: true }
+    const render = roster => harness.render(harness.React.createElement(mod.exports.SettingsDialog, {
+      page: 'groups', id: 'new:task-group', roster, actions,
+    }))
+    const button = (tree, label) => findAll(tree, node => node.type === 'button' && textOf(node) === label)[0]
+    try {
+      const empty = render({ ...baseRoster, bots: [bot] })
+      assert.match(textOf(empty), /A task needs at least one non-private Bot/)
+      button(empty, 'Manage team').props.onClick()
+      assert.deepEqual(calls, [['bots']])
+      const solo = render({ ...baseRoster, bots: [baseRoster.bots[0], bot] })
+      assert.equal(button(solo, 'Create task').props.disabled, false)
+      assert.match(textOf(solo), /Chief/)
+      assert.equal(findAll(solo, node => ['radio', 'checkbox'].includes(node.props.role)).length, 0)
+      const readOnly = render({ ...baseRoster, readOnly: 'This team is read-only' })
+      assert.match(textOf(readOnly), /This team is read-only/)
+      assert.equal(button(readOnly, 'Create task'), undefined)
+
+      const roster = { ...baseRoster, bots: [...baseRoster.bots, bot] }
+      assert.equal(button(render(roster), 'Private'), undefined)
+      assert.equal(findAll(render(roster), node => node.type === 'input' && node.props.placeholder === 'Name after members').length, 1)
+      findAll(render(roster), node => node.props.role === 'checkbox' && textOf(node) === 'Chief')[0].props.onClick()
+      assert.equal(button(render(roster), 'Create task').props.disabled, false)
+      findAll(render(roster), node => node.props.role === 'checkbox' && textOf(node) === 'Writer')[0].props.onClick()
+      assert.equal(button(render(roster), 'Create task').props.disabled, true)
+      findAll(render(roster), node => node.props.role === 'radio' && textOf(node) === 'Chief')[0].props.onClick()
+      button(render(roster), 'Create task').props.onClick()
+      await new Promise(resolve => setImmediate(resolve))
+      assert.match(textOf(render(roster)), /Try again/)
+      button(render(roster), 'Create task').props.onClick()
+      await new Promise(resolve => setImmediate(resolve))
+      const payload = { members: ['chief', 'writer'], admin: 'chief' }
+      assert.deepEqual(calls, [['bots'], payload, payload, 'close', 'task-room'])
+    } finally {
+      harness.unmount()
+    }
+  })
+})
+
+test('late Bot creation preserves another Bot edit and its unsubmitted label', async () => {
+  const code = await loadBundle("export { SettingsDialog } from './src/client/settings.js'")
+  await withGlobals(async () => {
+    const harness = makeMountAwareReact()
+    const mod = { exports: {} }
+    new Function('module', 'exports', 'require', code)(mod, mod.exports, id => (
+      id === '@deepseek-ai/dsh-client-ui-primitives' ? primitivesStub : id === 'react-dom' ? { createPortal: element => element } : harness.React
+    ))
+    const response = Promise.withResolvers()
+    const writes = []
+    const section = 'ops'
+    let route = { page: 'bots', id: 'new', targetSectionId: section }
+    const actions = {
+      openSettings(page, id) { route = { page, id } },
+      createBot(payload) { writes.push(payload); return response.promise },
+      updateBot(id, patch) { writes.push({ id, ...patch }); return Promise.resolve() },
+      folders: async () => ({ team: '/work' }),
+    }
+    const render = () => harness.render(harness.React.createElement(mod.exports.SettingsDialog, {
+      ...route, roster: baseRoster, actions,
+    }))
+    const button = (tree, text) => findAll(tree, node => node.type === 'button' && textOf(node) === text)[0]
+    const label = tree => findAll(tree, node => node.type === 'input' && node.props['aria-label'] === 'Label')[0]
+    try {
+      button(render(), 'Create').props.onClick()
+      assert.equal(writes.length, 1)
+      assert.equal(writes[0].sectionId, section)
+      actions.openSettings('bots', 'writer')
+      label(render()).props.onChange({ target: { value: 'A label still being typed' } })
+      response.resolve({ id: 'late-bot' })
+      await new Promise(resolve => setImmediate(resolve))
+      assert.deepEqual(route, { page: 'bots', id: 'writer' })
+      assert.equal(label(render()).props.value, 'A label still being typed')
+      assert.equal(writes.length, 1)
+    } finally {
+      harness.unmount()
+    }
+  })
 })
 
 test('Only a marked task group shows its current admin as account manager in the chat header', async () => {
@@ -1807,7 +1911,7 @@ test('readOnly roster disables mutating controls across all Settings pages while
       // Team (Bots, Groups, Schedules, KeptPrivateSection): New Bot, Create group, New task, Pause/Delete task, Remove protection disabled.
       const team = await open('bots')
       assert.equal(findAll(team.tree, n => n.type === 'button' && n.props?.['data-tour'] === 'new-bot')[0]?.props?.disabled, true)
-      assert.equal(findAll(team.tree, n => n.type === 'button' && n.props?.['data-tour'] === 'new-group')[0]?.props?.disabled, true)
+      assert.equal(findAll(team.tree, n => n.type === 'button' && textOf(n) === 'New task')[0]?.props?.disabled, true)
       assert.equal(findAll(team.tree, n => n.type === 'button' && n.props?.['data-tour'] === 'new-task')[0]?.props?.disabled, true)
       assert.equal(findAll(team.tree, n => n.type === 'button' && n.props?.['aria-label'] === 'Pause task')[0]?.props?.disabled, true)
       assert.equal(findAll(team.tree, n => n.type === 'button' && n.props?.['aria-label'] === 'Delete task')[0]?.props?.disabled, true)
@@ -1825,7 +1929,7 @@ test('readOnly roster disables mutating controls across all Settings pages while
       assert.equal(findAll(botForm, n => n.type === 'button' && n.props?.className === 'bt-avatar-trigger')[0]?.props?.disabled, true)
       assert.equal(findAll(botForm, n => n.type === 'button' && textOf(n).includes('Duplicate'))[0]?.props?.disabled, true)
       assert.equal(findAll(botForm, n => n.type === 'button' && textOf(n) === 'Revoke')[0]?.props?.disabled, true)
-      assert.equal(findAll(botForm, n => n.type === 'button' && textOf(n).includes('New task'))[0]?.props?.disabled, true)
+      assert.equal(findAll(botForm, n => n.type === 'button' && textOf(n).includes('New scheduled task'))[0]?.props?.disabled, true)
       assert.equal(findAll(botForm, n => n.type === 'button' && n.props?.['aria-label']?.includes("Chief's memory"))[0]?.props?.disabled, undefined, 'Memory navigation stays enabled')
 
       // Group detail form: avatar, inputs, Who answers, folder, permissions, Unset/Make admin, Add member, sidebar switches, Delete group disabled; member chat nav enabled.

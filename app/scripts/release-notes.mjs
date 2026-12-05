@@ -8,15 +8,14 @@
 //     [--write-manifest <manifest.json>]
 //     [--merge-manifest <manifest.json>]
 //
-// It prints the notes with the table on top. MIRROR_BASE, when set, is a URL that holds the
-// packages under the same names; GITHUB_REPOSITORY names the repository (default Fei-Craft/DS-Bot).
+// It prints the notes with the table on top.
 import { createHash } from 'node:crypto'
 import { createReadStream, existsSync, mkdirSync, readdirSync, readFileSync, statSync, writeFileSync } from 'node:fs'
 import { copyFile } from 'node:fs/promises'
 import { dirname, join, resolve } from 'node:path'
 import { fileURLToPath } from 'node:url'
+import { RELEASE_REPO } from '../src/updates.mjs'
 
-export const REPO = 'Fei-Craft/DS-Bot'
 // Windows appears first, where most downloads are.
 export const PACKAGES = [
   { file: 'win-x64.exe', system: '**Windows 10/11 (64-bit / 64 位)**', note: 'Double-click to install / 双击安装' },
@@ -47,12 +46,8 @@ export function formatSize(bytes) {
   return `${String(Math.max(1, Math.round(bytes / 1024 ** 2)))} MB`
 }
 
-export function releaseUrl({ repo = REPO, version, name }) {
-  return `https://github.com/${repo}/releases/download/v${version}/${encodeURIComponent(name)}`
-}
-
-function mirrorUrl(mirror, name) {
-  return `${mirror.replace(/\/+$/u, '')}/${encodeURIComponent(name)}`
+function releaseUrl({ version, name }) {
+  return `https://github.com/${RELEASE_REPO}/releases/download/v${version}/${encodeURIComponent(name)}`
 }
 
 /**
@@ -63,17 +58,10 @@ function mirrorUrl(mirror, name) {
 export function downloadBlock({
   version,
   sizes = {},
-  repo = REPO,
-  mirror,
   pendingPackages = [],
 }) {
   const pendingSet = new Set(pendingPackages)
-  const links = name => {
-    const github = releaseUrl({ repo, version, name })
-    return mirror
-      ? `${name}: [Mirror / 国内镜像](${mirrorUrl(mirror, name)}) · [GitHub](${github})`
-      : `[${name}](${github})`
-  }
+  const links = name => `[${name}](${releaseUrl({ version, name })})`
   const rows = PACKAGES.map((entry) => {
     const system = entry.note === undefined ? entry.system : `${entry.system}<br>${entry.note}`
     const name = packageName(version, entry)
@@ -82,7 +70,7 @@ export function downloadBlock({
     }
     return `| ${system} | ${links(name)} | ${formatSize(sizes[name])} |`
   })
-  const sums = releaseUrl({ repo, version, name: SUMS })
+  const sums = releaseUrl({ version, name: SUMS })
   return [
     START,
     '## Download / 下载',
@@ -224,8 +212,6 @@ async function main(argv) {
   const block = downloadBlock({
     version,
     sizes,
-    repo: process.env.GITHUB_REPOSITORY || REPO,
-    mirror: process.env.MIRROR_BASE || undefined,
     pendingPackages: opts.pendingPackages,
   })
   process.stdout.write(withDownloads(notesFile === undefined ? '' : readFileSync(notesFile, 'utf8'), block))

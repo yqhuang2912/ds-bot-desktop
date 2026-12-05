@@ -278,7 +278,7 @@ test('GroupReplies renders reply.kind === "goal" events instead of dropping them
   assert.match(textOf(events[0]), /Ship v2/)
 })
 
-test('ContextMenu requires two clicks to delete a Bot without crashing hooks', async () => {
+test('ContextMenu requires two clicks to delete a room without crashing hooks', async () => {
   const code = await loadClientBundle("export { ContextMenu } from './src/client/context-menu.js'")
   const fake = makeFakeReact()
   const mod = { exports: {} }
@@ -287,20 +287,21 @@ test('ContextMenu requires two clicks to delete a Bot without crashing hooks', a
   const { ContextMenu } = mod.exports
 
   const deleted = []
-  const menu = { x: 100, y: 100, id: 'b2' }
-  const roster = { mainBotId: 'b1', mainBotIds: ['b1'], byId: { b2: { id: 'b2', name: 'Scout' } }, roomsById: {}, bots: [{ id: 'b2', name: 'Scout' }], rooms: [], sections: [] }
+  const menu = { x: 100, y: 100, id: 'room' }
+  const room = { id: 'room', name: 'Scouting', members: ['b1', 'b2'] }
+  const roster = { mainBotId: 'b1', mainBotIds: ['b1'], byId: {}, roomsById: { room }, bots: [], rooms: [room], sections: [] }
   const useWork = sel => sel({ bots: {}, rooms: {}, approvals: [], waiting: {} })
   const actions = {
     closeMenu: () => {},
-    deleteBot: id => { deleted.push(id); return Promise.resolve() },
+    deleteRoom: id => { deleted.push(id); return Promise.resolve() },
     reportError: () => {},
   }
 
   fake.clear()
   let tree = ContextMenu({ menu, roster, actions, useWork })
   const delBtn = findAll(tree, n => n.type === 'button' && n.props?.className === 'bt-danger')[0]
-  assert.ok(delBtn, 'Delete button should render for non-main bot')
-  assert.equal(textOf(delBtn), 'Delete')
+  assert.ok(delBtn)
+  assert.equal(textOf(delBtn), 'Delete group')
   delBtn.props.onClick()
   assert.deepEqual(deleted, [], 'first click must arm confirmation without deleting')
 
@@ -309,7 +310,7 @@ test('ContextMenu requires two clicks to delete a Bot without crashing hooks', a
   const confirmBtn = findAll(tree, n => n.type === 'button' && n.props?.className === 'bt-danger')[0]
   assert.equal(textOf(confirmBtn), 'Click again to delete')
   confirmBtn.props.onClick()
-  assert.deepEqual(deleted, ['b2'], 'second click confirms and calls deleteBot')
+  assert.deepEqual(deleted, ['room'], 'second click confirms the deletion')
 })
 
 test('app/ui locale maps all 8 supported languages accurately', async () => {
@@ -690,12 +691,13 @@ test('useEscape priority stack lets DetailsDrawer rename and ImportMenu consume 
     const { BotPanel, ImportMenu, useEscape } = mod.exports
 
     let closedOverlay = 0
-    let updatedBot = 0
+    let updatedRoom = 0
+    const room = { id: 'room', name: 'Scouting', named: true, members: ['b1'] }
     const roster = {
       bots: [{ id: 'b1', name: 'Scout' }],
-      rooms: [],
+      rooms: [room],
       byId: { b1: { id: 'b1', name: 'Scout', parts: [] } },
-      roomsById: {},
+      roomsById: { room },
       mainBotIds: ['b1'],
       exchangeTurns: {},
       models: [],
@@ -705,12 +707,12 @@ test('useEscape priority stack lets DetailsDrawer rename and ImportMenu consume 
     const actions = {
       closeOverlay: () => { closedOverlay += 1 },
       closePanel() {},
-      updateBot: () => { updatedBot += 1; return Promise.resolve() },
+      updateRoom: () => { updatedRoom += 1; return Promise.resolve() },
       setPanelView() {},
       browserShow: () => Promise.resolve(),
     }
     const panelProps = {
-      pane: { id: 'b1', view: 'details', renaming: true, tab: null, side: null },
+      pane: { id: 'room', view: 'details', renaming: true, tab: null, side: null },
       leaving: false,
       room: 1000,
       overlay: false,
@@ -746,7 +748,7 @@ test('useEscape priority stack lets DetailsDrawer rename and ImportMenu consume 
     assert.equal(inputEvt.defaultPrevented, true, 'input onKeyDown must preventDefault')
     fireWindowEscape({ defaultPrevented: inputEvt.defaultPrevented })
     assert.equal(closedOverlay, 0, 'cancelling rename via input Escape must not close BotPanel')
-    assert.equal(updatedBot, 0, 'cancelling rename must not save draft')
+    assert.equal(updatedRoom, 0, 'cancelling rename must not save draft')
 
     // Re-open rename and test direct window Escape (priority stack when focus is elsewhere).
     tree = harness.render(harness.React.createElement(BotPanel, panelProps))

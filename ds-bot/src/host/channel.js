@@ -1,5 +1,5 @@
 // Client channel: the team view the browser renders, and the POST /api/bot endpoints.
-import { randomUUID } from 'node:crypto'
+import { createHash, randomUUID } from 'node:crypto'
 import { basename } from 'node:path'
 import { createUserMessage } from '@deepseek-ai/dsh-llm'
 import { PUBLISH_ISSUE } from './issue-report.js'
@@ -12,6 +12,9 @@ import { validateOnePasswordConfig } from './secret-providers/onepassword.js'
 import { BACKGROUND_AFTER_MAX_SEC, COLORS, EXTRA_COLORS, ROOM_DELEGATION_NOT_DELIVERED, ROOM_DELEGATION_RELAY_DISCARDED, ROOM_DELEGATION_SESSION_UNREADABLE, ROUTE } from './constants.js'
 import { presentedFileName } from '../shared/group-replies.js'
 import { COMPUTER_APPEARANCE_FIELDS } from '../shared/appearance.js'
+import { taskRoomIssue } from '../shared/task-room.js'
+import { beginTaskSubmission, currentTaskSend, taskSendError, taskSendRequestId, taskSendSource } from './task-send.js'
+import { managedWorkspacePaths, workspacePreviewText } from './task-workspace-project.js'
 
 const STAGED_TYPES = new Set(['image/jpeg', 'image/png', 'image/webp', 'image/gif'])
 const STAGED_MS = 30 * 60_000
@@ -333,11 +336,16 @@ export function install(rt) {
     // `sessionId` is the group's own Session's current part, `ownParts` its earlier
     // ones; `parts` the members' hidden group Sessions and their earlier segments,
     // for usage.
-    rooms: Object.values(state.rooms).map(({ log, seen, paused, sessions, segments, parts: ownParts, ...room }) => {
+    rooms: Object.values(state.rooms).map(({ log, seen, paused, sessions, segments, parts: ownParts, creationRequestId, creationFingerprint,
+      sshWorkbench: _sshWorkbench, taskWorkspaceTargets, taskWorkspaceIntent: _intent, taskWorkspaceReceipt: _receipt,
+      taskWorkspaceGreet: _greet, ...room }) => {
       const parts = [...Object.values(sessions ?? {}), ...Object.values(segments ?? {}).flat().map(segment => segment.sessionId), ...(ownParts ?? []).map(segment => segment.sessionId)]
       const last = (log ?? []).filter(line => line.kind === undefined).at(-1)
-      const lastBody = last ? (last.text || (Array.isArray(last.presented) ? last.presented.map(file => presentedFileName(file.path)).join(', ') : '')) : ''
-      return { ...room, sessionId: rt.sessionOfRoom(room), ownParts: (ownParts ?? []).map(segment => segment.sessionId), parts, ...(last ? { lastAt: last.time, preview: last.who === 'User' ? lastBody : `${last.who}：${lastBody}` } : {}) }
+      const managedPaths = managedWorkspacePaths(room, taskWorkspaceTargets)
+      const lastBody = last ? workspacePreviewText(last.text || (Array.isArray(last.presented) ? last.presented.map(file => presentedFileName(file.path)).join(', ') : ''), managedPaths) : ''
+      return { ...room, ...(managedPaths.length > 0 ? { managedWorkspacePaths: managedPaths } : {}),
+        sessionId: room.taskWorkspacePending ? undefined : rt.sessionOfRoom(room),
+        ownParts: (ownParts ?? []).map(segment => segment.sessionId), parts, ...(last ? { lastAt: last.time, preview: last.who === 'User' ? lastBody : `${last.who}：${lastBody}` } : {}) }
     }),
     // Deleted private Bots whose folder, memory and chats stay closed to the others.
     privateArchives: rt.archivesView(),
@@ -480,6 +488,8 @@ export function install(rt) {
   READS.add('chatgpt')
   READS.add('room-delegations')
   READS.add('room-memory-count')
+  READS.add('workspace-environment')
+  READS.add('workspace-connections')
 
   const modelRequests = { approvalModel: 0, defaultBotModel: 0 }
 
@@ -649,6 +659,17 @@ export function install(rt) {
     return { secretShellModeChanged, secretProvidersChanged }
   }
 
+  const roomCreations = new Map()
+  const creationDeleted = requestId => Object.hasOwn(state.deletedRoomCreations ?? {}, requestId)
+  const deletedCreation = () => fail('This task has been deleted.', 'bot/task-deleted')
+  const createRoom = async (input, greet, creation) => {
+    const room = await rt.createRoom({ ...input, ...creation, greet })
+    if (greet && input.taskGroup !== true) await rt.greetRoom(room.id).catch(error => rt.warn('ds-bot: greeting in %s failed: %s', room.name, error))
+    return publicCreatedRoom(room)
+  }
+  const publicCreatedRoom = ({ creationRequestId, creationFingerprint, sshWorkbench, taskWorkspaceTargets, taskWorkspaceIntent,
+    taskWorkspaceReceipt, taskWorkspaceGreet, localTaskEnvironment, ...room }) => room
+
   const handle = async (endpoint, payload, signal, metaOrRemote = false) => {
     const remote = metaOrRemote === true || metaOrRemote?.remote === true
     const meta = metaOrRemote && typeof metaOrRemote === 'object' ? metaOrRemote : undefined
@@ -665,6 +686,16 @@ export function install(rt) {
         if (!READS.has(endpoint)) return fail(readOnly, 'bot/read-only')
       }
       switch (endpoint) {
+        case 'workspace-connections':
+        case 'workspace-connection-save':
+        case 'workspace-connection-delete':
+        case 'workspace-root-save':
+        case 'workspace-bind':
+          if (remote) return fail('SSH task configuration is available on the desktop host', 'bot/refused')
+          return ok(await rt.sshWorkbenchConfig(endpoint.slice('workspace-'.length), body, signal))
+        case 'workspace-environment':
+          if (body.candidateConnection !== undefined && remote) return fail('Task workspace configuration is available on the desktop host', 'bot/refused')
+          return ok(await rt.workspaceEndpoint('environment', body, signal))
         case 'state': {
           if (typeof body.locale === 'string' && /^[a-z]{2,3}(-[\w-]+)?$/i.test(body.locale)) uiLocale = body.locale
           if (readOnly === undefined) await rt.bootstrap()
@@ -922,14 +953,30 @@ export function install(rt) {
           return ok(view())
         case 'create-room': {
           await rt.load()
-          const room = await rt.createRoom({
+          const input = {
             members: Array.isArray(body.members) ? body.members : [],
             name: body.name, avatar: body.avatar, section: body.section, sectionId: body.sectionId,
             taskGroup: body.taskGroup,
             ...(typeof body.admin === 'string' ? { admin: body.admin } : {}),
-          })
-          if (body.greet === true) await rt.greetRoom(room.id).catch(error => rt.warn('ds-bot: greeting in %s failed: %s', room.name, error))
-          return ok(room)
+          }
+          const greet = body.greet === true
+          const requestId = body.taskGroup === true ? body.requestId : undefined
+          if (requestId === undefined) return ok(await createRoom(input, greet))
+          if (typeof requestId !== 'string' || !/^[0-9a-f]{32}$/u.test(requestId)) return fail('Invalid task creation request ID', 'bot/invalid')
+          if (creationDeleted(requestId)) return deletedCreation()
+          const fingerprint = createHash('sha256').update(JSON.stringify({ ...input, greet })).digest('hex')
+          const conflict = () => fail('This task creation request ID was used with different settings.', 'bot/invalid')
+          let pending = roomCreations.get(requestId)
+          if (pending === undefined) {
+            const saved = Object.values(state.rooms).find(room => room.creationRequestId === requestId)
+            if (saved !== undefined) return saved.creationFingerprint === fingerprint ? ok(publicCreatedRoom(saved)) : conflict()
+            const creation = createRoom(input, greet, { creationRequestId: requestId, creationFingerprint: fingerprint })
+              .finally(() => { roomCreations.delete(requestId) })
+            pending = { fingerprint, creation }
+            roomCreations.set(requestId, pending)
+          } else if (pending.fingerprint !== fingerprint) return conflict()
+          const room = await pending.creation
+          return creationDeleted(requestId) ? deletedCreation() : ok(room)
         }
         case 'update-room': {
           await rt.load()
@@ -1305,6 +1352,8 @@ export function install(rt) {
           const fileIds = Array.isArray(body.files) ? body.files.map(String) : []
           if ((text === '' && ids.length === 0 && fileIds.length === 0) || typeof body.sessionId !== 'string') return fail('Nothing to send', 'bot/invalid')
           if (new Set(ids).size !== ids.length || new Set(fileIds).size !== fileIds.length) return fail('Duplicate attachment reference', 'bot/invalid')
+          await rt.load()
+          if (body.taskSend !== undefined && !currentTaskSend(rt, body.taskSend ?? {}, rt.roomOf(body.sessionId))) throw taskSendError()
           sweepStaged(Date.now())
           const images = ids.map(id => staged.get(id))
           if (images.some(entry => entry === undefined)) return fail('A photo did not arrive. Send it again.', 'bot/stale')
@@ -1318,9 +1367,9 @@ export function install(rt) {
           const requestId = typeof body.requestId === 'string' && body.requestId.trim() !== '' ? body.requestId.trim() : undefined
           const mode = body.mode === 'steer' ? 'steer' : 'queue'
           try {
-            await rt.load()
             await rt.sendUser({
               sessionId: body.sessionId,
+              taskSend: body.taskSend,
               ...(requestId !== undefined ? { requestId } : {}),
               ownerComposer: meta?.ownerComposer === true,
               mode,
@@ -1764,11 +1813,15 @@ export function install(rt) {
     return undefined
   }
 
-  async function sendUser({ sessionId: ref, content, files = [], requestId: providedRequestId, mode = 'queue', ownerComposer = false }) {
+  async function sendUser({ sessionId: ref, content, files = [], requestId: providedRequestId, mode = 'queue', ownerComposer = false, taskSend }) {
     const callerSupplied = providedRequestId !== undefined
-    const requestId = providedRequestId ?? randomUUID()
+    const originalRequestId = providedRequestId ?? randomUUID()
+    const requestId = taskSend === undefined ? originalRequestId : taskSendRequestId(taskSend, originalRequestId)
+    if (taskSend === undefined && taskSendSource({ kind: 'user', rpcId: requestId })) throw taskSendError()
     const past = rt.pastOwners.get(ref)
     const room = rt.roomOf(ref)
+    rt.assertTaskWorkspaceInitialized?.(room ?? rt.roomOf(past?.roomId))
+    if (taskSend !== undefined && (ref !== taskSend.taskId || !currentTaskSend(rt, taskSend, room))) throw taskSendError()
     let sessionId = ownThreadTarget(ref, past)
       ?? (room !== undefined ? rt.sessionOfRoom(room)
         : past !== undefined ? rt.sessionOfRoom(rt.roomOf(past.roomId)) : ref)
@@ -1797,6 +1850,17 @@ export function install(rt) {
     if (admittedAfter?.admitted === true) {
       return { sessionId: admittedAfter.sessionId, alreadyAdmitted: true, durable: admittedAfter.durable === true }
     }
+    const taskRoom = rt.roomOf(sessionId) ?? room
+    const checkTaskRoom = () => {
+      if (taskSend !== undefined && !currentTaskSend(rt, taskSend, rt.roomOf(ref))) throw taskSendError()
+      if (taskRoom?.taskGroup !== true) return
+      const current = rt.roomOf(taskRoom.id)
+      if (current === undefined) throw Object.assign(new Error('This task has been deleted.'), { code: 'bot/task-deleted' })
+      const issue = taskRoomIssue(current, rt.botOf)
+      if (issue !== undefined) throw Object.assign(new Error(issue), { code: 'bot/refused' })
+    }
+    checkTaskRoom()
+    if (taskSend !== undefined && !await rt.checkTaskSendEnvironment(taskSend, { requireReady: true })) throw taskSendError()
     let blocks = content
     if (Array.isArray(files) && files.length > 0) {
       const uploads = ctx.get?.('fileUploads')
@@ -1805,6 +1869,7 @@ export function install(rt) {
       }
       const uploaded = []
       for (const file of files) {
+        checkTaskRoom()
         const bytes = file.bytes
         const receipt = await uploads.uploadStream({
           sessionId,
@@ -1817,6 +1882,9 @@ export function install(rt) {
       blocks = [...(Array.isArray(content) ? content : []), ...uploaded]
     }
     await rt.ensureCapabilities(sessionId)
+    if (taskSend !== undefined && !await rt.checkTaskSendEnvironment(taskSend, { requireReady: true })) throw taskSendError()
+    checkTaskRoom()
+    const finishSubmission = beginTaskSubmission(rt, taskRoom)
     const promptMode = !handoffFallback && mode === 'steer' ? 'steer' : 'queue'
     // Linked clients choose their own idempotency key; it must not claim another channel's ID.
     const registerOwner = ownerComposer && !requestId.startsWith('im:') && !requestId.startsWith('api:')
@@ -1836,6 +1904,7 @@ export function install(rt) {
         }, AbortSignal.timeout(30_000))
       } catch (error) {
         if (promptMode !== 'steer' || error?.code !== 'session/steer-unavailable') throw error
+        checkTaskRoom()
         await ctx.sessionController.prompt({
           requestId,
           sessionId,
@@ -1847,6 +1916,7 @@ export function install(rt) {
       rt.noteSendPrompted?.(sessionId, requestId)
       return { sessionId, alreadyAdmitted: false, durable: false }
     } finally {
+      finishSubmission()
       if (registerOwner && !accepted) forgetOwnerPrompt(sessionId, requestId)
     }
   }

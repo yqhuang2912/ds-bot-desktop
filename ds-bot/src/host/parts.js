@@ -23,10 +23,12 @@ import { DEFAULT_BYTES_PER_TOKEN, computeHandoffBudget, countMessageAttachments,
 import { FORWARDED_UNKNOWN_SOURCE_KIND, isContextOnlyMessage, isContextOnlySource, isSilentBotSource } from './context-messages.js'
 import { buildCheckpointPack, extractToolTrail, toolArgSummary as summarizeToolArg } from './context-pack.js'
 import { install as ensureContextRuntime } from './context-runtime.js'
+import { isLocalTask } from './folders.js'
 import { assembleLlmStream } from './models.js'
 import { compressedRelayPreview, parseReplies, presentedFileName, presentedFiles, relayRange, stackReplies } from '../shared/group-replies.js'
 import { CHECKPOINT_PROMPT, DEFAULT_CHECK_RATIO, STEWARD_SYSTEM, checkpointCount, checkpointTail, checkpointTailNote, checkpointText, parseDecision, selectRetainedRange, stewardRequest } from './steward.js'
 import { RESUME_DELAY_MS } from './resume.js'
+import { taskSendStep } from './task-send.js'
 import { clip, createClock, escapeRegExp, estimateTokens, reminderPrompts, splitRef, textOf } from './text.js'
 import { pageThinkingMs } from './thinking.js'
 import { viaOf } from '../shared/im-platforms.js'
@@ -3445,15 +3447,16 @@ export function install(rt) {
     const dir = taskEntry?.workDir !== undefined
       ? (taskEntry.workDir ?? undefined)
       : rt.workDirOf(effectiveRoom !== undefined && job.roomId === undefined ? { ...job, roomId: effectiveRoom.id } : job)
-    const intended = dir !== undefined && await rt.isFolder(dir) ? dir : rt.teamFolder()
+    const localTaskRoom = bot !== undefined && isLocalTask(rt, room) ? room : undefined
+    const intended = localTaskRoom !== undefined ? undefined : dir !== undefined && await rt.isFolder(dir) ? dir : rt.teamFolder()
     const presetAtCreation = bot?.agentPreset
-    const freshId = await rt.createSession(effectiveRoom === undefined ? name : bot === undefined ? effectiveRoom.name : `${name} · ${effectiveRoom.name}`, { dir, bot })
+    const freshId = await rt.createSession(effectiveRoom === undefined ? name : bot === undefined ? effectiveRoom.name : `${name} · ${effectiveRoom.name}`, { dir, bot, taskRoom: localTaskRoom })
     // The group's own Session never asks the model, so selectRoomSession picks an
     // image-capable route when available; the earlier part's route may no longer be served (#1310).
     if (bot === undefined) await rt.selectRoomSession(freshId, room)
     const picked = bot === undefined ? undefined : await freshRoute(bot, session)
     if (picked !== undefined && !await selectRoute({ name }, freshId, picked) && job.engine) engineRetry.set(freshId, Date.now() + FOLDER_RETRY_MS)
-    if (bot !== undefined) await rt.applyPermission(bot, freshId, effectiveRoom)
+    if (bot !== undefined && localTaskRoom === undefined) await rt.applyPermission(bot, freshId, effectiveRoom)
       .catch(error => rt.warn('ds-bot: permission for the fresh part of %s not applied: %s', name, error))
     // The fresh part took several awaits: a Bot or group deleted meanwhile, a member that
     // left, or a part that is no longer the current one gets no fresh part.
@@ -3739,6 +3742,21 @@ export function install(rt) {
   ctx.on('agent/pre-step', async (payload, next) => {
     await rt.load()
     const { agent } = payload
+    const taskSend = taskSendStep(rt, agent.id, payload.messages)
+    if (taskSend) {
+      const input = payload.messages ?? []
+      const messages = await taskSend.filter(input)
+      if ((input.length > 0 && messages.length === 0) || !await taskSend.activeValid()) return { kind: 'reject' }
+      payload = { ...payload, messages }
+      const enter = next
+      next = async () => {
+        const decision = await enter()
+        if (decision?.kind !== 'enter') return decision
+        const accepted = await taskSend.filter(decision.messages)
+        if ((decision.messages.length > 0 && accepted.length === 0) || !await taskSend.activeValid()) return { kind: 'reject' }
+        return { ...decision, messages: accepted }
+      }
+    }
     if (payload.step === 1 && rt.consumeEmptyTaskWake?.(agent.id) && (payload.messages?.length ?? 0) === 0) {
       return { kind: 'reject' }
     }
@@ -3867,6 +3885,16 @@ export function install(rt) {
     return taskRoomId !== undefined && place.roomId === undefined ? { ...place, roomId: taskRoomId } : place
   }
 
+  async function followTaskMemberFolder(room, sessionId) {
+    const root = await rt.resolveLocalTaskRoot(room)
+    const agent = await rt.resolveAgent(sessionId)
+    if (await rt.taskMemberAtRoot(agent.session, root)) return
+    if (!await startSwitch(agent, { folder: true, idle: true })) {
+      throw new Error('The member session could not move to the task workspace.')
+    }
+  }
+  rt.followTaskMemberFolder = followTaskMemberFolder
+
   // The folder a part should move to, when it is not the one the part was made in. A
   // working folder that is gone counts as the team workspace, where a fresh part would
   // start. A group reply ends where it began; the group conversation moves at its next
@@ -3874,7 +3902,16 @@ export function install(rt) {
   async function folderMove(agent, { midTurn = false } = {}) {
     const place = folderPlaceOf(agent.id)
     const cwd = agent.session.header?.cwd
-    if (place === undefined || cwd === undefined || (midTurn && place.roomId !== undefined) || Date.now() < (folderRetry.get(agent.id) ?? 0)) return undefined
+    if (place === undefined || cwd === undefined || (midTurn && place.roomId !== undefined)) return undefined
+    const retrying = Date.now() < (folderRetry.get(agent.id) ?? 0)
+    const memberRoom = rt.roomOf(rt.groupOwners?.get(agent.id)?.roomId)
+    if (isLocalTask(rt, memberRoom)) {
+      const root = await rt.resolveLocalTaskRoot(memberRoom)
+      if (await rt.taskMemberAtRoot(agent.session, root)) return undefined
+      if (retrying) throw new Error('The member session could not move to the task workspace.')
+      return root
+    }
+    if (retrying) return undefined
     const taskEntry = rt.taskBySession?.(agent.id)?.task
     const wanted = taskEntry?.workDir !== undefined ? (taskEntry.workDir ?? undefined) : rt.workDirOf(place)
     const usable = wanted !== undefined && await rt.isFolder(wanted)

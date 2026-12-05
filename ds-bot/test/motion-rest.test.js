@@ -222,3 +222,45 @@ test('a page without the Web Animations API is left alone', () => {
   assert.equal(typeof undo, 'function')
   undo()
 })
+
+test('changing application effects or the system setting stops loops without stopping one-shots', () => {
+  const fixture = page()
+  fixture.doc.body = { dataset: { btEffects: 'full' } }
+  const loop = new FakeAnimation({})
+  const enter = new FakeAnimation({}, 1)
+  fixture.animations.push(loop, enter)
+  let preferencesChanged
+  let systemChanged
+  const media = {
+    matches: false,
+    addEventListener: (_type, listener) => { systemChanged = listener },
+    removeEventListener: () => { systemChanged = undefined },
+  }
+  fixture.win.matchMedia = () => media
+  fixture.win.MutationObserver = class {
+    constructor(listener) { preferencesChanged = listener }
+
+    observe() {}
+
+    disconnect() { preferencesChanged = undefined }
+  }
+  const dispose = installMotionRest({ doc: fixture.doc, win: fixture.win, now: fixture.now })
+  fixture.doc.body.dataset.btEffects = 'reduced'
+  preferencesChanged([{ type: 'attributes', attributeName: 'data-bt-effects' }])
+  assert.deepEqual(states([loop, enter]), ['paused', 'running'])
+  fixture.doc.body.dataset.btEffects = 'full'
+  preferencesChanged([{ type: 'attributes', attributeName: 'data-bt-effects' }])
+  assert.equal(loop.playState, 'running')
+  media.matches = true
+  systemChanged()
+  assert.equal(loop.playState, 'paused')
+  fixture.advance(REST_MS)
+  media.matches = false
+  systemChanged()
+  assert.equal(loop.playState, 'paused')
+  fixture.touch('keydown')
+  assert.equal(loop.playState, 'running')
+  dispose()
+  assert.equal(systemChanged, undefined)
+  assert.equal(preferencesChanged, undefined)
+})

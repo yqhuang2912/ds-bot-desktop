@@ -34,7 +34,7 @@ function HunkTable({ hunks }) {
 /**
  * Displays a turn's changed files and per-file unified diff hunks in the right panel.
  */
-export function ChangesReview({ changes, onOpenFile }) {
+export function ChangesReview({ changes, onOpenFile, request = call }) {
   const [summary, setSummary] = useState(null)
   const [selectedIndex, setSelectedIndex] = useState(0)
   const [diff, setDiff] = useState(null)
@@ -62,7 +62,7 @@ export function ChangesReview({ changes, onOpenFile }) {
     setLoadingSummary(true)
     setError('')
     setSelectedIndex(0)
-    void call('workspace-changes', { sessionId, seq })
+    void request('workspace-changes', { sessionId, seq })
       .then((res) => {
         if (!alive) return
         setSummary(res)
@@ -75,7 +75,7 @@ export function ChangesReview({ changes, onOpenFile }) {
         setLoadingSummary(false)
       })
     return () => { alive = false }
-  }, [validTarget, sessionId, seq])
+  }, [validTarget, sessionId, seq, request])
 
   useEffect(() => {
     if (!validTarget || !summary || summary.sessionId !== sessionId || summary.seq !== seq || !summary.files?.length) {
@@ -91,7 +91,7 @@ export function ChangesReview({ changes, onOpenFile }) {
     }
     let alive = true
     setLoadingDiff(true)
-    void call('workspace-changes', { sessionId, seq, index: target.index })
+    void request('workspace-changes', { sessionId, seq, index: target.index })
       .then((res) => {
         if (!alive) return
         setDiff(res)
@@ -103,7 +103,7 @@ export function ChangesReview({ changes, onOpenFile }) {
         setLoadingDiff(false)
       })
     return () => { alive = false }
-  }, [validTarget, summary, selectedIndex, sessionId, seq])
+  }, [validTarget, summary, selectedIndex, sessionId, seq, request])
 
   if (!changes || !validTarget) return h('div', { className: 'dsb-rp-empty' }, t('No changes selected'))
   if (error) return h('div', { className: 'dsb-rp-error', role: 'alert' }, h('p', null, error))

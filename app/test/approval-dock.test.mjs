@@ -232,11 +232,11 @@ test('matchApprovalShortcut requires card focus, never binds Shift+Enter, and gu
   assert.equal(matchApprovalShortcut(baseEvent(), { cardEl, doc: focusedCardDoc, escapeLayerOpen: true }), null)
   assert.equal(matchApprovalShortcut(baseEvent(), { cardEl, doc: { activeElement: cardEl, querySelector: () => ({}) }, escapeLayerOpen: false }), null)
 
-  // Guard: focused button inside card blocks Enter (so button activates naturally) while Esc still rejects.
+  // Buttons keep their own keyboard behavior inside the approval card.
   const btnNode = { tagName: 'BUTTON', insideCard: true }
   const buttonDoc = { activeElement: btnNode, querySelector: () => null }
   assert.equal(matchApprovalShortcut(baseEvent({ target: btnNode }), { cardEl, doc: buttonDoc, escapeLayerOpen: false }), null)
-  assert.equal(matchApprovalShortcut(baseEvent({ key: 'Escape', keyCode: 27, target: btnNode }), { cardEl, doc: buttonDoc, escapeLayerOpen: false }), 'reject')
+  assert.equal(matchApprovalShortcut(baseEvent({ key: 'Escape', keyCode: 27, target: btnNode }), { cardEl, doc: buttonDoc, escapeLayerOpen: false }), null)
 })
 
 test('ApprovalDock keeps Allow once primary, scopes shortcuts to card focus without Shift+Enter, and lists accurate shortcuts', async () => {
