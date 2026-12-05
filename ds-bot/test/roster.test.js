@@ -1,7 +1,7 @@
 import assert from 'node:assert/strict'
 import { spawn } from 'node:child_process'
 import { createHash } from 'node:crypto'
-import { existsSync, mkdirSync, mkdtempSync, readFileSync, readdirSync, rmSync, writeFileSync } from 'node:fs'
+import { existsSync, mkdirSync, mkdtempSync, readFileSync, readdirSync, realpathSync, rmSync, writeFileSync } from 'node:fs'
 import fsp from 'node:fs/promises'
 import { syncBuiltinESMExports } from 'node:module'
 import { hostname, tmpdir } from 'node:os'
@@ -34,7 +34,7 @@ function keyed(ctx, stored, records) {
 // With `keys`, the models' route takes an API key and these are the ones set.
 let rt
 function start(team, { home: existingHome, keepHome = false, inflight, models = [], reasoning = {}, archiveError, keys, selection, lock, lost = new Set(), listed, schedules, flush } = {}) {
-  const home = existingHome ?? mkdtempSync(join(tmpdir(), 'ds-bot-roster-'))
+  const home = existingHome ?? realpathSync.native(mkdtempSync(join(tmpdir(), 'ds-bot-roster-')))
   if (team !== undefined) writeFileSync(join(home, 'state.json'), JSON.stringify(team))
   if (inflight !== undefined) writeFileSync(join(home, 'inflight.json'), JSON.stringify(inflight))
   // A lock another dsh holds, written before this host loads the team.
@@ -753,7 +753,7 @@ test('deletion during workspace initialization archives the unpublished relay wi
 })
 
 test('confirmed workspace survives relay selection and kickoff flush failures after commit', async context => {
-  const home = mkdtempSync(join(tmpdir(), 'ds-bot-task-room-side-effects-'))
+  const home = realpathSync.native(mkdtempSync(join(tmpdir(), 'ds-bot-task-room-side-effects-')))
   context.after(() => rmSync(home, { recursive: true, force: true, maxRetries: 5 }))
   const options = { home, keepHome: true }
   let first

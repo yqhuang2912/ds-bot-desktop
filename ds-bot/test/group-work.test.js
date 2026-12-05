@@ -13,6 +13,7 @@ import { scopeTarget } from '@deepseek-ai/dsh-scope'
 import { promisesWork } from '../src/host/turns.js'
 
 let rt
+const activeHosts = new Map()
 
 // Chief, the admin of group 'r1', speaks there from 'ga'; Writer from 'gb'; Tester from 'gc'.
 const seed = (room = {}, extraRooms = {}, bots = {}, top = {}) => ({
@@ -93,11 +94,22 @@ async function start(t, room, services, extraRooms, bots, llm, top, files = {}, 
   rt = createRuntime(ctx, { home })
   beforeLoad?.(agentOf)
   const roundStops = []
-  t.after(async () => {
+  const close = async () => {
     for (const stop of roundStops) stop.abort()
     await ctx.dispose()
-    if (restartHome === undefined) rmSync(home, { recursive: true, force: true, maxRetries: 10, retryDelay: 50 })
-  })
+    activeHosts.get(home)?.delete(close)
+  }
+  if (restartHome === undefined) {
+    activeHosts.set(home, new Set([close]))
+    t.after(async () => {
+      for (const dispose of [...activeHosts.get(home)].reverse()) await dispose()
+      activeHosts.delete(home)
+      rmSync(home, { recursive: true, force: true, maxRetries: 10, retryDelay: 50 })
+    })
+  } else {
+    activeHosts.get(home).add(close)
+    t.after(close)
+  }
   let seq = 0
   const turns = new Map()
   const emit = (id, type, data) => {

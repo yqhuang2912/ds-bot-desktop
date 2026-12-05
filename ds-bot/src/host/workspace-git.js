@@ -1,6 +1,5 @@
 import { execFile } from 'node:child_process'
 import { realpath } from 'node:fs/promises'
-import { devNull } from 'node:os'
 import { promisify } from 'node:util'
 
 const exec = promisify(execFile)
@@ -11,7 +10,7 @@ export async function readWorktree(cwd, signal) {
     PATH: process.env.PATH,
     SystemRoot: process.env.SystemRoot,
     GIT_CONFIG_NOSYSTEM: '1',
-    GIT_CONFIG_GLOBAL: devNull,
+    GIT_CONFIG_GLOBAL: '/dev/null',
     GIT_OPTIONAL_LOCKS: '0',
     GIT_TERMINAL_PROMPT: '0',
     LC_ALL: 'C',

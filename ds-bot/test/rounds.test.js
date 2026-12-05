@@ -351,7 +351,8 @@ test('task workspace changes wait for approval and durable member input until an
   const replacement = join(directory, 'replacement')
   mkdirSync(replacement)
   t.after(() => rmSync(directory, { recursive: true, force: true }))
-  t.after(() => rmSync(first.home, { recursive: true, force: true, maxRetries: 5 }))
+  let active = first
+  t.after(() => active.stop())
   const bot = (await first.call('state', {})).value.bots[0]
   const room = await legacyTask(first.rt, 'Pending', bot.id)
   const other = await legacyTask(first.rt, 'Independent', bot.id)
@@ -388,7 +389,7 @@ test('task workspace changes wait for approval and durable member input until an
   await first.stop({ keep: true })
 
   const restarted = start({ home: first.home })
-  t.after(restarted.stop)
+  active = restarted
   assert.equal(await environment(restarted), original)
   assert.equal((await move(restarted)).error.code, 'bot/busy')
   assert.ok((await restarted.call('state', {})).value.work.rooms[room.id]?.length)
@@ -413,6 +414,8 @@ test('task workspace changes wait for approval and durable member input until an
 test('legacy task input survives technical cancellation until a member receives it or the user stops it', async (t) => {
   for (const finish of ['stop', 'deliver', 'old binding']) await t.test(finish, async (t) => {
     const first = start()
+    let active = first
+    t.after(() => active.stop())
     const root = realpathSync(mkdtempSync(join(tmpdir(), 'ds-bot-legacy-root-')))
     t.after(() => rmSync(root, { recursive: true, force: true }))
     const original = join(root, 'original')
@@ -445,9 +448,9 @@ test('legacy task input survives technical cancellation until a member receives 
     first.rt.roomOf(room.id).seen[bot.id] = pending.seq
     await first.rt.save()
     await first.stop({ keep: true })
-    t.after(() => rmSync(first.home, { recursive: true, force: true, maxRetries: 5 }))
 
     const restored = start({ home: first.home })
+    active = restored
     restored.sessionFolders.set(initial.sessionId, original)
     const priorScope = { taskId: room.id, environmentId: finish === 'old binding' ? 'older-environment' : environment.environmentId }
     restored.rt.readSessionEvidence = async id => {
@@ -488,7 +491,7 @@ test('legacy task input survives technical cancellation until a member receives 
     await restored.stop({ keep: true })
 
     const restarted = start({ home: first.home })
-    t.after(restarted.stop)
+    active = restarted
     assert.equal((await move(restarted)).ok, true)
     const ledger = restarted.rt.ledger.records(`group-${room.id}`)
     assert.equal(ledger.filter(record => record.event === 'task-input-settled' && record.inputs.includes(pending.seq)).length, 1)
@@ -503,7 +506,7 @@ test('legacy task input survives technical cancellation until a member receives 
 test('an in-flight task prompt reserves its inherited workspace before the inbox is populated', async (t) => {
   const { call, ctx, inboxOf, stop, rt } = start()
   t.after(stop)
-  const directory = realpathSync(mkdtempSync(join(tmpdir(), 'ds-bot-team-move-')))
+  const directory = realpathSync.native(mkdtempSync(join(tmpdir(), 'ds-bot-team-move-')))
   const replacement = join(directory, 'replacement')
   mkdirSync(replacement)
   t.after(() => rmSync(directory, { recursive: true, force: true }))
