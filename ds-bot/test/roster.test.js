@@ -782,13 +782,7 @@ test('first task binds the missing default workspace under a profile path alias'
   assert.equal(reopened.value.environmentId, initialized.value.environmentId)
 })
 
-test('Windows short and long directory names initialize and reopen default and configured task roots', {
-  skip: process.platform !== 'win32',
-}, async t => {
-  const fixture = await fsp.realpath(mkdtempSync(join(tmpdir(), 'ds-bot-task-short-name-')))
-  t.after(() => rmSync(fixture, { recursive: true, force: true, maxRetries: 5 }))
-  const directory = join(fixture, 'Long Task Workspace Fixture')
-  await fsp.mkdir(directory)
+async function shortDirectoryPath(directory, t) {
   const shortPath = () => execFileSync('cmd.exe', [
     '/d', '/c', 'for %D in ("%DS_BOT_TEST_LONG_PATH%") do @echo %~sD',
   ], {
@@ -801,7 +795,7 @@ test('Windows short and long directory names initialize and reopen default and c
       short = shortPath()
     } catch (error) {
       if (process.env.GITHUB_ACTIONS === 'true') throw error
-      t.skip('The local NTFS volume did not generate a short name and setshortname is unavailable')
+      t.diagnostic('The local NTFS volume did not generate a short name and setshortname is unavailable')
       return
     }
   }
@@ -816,14 +810,38 @@ test('Windows short and long directory names initialize and reopen default and c
   const shortIdentity = await identity(short)
   assert.equal(shortIdentity, longIdentity)
   t.diagnostic(`NTFS long=${directory} (${longIdentity}); short=${short} (${shortIdentity})`)
+  return short
+}
 
-  for (const [spelling, input] of [['short', short], ['long', directory]]) {
+test('default and configured task roots initialize and reopen with a relay in the assigned folder', async t => {
+  const fixture = await fsp.realpath(mkdtempSync(join(tmpdir(), 'ds-bot-task-short-name-')))
+  t.after(() => rmSync(fixture, { recursive: true, force: true, maxRetries: 5 }))
+  const directory = join(fixture, 'Long Task Workspace Fixture')
+  await fsp.mkdir(directory)
+  const short = process.platform === 'win32' ? await shortDirectoryPath(directory, t) : undefined
+  const spellings = short === undefined ? [['long', directory]] : [['short', short], ['long', directory]]
+  for (const [spelling, input] of spellings) {
     const home = join(input, `${spelling}-profile`, 'bot')
     const configured = join(input, `${spelling}-configured`)
     const expected = join(directory, `${spelling}-configured`)
     await fsp.mkdir(home, { recursive: true })
     let host = start(TEAM_WITH_PART, { home, keepHome: true })
     try {
+      const sessions = new Map()
+      const { sessionController } = host.ctx
+      const { create, resolveAgent } = sessionController
+      t.mock.method(sessionController, 'create', async options => {
+        const result = await create(options)
+        sessions.set(result.sessionId, options.cwd)
+        return result
+      })
+      t.mock.method(sessionController, 'resolveAgent', async sessionId => {
+        const result = await resolveAgent(sessionId)
+        if (result.agent !== undefined && sessions.has(sessionId)) {
+          result.agent.session.header = { cwd: sessions.get(sessionId) }
+        }
+        return result
+      })
       assert.equal(existsSync(join(home, 'workspace')), false)
       const bind = async sharedRoot => {
         const created = await host.call('create-room', {
@@ -838,6 +856,7 @@ test('Windows short and long directory names initialize and reopen default and c
         const bound = await host.call('workspace-bind', { taskId, connection: 'local', planId: plan.value.planId })
         assert.equal(bound.ok, true, bound.error?.message)
         assert.equal(bound.value.root, plan.value.root)
+        assert.equal(sessions.get(host.rt.roomOf(taskId).sessionId), bound.value.root)
         return { taskId, root: bound.value.root, environmentId: bound.value.environmentId }
       }
       const implicit = await bind(join(directory, `${spelling}-profile`, 'bot', 'workspace', 'Tasks'))
