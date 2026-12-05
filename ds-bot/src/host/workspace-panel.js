@@ -660,7 +660,7 @@ export function install(rt) {
   const isProtectedData = async (target) => {
     if (!(await rt.inData(target))) return false
     if (rt.teamFolder() !== undefined) return true
-    const defaultWs = await rt.real(resolve(rt.defaultTeamFolder()))
+    const defaultWs = await rt.realBeyond(resolve(rt.defaultTeamFolder()))
     if (!withinRoot(target, defaultWs)) return true
     for (const root of [rt.dshHome, rt.home, process.env.DS_BOT_USER_DSH_HOME?.trim()].filter(Boolean)) {
       const data = await rt.real(root)

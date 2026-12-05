@@ -106,7 +106,8 @@ function workbenchPty(spec) {
 }
 
 test('managed task folders are assigned on confirmation, recover after failed saves, and survive restart', async t => {
-  const temp = await fsp.realpath(mkdtempSync(join(tmpdir(), 'dsb-task-initialize-')))
+  const tempPath = mkdtempSync(join(tmpdir(), 'dsb-task-initialize-'))
+  const temp = await fsp.realpath(tempPath)
   t.after(() => rmSync(temp, { recursive: true, force: true }))
   const team = join(temp, 'team')
   const dshHome = join(temp, 'profile')
@@ -214,11 +215,19 @@ test('managed task folders are assigned on confirmation, recover after failed sa
   const redirected = join(temp, 'redirected')
   await fsp.symlink(team, redirected, process.platform === 'win32' ? 'junction' : 'dir')
   await assert.rejects(rt.sshWorkbenchConfig('root-save', { root: redirected }), { code: 'bot/refused' })
+  if (process.platform === 'win32' && tempPath.toLowerCase() !== temp.toLowerCase()) {
+    await assert.rejects(rt.sshWorkbenchConfig('root-save', { root: join(tempPath, 'next-root') }), { code: 'bot/refused' })
+    t.diagnostic('Windows short-path alias rejected by explicit shared-root validation')
+  }
   const nextRoot = join(temp, 'next-root')
   await rt.sshWorkbenchConfig('root-save', { root: nextRoot })
   await assert.rejects(confirm(rt, outdated), { code: 'bot/stale' })
   assert.equal((await preview(rt, 'alpha')).root, alpha.root)
-  assert.equal((await preview(rt, 'stale')).sharedRoot, nextRoot)
+  const newPlan = await preview(rt, 'stale')
+  assert.equal(newPlan.sharedRoot, nextRoot)
+  const next = await confirm(rt, newPlan)
+  const reopened = start(JSON.parse(JSON.stringify(rooms)))
+  assert.equal((await reopened.workspaceEndpoint('environment', { taskId: 'stale' })).environmentId, next.environmentId)
   const legacyView = await rt.workspaceEndpoint('environment', { taskId: 'legacy' })
   assert.equal(legacyView.root, legacy)
   assert.equal(legacyView.managed, false)
